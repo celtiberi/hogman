@@ -278,6 +278,7 @@ const AUDIT_ACTION_LABELS = {
   'device.gone': 'device left',
   'device.reject': 'device rejected',
   'name.claim': 'site added',
+  'name.note': 'site note updated',
   'name.release': 'site removed',
   'acme.eab': 'cert fallback issued',
   'pen.delete.token': 'delete link created',

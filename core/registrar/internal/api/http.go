@@ -168,6 +168,7 @@ func (a *meshAPI) routes() http.Handler {
 	reg("POST /api/devices", routePolicy{}, a.handleCreateDevice)
 	reg("DELETE /api/devices/{id}", routePolicy{Device: deviceAny}, a.handleDeleteDevice)
 	reg("POST /api/names", routePolicy{Device: deviceAny}, a.handleClaimName)
+	reg("PATCH /api/names/{name}", routePolicy{}, a.handleUpdateNameNote)
 	reg("DELETE /api/names/{name}", routePolicy{Device: deviceAny}, a.handleReleaseName)
 	reg("POST /api/acme/txt", routePolicy{Device: deviceServerOnly}, a.handleSetACMETXT)
 	reg("DELETE /api/acme/txt", routePolicy{Device: deviceServerOnly}, a.handleDeleteACMETXT)
@@ -314,12 +315,21 @@ func (a *meshAPI) handleDeleteDevice(w http.ResponseWriter, r *http.Request, c c
 		writeError(a.logger, w, httpForbidden("a server can only remove itself"))
 		return
 	}
+	onlyName := strings.TrimSpace(r.URL.Query().Get("only_name"))
 	if id == c.device.ID {
+		if onlyName != "" {
+			writeError(a.logger, w, httpBad("only_name is not valid for self-removal"))
+			return
+		}
 		if err := a.svc.SelfRemoveDevice(c.actor(), id); err != nil {
 			writeError(a.logger, w, err)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+		return
+	}
+	if onlyName != "" {
+		writeOK(a.logger, w, a.svc.RemoveDeviceIfSoleName(r.Context(), c.actor(), id, onlyName))
 		return
 	}
 	writeOK(a.logger, w, a.svc.RemoveDevice(r.Context(), c.actor(), id))
@@ -368,6 +378,25 @@ func (a *meshAPI) handleClaimName(w http.ResponseWriter, r *http.Request, c call
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"name": fqdn})
+}
+
+func (a *meshAPI) handleUpdateNameNote(w http.ResponseWriter, r *http.Request, c caller) {
+	var in struct {
+		Note *string `json:"note"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Note == nil {
+		writeError(a.logger, w, httpBad("missing note"))
+		return
+	}
+	cleaned, err := a.svc.UpdateNote(c.actor(), r.PathValue("name"), *in.Note)
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": cleaned})
 }
 
 func (a *meshAPI) handleReleaseName(w http.ResponseWriter, r *http.Request, c caller) {
@@ -426,6 +455,15 @@ func (a *meshAPI) handleDirectory(w http.ResponseWriter, r *http.Request, c call
 		return
 	}
 	byID := s.PresenceSnapshot(r.Context())
+	// Count how many active names point at each device so the portal only offers
+	// full server-device removal when this site is the sole name on that server.
+	deviceNameCounts := make(map[int64]int, len(names))
+	for _, n := range names {
+		if n.DeviceID != nil {
+			deviceNameCounts[*n.DeviceID]++
+		}
+	}
+	actor := c.actor()
 	out := make([]DirectoryEntry, 0, len(names))
 	for _, n := range names {
 		entry := DirectoryEntry{
@@ -436,6 +474,14 @@ func (a *meshAPI) handleDirectory(w http.ResponseWriter, r *http.Request, c call
 		}
 		if n.DeviceKind == "server" {
 			entry.Online, entry.LastSeen = nodePresence(byID, n.HSNodeID)
+		}
+		if c.device.Kind == "personal" && s.CanManageName(actor, n) {
+			entry.CanManage = true
+			entry.ShortName = n.Name
+			if n.DeviceKind == "server" && n.DeviceID != nil && deviceNameCounts[*n.DeviceID] == 1 {
+				id := *n.DeviceID
+				entry.RemoveDeviceID = &id
+			}
 		}
 		out = append(out, entry)
 	}
@@ -586,12 +632,15 @@ func (a *meshAPI) handleAdminAudit(w http.ResponseWriter, r *http.Request, c cal
 // ------------------------------------------------------------------ views --
 
 type DirectoryEntry struct {
-	Name     string `json:"name"`
-	Member   string `json:"member"`
-	Note     string `json:"note"`
-	Private  bool   `json:"private,omitempty"`
-	Online   *bool  `json:"online,omitempty"`
-	LastSeen string `json:"last_seen,omitempty"`
+	Name           string `json:"name"`
+	ShortName      string `json:"short_name,omitempty"`
+	Member         string `json:"member"`
+	Note           string `json:"note"`
+	Private        bool   `json:"private,omitempty"`
+	Online         *bool  `json:"online,omitempty"`
+	LastSeen       string `json:"last_seen,omitempty"`
+	CanManage      bool   `json:"can_manage,omitempty"`
+	RemoveDeviceID *int64 `json:"remove_device_id,omitempty"`
 }
 
 type DeviceView struct {

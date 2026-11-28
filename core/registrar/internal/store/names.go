@@ -12,6 +12,7 @@ type Name struct {
 	Name       string `json:"name"`
 	MemberID   int64  `json:"member_id"`
 	Member     string `json:"member"`
+	MemberRole string `json:"-"`
 	DeviceID   *int64 `json:"device_id,omitempty"`
 	DeviceKind string `json:"-"`
 	HSNodeID   string `json:"-"`
@@ -25,7 +26,7 @@ type Name struct {
 }
 
 func (s *Store) queryNames(where string, args ...any) ([]*Name, error) {
-	rows, err := s.db.Query(`SELECT n.name, n.member_id, m.handle, n.device_id, COALESCE(d.kind, ''), COALESCE(d.hs_node_id, ''), n.note, n.private, COALESCE(d.ipv4, ''), COALESCE(d.ipv6, ''), n.held_until
+	rows, err := s.db.Query(`SELECT n.name, n.member_id, m.handle, m.role, n.device_id, COALESCE(d.kind, ''), COALESCE(d.hs_node_id, ''), n.note, n.private, COALESCE(d.ipv4, ''), COALESCE(d.ipv6, ''), n.held_until
 		FROM names n JOIN members m ON m.id = n.member_id
 		LEFT JOIN devices d ON d.id = n.device_id AND d.removed_at IS NULL `+where+` ORDER BY n.name`, args...)
 	if err != nil {
@@ -36,7 +37,7 @@ func (s *Store) queryNames(where string, args ...any) ([]*Name, error) {
 	for rows.Next() {
 		var n Name
 		var priv int
-		if err := rows.Scan(&n.Name, &n.MemberID, &n.Member, &n.DeviceID, &n.DeviceKind, &n.HSNodeID, &n.Note, &priv, &n.IPv4, &n.IPv6, &n.RetiredAt); err != nil {
+		if err := rows.Scan(&n.Name, &n.MemberID, &n.Member, &n.MemberRole, &n.DeviceID, &n.DeviceKind, &n.HSNodeID, &n.Note, &priv, &n.IPv4, &n.IPv6, &n.RetiredAt); err != nil {
 			return nil, err
 		}
 		n.Private = priv != 0
@@ -106,6 +107,26 @@ func (s *Store) UpsertNameWithPrivateAudited(name string, memberID int64, device
 func (s *Store) DeleteName(name string) error {
 	_, err := s.db.Exec(`DELETE FROM names WHERE name = ? AND held_until IS NULL`, name)
 	return err
+}
+
+func (s *Store) UpdateNameNoteAudited(name, note string, audit *AuditRecord) error {
+	return withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		ts := s.unixNow()
+		res, err := c.ExecContext(ctx, `UPDATE names SET note = ? WHERE name = ? AND held_until IS NULL`, note, name)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil && n == 0 {
+			return ErrNotFound
+		}
+		if audit != nil {
+			if err := insertAuditTx(ctx, c, ts, *audit); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // RetireName unpoints a single name and permanently retires it (random private

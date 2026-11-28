@@ -347,13 +347,58 @@ ul.devices.site-grid li:hover {
   overflow-wrap: anywhere;
 }
 
-ul.devices.site-grid li > .muted.small {
+.site-foot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.site-owner {
   font-size: 0.78rem;
   color: var(--ink-muted);
   padding: 0.14rem 0.5rem;
   border-radius: 999px;
   background: var(--surface-subtle);
   border: 1px solid var(--border-soft);
+}
+
+.site-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.site-actions button.small {
+  font-size: 0.8rem;
+  padding: 0.15rem 0.25rem;
+}
+
+.site-note-form {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.55rem;
+}
+
+.site-note-input {
+  flex: 1 1 11rem;
+  min-width: 0;
+  font: 0.86rem/1.3 var(--text);
+  color: var(--ink);
+  background: var(--surface-code);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.34rem 0.55rem;
+}
+
+.site-note-form button.small {
+  font-size: 0.8rem;
+  padding: 0.3rem 0.65rem;
 }
 
 /* ---------- Status & role pills ---------- */

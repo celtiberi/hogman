@@ -13,11 +13,7 @@ import (
 
 const maxNameNoteRunes = 140
 
-// cleanNameNote turns a site description into a single plain-text line capped at
-// 140 runes, replacing line/tab breaks with spaces and dropping control,
-// invisible filler, and Unicode format characters (including bidi overrides)
-// while preserving ZWJ/ZWNJ for normal emoji and script shaping.
-func cleanNameNote(raw string) string {
+func sanitizeNameNoteText(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
@@ -32,12 +28,19 @@ func cleanNameNote(raw string) string {
 			b.WriteRune(r)
 		}
 	}
-	collapsed := strings.Join(strings.Fields(b.String()), " ")
-	runes := []rune(collapsed)
-	if len(runes) > maxNameNoteRunes {
-		return strings.TrimRight(string(runes[:maxNameNoteRunes]), " ")
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// validateNameNote turns a site description into a single plain-text line,
+// replacing line/tab breaks with spaces, dropping control/invisible/bidi
+// characters (while preserving ZWJ/ZWNJ for normal emoji and script shaping),
+// and rejecting notes over maxNameNoteRunes instead of truncating (D-56).
+func validateNameNote(raw string) (string, error) {
+	collapsed := sanitizeNameNoteText(raw)
+	if len([]rune(collapsed)) > maxNameNoteRunes {
+		return "", bad("description must be %d characters or fewer", maxNameNoteRunes)
 	}
-	return collapsed
+	return collapsed, nil
 }
 
 const (
@@ -184,6 +187,13 @@ func (s *Service) claimLocked(a Actor, handle, rawName string, deviceID int64, r
 	if allocatePrivate && strings.TrimSpace(rawName) != "" {
 		return "", bad("cannot pass both a name and private: true")
 	}
+	var validatedNote string
+	if rawNote != nil {
+		validatedNote, err = validateNameNote(*rawNote)
+		if err != nil {
+			return "", err
+		}
+	}
 
 	var name string
 	var existing *store.Name
@@ -288,7 +298,7 @@ func (s *Service) claimLocked(a Actor, handle, rawName string, deviceID int64, r
 	}
 	note := ""
 	if rawNote != nil {
-		note = cleanNameNote(*rawNote)
+		note = validatedNote
 	} else if existing != nil && existing.RetiredAt == nil && existing.MemberID == m.ID {
 		note = existing.Note
 	}
@@ -368,6 +378,64 @@ func (s *Service) serverOwnsName(d *store.Device, rawName string) error {
 		return missing("%s is not claimed", name)
 	}
 	return nil
+}
+
+// CanManageName reports whether actor a is permitted to edit or remove active
+// name n (owner of the site, pen owner, or admin for regular member sites).
+func (s *Service) CanManageName(a Actor, n *store.Name) bool {
+	if n == nil || n.RetiredAt != nil {
+		return false
+	}
+	owner := &store.Member{ID: n.MemberID, Role: n.MemberRole}
+	return requireSelfOrManageable(a, owner, "not yours", "owner only") == nil
+}
+
+// UpdateNote updates the portal description for an active claimed name.
+func (s *Service) UpdateNote(a Actor, rawName, rawNote string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var err error
+	if a, err = s.refreshActorLocked(a); err != nil {
+		return "", err
+	}
+	name := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawName)), "."), "."+s.cfg.Zone)
+	if name == "" {
+		return "", bad("missing name")
+	}
+	n, err := s.st.NameByName(name)
+	if errors.Is(err, ErrNotFound) {
+		return "", missing("%s is not claimed", name)
+	} else if err != nil {
+		return "", err
+	}
+	if n.RetiredAt != nil {
+		return "", conflict("%s is retired and cannot be edited", name)
+	}
+	owner, err := s.st.MemberByID(n.MemberID)
+	if err != nil {
+		return "", err
+	}
+	if err := requireSelfOrManageable(a, owner,
+		fmt.Sprintf("%s is not yours", n.Name),
+		"only the owner can edit names belonging to an owner or admin",
+	); err != nil {
+		return "", err
+	}
+	note, err := validateNameNote(rawNote)
+	if err != nil {
+		return "", err
+	}
+	if err := s.st.UpdateNameNoteAudited(n.Name, note, &store.AuditRecord{
+		Actor:  a.String(),
+		Action: "name.note",
+		Target: n.Name + "." + s.cfg.Zone,
+	}); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return "", missing("%s is not claimed", name)
+		}
+		return "", err
+	}
+	return note, nil
 }
 
 // Release frees a name and everything under it.

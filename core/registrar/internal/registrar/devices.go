@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"hogman/registrar/internal/headscale"
@@ -144,6 +145,22 @@ const (
 )
 
 func (s *Service) RemoveDevice(ctx context.Context, a Actor, id int64) error {
+	return s.removeDevice(ctx, a, id, "")
+}
+
+// RemoveDeviceIfSoleName removes server device id only if onlyName is the sole
+// active name currently hosted on that server. Re-checks under s.mu before
+// deleting the Headscale node so a newly claimed sibling name cannot be dropped
+// by a stale portal click.
+func (s *Service) RemoveDeviceIfSoleName(ctx context.Context, a Actor, id int64, onlyName string) error {
+	want := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(onlyName)), "."), "."+s.cfg.Zone)
+	if want == "" {
+		return bad("missing only_name")
+	}
+	return s.removeDevice(ctx, a, id, want)
+}
+
+func (s *Service) removeDevice(ctx context.Context, a Actor, id int64, onlyName string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Bail immediately if the caller already disconnected or timed out while
@@ -171,6 +188,29 @@ func (s *Service) RemoveDevice(ctx context.Context, a Actor, id int64) error {
 		"only the owner can remove devices of an owner or admin",
 	); err != nil {
 		return err
+	}
+	if onlyName != "" {
+		if d.Kind != "server" {
+			return conflict("device %d is not a server", id)
+		}
+		allNames, err := s.st.Names()
+		if err != nil {
+			return err
+		}
+		foundWant := false
+		for _, n := range allNames {
+			if n.RetiredAt != nil || n.DeviceID == nil || *n.DeviceID != d.ID {
+				continue
+			}
+			if n.Name == onlyName {
+				foundWant = true
+			} else {
+				return conflict("server also hosts another site (%s); release %s instead of removing the server", n.Name, onlyName)
+			}
+		}
+		if !foundWant {
+			return conflict("%s is no longer hosted by this server; refresh and try again", onlyName)
+		}
 	}
 	// Derive the Headscale DeleteNode timeout AFTER acquiring s.mu so waiting
 	// behind a long Sync() does not starve Headscale, while still honoring caller
