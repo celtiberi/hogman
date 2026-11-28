@@ -305,7 +305,7 @@ podman_default="$(
 )" || fail "HOGMAN_RUNTIME=podman default load_env failed"
 [ "$podman_default" = "podman|unix:///run/podman/podman.sock" ] || fail "podman default got '$podman_default'"
 
-# 2. Custom PODMAN_SOCKET is honored; explicit DOCKER_HOST is preserved.
+# 2. Custom PODMAN_SOCKET is honored; stale caller DOCKER_HOST is overridden (prevents split-brain).
 podman_custom="$(
   cd "$tmp_shared/pen"
   unset DOCKER_HOST REGISTRAR_IMAGE
@@ -318,17 +318,17 @@ podman_custom="$(
 )" || fail "HOGMAN_RUNTIME=podman custom socket failed"
 [ "$podman_custom" = "unix:///run/custom/podman.sock" ] || fail "podman custom socket got '$podman_custom'"
 
-podman_explicit_host="$(
+podman_override_stale="$(
   cd "$tmp_shared/pen"
   unset REGISTRAR_IMAGE
-  export HOGMAN_RUNTIME=podman DOCKER_HOST=unix:///var/run/docker.sock DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  export HOGMAN_RUNTIME=podman PODMAN_SOCKET=/run/podman/podman.sock DOCKER_HOST=unix:///var/run/docker.sock DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
   die() { echo "hogman: $*" >&2; exit 1; }
   info() { :; }
   eval "$runtime_fns"
   load_env
   printf '%s\n' "$DOCKER_HOST"
-)" || fail "HOGMAN_RUNTIME=podman explicit DOCKER_HOST failed"
-[ "$podman_explicit_host" = "unix:///var/run/docker.sock" ] || fail "explicit DOCKER_HOST overwritten: '$podman_explicit_host'"
+)" || fail "HOGMAN_RUNTIME=podman stale DOCKER_HOST override failed"
+[ "$podman_override_stale" = "unix:///run/podman/podman.sock" ] || fail "stale DOCKER_HOST was not overridden: '$podman_override_stale'"
 
 # 3. Invalid HOGMAN_RUNTIME and traversal PODMAN_SOCKET fail closed.
 bad_rt="$(

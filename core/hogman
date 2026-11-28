@@ -87,9 +87,9 @@ configure_runtime() {
       valid_socket_path "$sock" || die "PODMAN_SOCKET must be a clean absolute path"
       export HOGMAN_RUNTIME="podman"
       export PODMAN_SOCKET="$sock"
-      if [ -z "${DOCKER_HOST:-}" ]; then
-        export DOCKER_HOST="unix://$sock"
-      fi
+      # Always force DOCKER_HOST to the Podman socket so a caller's leftover
+      # DOCKER_HOST cannot cause build/compose split-brain across runtimes.
+      export DOCKER_HOST="unix://$sock"
       ;;
     *)
       die "HOGMAN_RUNTIME must be 'docker' or 'podman' (got '$rt')"
