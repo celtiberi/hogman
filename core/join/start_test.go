@@ -169,7 +169,61 @@ esac
 		}
 	}
 
-	// 7. CRLF SHA256SUMS is accepted cleanly.
+	// 7. Compact token expansion (t=<tok>, k=<key>, k=<key>&for=share) with HOGMAN_EXPECTED_HOST.
+	for _, tc := range []struct {
+		name     string
+		token    string
+		extra    []string
+		wantArgs string
+	}{
+		{
+			name:     "invite token",
+			token:    "t=compact123",
+			wantArgs: "FAKE_HOGMAN_ARGS:https://pen2.gate.example.com/join#t=compact123",
+		},
+		{
+			name:     "device token",
+			token:    "k=hskey_456",
+			wantArgs: "FAKE_HOGMAN_ARGS:https://pen2.gate.example.com/join#k=hskey_456",
+		},
+		{
+			name:     "share token with flags",
+			token:    "k=hskey_789&for=share",
+			extra:    []string{"share", "--private-name", "8080", "--note=Mom's photos"},
+			wantArgs: "FAKE_HOGMAN_ARGS:share --private-name 8080 --note=Mom's photos https://pen2.gate.example.com/join#k=hskey_789&for=share",
+		},
+	} {
+		args := append([]string{tc.token}, tc.extra...)
+		out, curlLog, err = runStart(homeFresh, []string{"HOGMAN_EXPECTED_HOST=pen2.gate.example.com"}, args...)
+		if err != nil || !strings.Contains(out, tc.wantArgs) {
+			t.Fatalf("compact case %q failed: err=%v out=%s", tc.name, err, out)
+		}
+		if !strings.Contains(curlLog, "https://pen2.gate.example.com/join/dl/SHA256SUMS") {
+			t.Fatalf("compact case %q fetched unexpected host: %s", tc.name, curlLog)
+		}
+	}
+
+	// 7b. Compact tokens without HOGMAN_EXPECTED_HOST or with malformed chars are rejected before curl.
+	out, curlLog, err = runStart(homeFresh, nil, "t=compact123")
+	if err == nil || curlLog != "" {
+		t.Fatalf("compact token without HOGMAN_EXPECTED_HOST must fail before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+	}
+	for _, badTok := range []string{
+		"t=",
+		"k=",
+		"k=&for=share",
+		"t=abc&for=share",
+		"k=abc&extra=1",
+		"k=abc;id",
+		"t=../evil",
+	} {
+		out, curlLog, err = runStart(homeFresh, []string{"HOGMAN_EXPECTED_HOST=pen2.gate.example.com"}, badTok)
+		if err == nil || curlLog != "" {
+			t.Fatalf("bad compact token %q must fail before curl, err=%v curlLog=%q out=%s", badTok, err, curlLog, out)
+		}
+	}
+
+	// 8. CRLF SHA256SUMS is accepted cleanly.
 	_ = os.WriteFile(filepath.Join(dlDir, "SHA256SUMS"), []byte(strings.ReplaceAll(sumsBody, "\n", "\r\n")), 0o600)
 	out, _, err = runStart(homeFresh, []string{"HOGMAN_EXPECTED_HOST=pen2.gate.example.com"}, "https://pen2.gate.example.com/join#t=crlfok")
 	_ = os.WriteFile(filepath.Join(dlDir, "SHA256SUMS"), []byte(sumsBody), 0o600)

@@ -144,6 +144,36 @@ if [ -z "$link" ]; then
 fi
 link="$(printf '%s' "$link" | tr -d ' \r\n\t')"
 
+# Compact token form (t=<tok>, k=<key>, k=<key>&for=share) avoids repeating
+# the gate hostname when HOGMAN_EXPECTED_HOST is already pinned.
+case "$link" in
+  t=*|k=*)
+    if [ -z "${HOGMAN_EXPECTED_HOST:-}" ]; then
+      die "short token requires HOGMAN_EXPECTED_HOST; paste the full https://<host>/join#... link instead"
+    fi
+    case "$HOGMAN_EXPECTED_HOST" in
+      ""|*[!a-zA-Z0-9.:-]*) die "unexpected host: $HOGMAN_EXPECTED_HOST" ;;
+    esac
+    _frag="$link"
+    case "$_frag" in
+      t=*)
+        _tok="${_frag#t=}"
+        ;;
+      k=*\&for=share)
+        _tok="${_frag#k=}"
+        _tok="${_tok%&for=share}"
+        ;;
+      k=*)
+        _tok="${_frag#k=}"
+        ;;
+    esac
+    case "$_tok" in
+      ""|*[!a-zA-Z0-9._-]*) die "that doesn't look like a Hogman invite link (invalid token)" ;;
+    esac
+    link="https://$HOGMAN_EXPECTED_HOST/join#$_frag"
+    ;;
+esac
+
 # https://<host>/join#t=... (an invite) or #k=... (a device link).
 case "$link" in
   https://*) ;;
