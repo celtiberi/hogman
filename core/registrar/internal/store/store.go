@@ -159,7 +159,9 @@ CREATE TABLE IF NOT EXISTS audit (
 `
 
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	// Cap SQLite's page cache at 256 KiB (default is 2 MiB) since a pen ledger
+	// is well under 1 MiB and per-pen memory directly limits host density.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=cache_size(-256)")
 	if err != nil {
 		return nil, err
 	}

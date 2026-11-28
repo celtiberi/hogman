@@ -19,8 +19,9 @@ services:
     mem_limit: 256m
     pids_limit: 128
     environment:
-      GOGC: "25"
-      GOMEMLIMIT: 180MiB
+      GOMAXPROCS: "${HEADSCALE_GOMAXPROCS:-1}"
+      GOGC: "${HEADSCALE_GOGC:-25}"
+      GOMEMLIMIT: "${HEADSCALE_GOMEMLIMIT:-24MiB}"
     tmpfs:
       - /var/run/headscale:uid=${HOGMAN_UID:-1000},gid=${HOGMAN_GID:-1000},mode=0700
       - /tmp:uid=${HOGMAN_UID:-1000},gid=${HOGMAN_GID:-1000},mode=0700
@@ -32,9 +33,11 @@ services:
     networks: [core]
     healthcheck:
       test: ["CMD", "headscale", "health"]
-      interval: 5s
+      interval: 30s
       timeout: 3s
       retries: 20
+      start_period: 30s
+      start_interval: 2s
 
   edge:
     image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
@@ -120,8 +123,9 @@ services:
       ACME_FALLBACK_CA_URL: ${ACME_FALLBACK_CA_URL:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
       ACME_RESOLVERS: ${ACME_RESOLVERS:-1.1.1.1:53,8.8.8.8:53}
-      GOGC: "25"
-      GOMEMLIMIT: 96MiB
+      GOMAXPROCS: "${REGISTRAR_GOMAXPROCS:-1}"
+      GOGC: "${REGISTRAR_GOGC:-25}"
+      GOMEMLIMIT: "${REGISTRAR_GOMEMLIMIT:-16MiB}"
     volumes:
       - ./data/registrar:/var/lib/registrar
       - ./portal:/srv/portal:ro
@@ -131,10 +135,11 @@ services:
       - ${HOGMAN_ACME_SOCK_DIR:-/run/hogman-acme}:/run/hogman-acme:ro   # the host's challenge DNS API
     healthcheck:
       test: ["CMD", "registrar", "health"]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 60
       start_period: 120s
+      start_interval: 2s
     depends_on:
       headscale: { condition: service_healthy }
       edge: { condition: service_started }
