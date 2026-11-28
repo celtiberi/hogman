@@ -129,3 +129,133 @@ grep -q "UNEXPECTED_OK" <<<"$mig_err" && fail "own_runtime_files swallowed docke
 grep -q "sudo chown -R 1000:1000 $tmp_mig/data/headscale/lib" <<<"$mig_err" \
   || fail "own_runtime_files failure missing manual chown hint: $mig_err"
 echo "non-root headscale/lib migration check: ok"
+
+# Verify shared-binary hosted mode (REGISTRAR_IMAGE + FRONT_DOOR=true):
+# 1) compose.yaml resolves REGISTRAR_IMAGE when pinned to sha256:<64-hex>, and
+#    falls back to hogman/registrar:dev when unset.
+pinned_id="sha256:1111111111111111111111111111111111111111111111111111111111111111"
+old_id="sha256:2222222222222222222222222222222222222222222222222222222222222222"
+pinned_cfg="$(REGISTRAR_IMAGE="$pinned_id" docker compose -p check -f compose.yaml -f compose.front.yaml config --format json)"
+[ "$(jq -r '.services.registrar.image' <<<"$pinned_cfg")" = "$pinned_id" ] \
+  || fail "compose front config did not resolve pinned REGISTRAR_IMAGE"
+[ "$(jq -r '.services.registrar.image' <<<"$cfg")" = "hogman/registrar:dev" ] \
+  || fail "compose default registrar image changed unexpectedly"
+
+# 2) core/hogman load_env + use_prebuilt_or_build behavior for hosted vs standalone.
+tmp_shared="$(mktemp -d)"
+trap 'rm -rf "$tmp_mig" "$tmp_shared"' EXIT
+mkdir -p "$tmp_shared/bin" "$tmp_shared/pen/data" "$tmp_shared/pen/registrar"
+cat > "$tmp_shared/pen/.env" <<'ENV'
+NETWORK=bobo
+ZONE=bobo.pens.hogman.network
+PUBLIC_HOST=bobo.gate.hogman.network
+FRONT_DOOR=true
+ENV
+printf 'REGISTRAR_IMAGE=%s\n' "$old_id" > "$tmp_shared/pen/data/state.env"
+cat > "$tmp_shared/bin/docker" <<'SH'
+#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  [ "$3" = "${FAKE_PRESENT_IMAGE:-}" ] && exit 0
+  exit 1
+fi
+echo "unexpected docker call: $*" >&2
+exit 99
+SH
+chmod +x "$tmp_shared/bin/docker"
+
+hogman_fns="$(awk '
+  /^valid_host\(\)/,/^}/ { print }
+  /^valid_ipv4\(\)/,/^}/ { print }
+  /^valid_image_id\(\)/,/^}/ { print }
+  /^load_env\(\)/,/^}/ { print }
+  /^use_prebuilt_or_build\(\)/,/^}/ { print }
+' "$REPO/core/hogman")"
+
+# Caller REGISTRAR_IMAGE overrides stale state.env, skips data/join-dl, and uses --no-build.
+shared_out="$(
+  cd "$tmp_shared/pen"
+  export PATH="$tmp_shared/bin:$PATH" DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  export REGISTRAR_IMAGE="$pinned_id" FAKE_PRESENT_IMAGE="$pinned_id"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$hogman_fns"
+  load_env
+  use_prebuilt_or_build
+  printf '%s|%s\n' "$REGISTRAR_IMAGE" "$REGISTRAR_BUILD_FLAG"
+)" || fail "hosted shared-binary load_env/use_prebuilt_or_build failed"
+[ "$shared_out" = "$pinned_id|--no-build" ] \
+  || fail "hosted shared-binary got '$shared_out', want '$pinned_id|--no-build'"
+[ ! -e "$tmp_shared/pen/data/join-dl" ] \
+  || fail "hosted pen unexpectedly created data/join-dl"
+[ ! -e "$tmp_shared/pen/registrar/registrar.bin" ] \
+  || fail "hosted pen unexpectedly created registrar/registrar.bin"
+
+# Floating tags are rejected fail-closed.
+bad_tag_err="$(
+  cd "$tmp_shared/pen"
+  export PATH="$tmp_shared/bin:$PATH" DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  export REGISTRAR_IMAGE="hogman/registrar:latest"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$hogman_fns"
+  load_env 2>&1
+  echo UNEXPECTED_OK
+)" || true
+grep -q "UNEXPECTED_OK" <<<"$bad_tag_err" && fail "load_env accepted floating tag in REGISTRAR_IMAGE"
+grep -q "immutable sha256" <<<"$bad_tag_err" || fail "load_env error missing immutable sha256 message: $bad_tag_err"
+
+# Missing local REGISTRAR_IMAGE fails closed.
+missing_img_err="$(
+  cd "$tmp_shared/pen"
+  export PATH="$tmp_shared/bin:$PATH" DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  export REGISTRAR_IMAGE="$pinned_id" FAKE_PRESENT_IMAGE="$old_id"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$hogman_fns"
+  load_env
+  use_prebuilt_or_build 2>&1
+  echo UNEXPECTED_OK
+)" || true
+grep -q "UNEXPECTED_OK" <<<"$missing_img_err" && fail "use_prebuilt_or_build accepted absent local REGISTRAR_IMAGE"
+grep -q "not present locally" <<<"$missing_img_err" || fail "missing image error unclear: $missing_img_err"
+
+# Hosted pen without REGISTRAR_IMAGE and without prebuilt/registrar fails fast instead of building from source.
+rm -f "$tmp_shared/pen/data/state.env"
+no_reg_err="$(
+  cd "$tmp_shared/pen"
+  export PATH="$tmp_shared/bin:$PATH" DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  unset REGISTRAR_IMAGE
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$hogman_fns"
+  load_env
+  use_prebuilt_or_build 2>&1
+  echo UNEXPECTED_OK
+)" || true
+grep -q "UNEXPECTED_OK" <<<"$no_reg_err" && fail "hosted pen without REGISTRAR_IMAGE or prebuilt did not fail fast"
+grep -q "no REGISTRAR_IMAGE" <<<"$no_reg_err" || fail "missing REGISTRAR_IMAGE error unclear: $no_reg_err"
+
+# Standalone pen (FRONT_DOOR=false) preserves existing copy + --build behavior.
+mkdir -p "$tmp_shared/standalone/data" "$tmp_shared/standalone/prebuilt/join" "$tmp_shared/standalone/registrar"
+cat > "$tmp_shared/standalone/.env" <<'ENV'
+NETWORK=solo
+ZONE=solo.pens.hogman.network
+PUBLIC_HOST=solo.gate.hogman.network
+FRONT_DOOR=false
+ENV
+printf 'abc  hogman-Linux-x86_64\n' > "$tmp_shared/standalone/prebuilt/join/SHA256SUMS"
+printf 'bin\n' > "$tmp_shared/standalone/prebuilt/join/hogman-Linux-x86_64"
+solo_out="$(
+  cd "$tmp_shared/standalone"
+  export PATH="$tmp_shared/bin:$PATH" DATA="$tmp_shared/standalone/data" STATE="$tmp_shared/standalone/data/state.env"
+  unset REGISTRAR_IMAGE
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$hogman_fns"
+  load_env
+  use_prebuilt_or_build
+  printf '%s|%s\n' "${REGISTRAR_IMAGE:-}" "$REGISTRAR_BUILD_FLAG"
+)" || fail "standalone use_prebuilt_or_build failed"
+[ "$solo_out" = "|--build" ] || fail "standalone got '$solo_out', want '|--build'"
+[ -f "$tmp_shared/standalone/data/join-dl/SHA256SUMS" ] || fail "standalone did not copy prebuilt/join to data/join-dl"
+echo "hosted shared-binary mode check: ok"
