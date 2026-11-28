@@ -86,6 +86,28 @@ func parsePositiveID(raw, kind string) (int64, error) {
 	return id, nil
 }
 
+// isReadOnlyCLI reports whether args names a strictly read-only CLI command
+// that can open the SQLite ledger via store.OpenReadOnly without taking a write
+// lock or running migrations.
+func isReadOnlyCLI(args []string) bool {
+	pos, _ := splitFlags(args)
+	if len(pos) < 1 {
+		return false
+	}
+	sub := ""
+	if len(pos) > 1 {
+		sub = pos[1]
+	}
+	switch pos[0] {
+	case "member", "invite", "device", "name":
+		return sub == "list"
+	case "audit":
+		return true
+	default:
+		return false
+	}
+}
+
 func cli(ctx context.Context, s *registrar.Service, args []string) error {
 	a := registrar.Actor{CLI: true}
 	pos, flags := splitFlags(args)

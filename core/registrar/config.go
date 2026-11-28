@@ -108,6 +108,10 @@ func loadHomeCertConfig(s *registrar.Service, homeTLSDir string, logger *slog.Lo
 }
 
 func setup() (*registrar.Service, func() error) {
+	return setupWithMode(false)
+}
+
+func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 	coreIP := strings.TrimSpace(os.Getenv("CORE_MESH_IP"))
 	if coreIP == "" {
 		if tsDir := strings.TrimSpace(os.Getenv("TSNET_STATE_DIR")); tsDir != "" {
@@ -148,7 +152,12 @@ func setup() (*registrar.Service, func() error) {
 	if err != nil {
 		log.Fatalf("headscale API key: %v", err)
 	}
-	st, err := store.Open(dbPath)
+	var st *store.Store
+	if readOnly {
+		st, err = store.OpenReadOnly(dbPath)
+	} else {
+		st, err = store.Open(dbPath)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

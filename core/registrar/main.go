@@ -51,13 +51,13 @@ func run(args []string) int {
 		}
 		return 0
 	case "serve":
-		s, closeStore := setup()
+		s, closeStore := setupWithMode(false)
 		defer closeStore()
 		serve(s, logger)
 		return 0
 	}
 
-	s, closeStore := setup()
+	s, closeStore := setupWithMode(isReadOnlyCLI(args))
 	defer closeStore()
 	if err := cli(context.Background(), s, args); err != nil {
 		var de *registrar.Error
