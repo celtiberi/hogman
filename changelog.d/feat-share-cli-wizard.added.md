@@ -1,0 +1,1 @@
+- Added an interactive `hogman share` CLI walkthrough (triggered when run with no arguments on a terminal) that detects running local web ports, accepts folders/ports/LAN URLs, expands `~/` paths, suggests clean site names or `--private-name`, and prompts for a share link on unjoined machines without placing secrets in shell history.
