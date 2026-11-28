@@ -21,6 +21,28 @@ func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.noteSet = cmd.Flags().Changed("note")
+			if len(args) == 0 && !o.linkStdin && o.stateDir == "" && !o.enrollOnly && u.IsTerminal() {
+				res, err := share.RunWizard(share.StartOptions{
+					Pen:             o.pen,
+					ControlCA:       o.controlCA,
+					Note:            o.note,
+					NoteSet:         o.noteSet,
+					PrivateName:     o.privateName,
+					Background:      o.background,
+					Foreground:      o.foreground,
+					NoService:       o.noService,
+					UpstreamHost:    o.upstreamHost,
+					IdentityHeaders: o.identityHeaders,
+				}, u, nil)
+				if err != nil {
+					return err
+				}
+				o.pen = res.Pen
+				o.privateName = res.PrivateName
+				o.note = res.Note
+				o.noteSet = res.NoteSet
+				return h.shareStart(res.Name, res.Target, res.RawLink, *o)
+			}
 			if o.privateName {
 				if len(args) == 3 {
 					return usageErrorf("cannot pass both a share name (%q) and --private-name; use: hogman share --private-name %s '<server link>' [--note %q]", args[0], args[1], args[0])

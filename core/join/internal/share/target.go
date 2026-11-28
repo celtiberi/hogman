@@ -21,6 +21,7 @@ import (
 const Usage = `hogman share: put something on your pen under its own name
 
 usage:
+  hogman share                                         interactive walkthrough (pick a running port, folder, or LAN URL)
   hogman share <name> <target>                         share from this computer (it must be on the pen)
   hogman share <name> <target> '<server link>'         share from a computer that isn't on the pen
   hogman share --private-name <target> [--note TEXT]   share under a random hostname (label stays inside the pen)
@@ -28,7 +29,7 @@ usage:
   hogman share stop <name>                             take a share down and give its name back
 
 <target> is a port on this computer (3000), a local web address
-(http://localhost:8080) or a folder (./site) to serve as a website.
+(http://localhost:8080) or a folder (~/Photos or ./site) to serve as a website.
 <name> becomes https://<name>.<pen-zone>, open to everyone in the pen.
 Note: <name> is publicly visible in certificate logs (contents stay private);
 don't put anything sensitive in it.
@@ -242,7 +243,11 @@ func ParseTarget(what string) (target string, folder bool, err error) {
 		}
 		return strings.TrimSuffix(u.String(), "/"), false, nil
 	}
-	abs, err := filepath.Abs(what)
+	expanded, err := ExpandHomePath(what)
+	if err != nil {
+		return "", false, err
+	}
+	abs, err := filepath.Abs(expanded)
 	if err != nil {
 		return "", false, err
 	}
@@ -251,6 +256,22 @@ func ParseTarget(what string) (target string, folder bool, err error) {
 		return "", false, link.Errorf("%q is not a port, a web address (http://localhost:8080) or a folder", what)
 	}
 	return abs, true, nil
+}
+
+// ExpandHomePath expands a leading "~", "~/", or "~\" to the current user's
+// home directory so interactive prompts and quoted paths work across platforms.
+func ExpandHomePath(raw string) (string, error) {
+	if raw == "~" {
+		return os.UserHomeDir()
+	}
+	if strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, raw[2:]), nil
+	}
+	return raw, nil
 }
 
 func ResolveNote(old *state.ShareConfig, note string, noteSet bool) string {
