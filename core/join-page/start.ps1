@@ -283,10 +283,10 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [string
         if ([string]::IsNullOrWhiteSpace($expected)) {
             Die "short token requires -ExpectedHost; paste the full https://<host>/join#... link instead"
         }
-        if ($expected -notmatch '^[a-zA-Z0-9.:-]+$') {
+        if ($expected -notmatch '^[a-zA-Z0-9.:-]+\z') {
             Die "unexpected host: $expected"
         }
-        if ($link -notmatch '^(t=[a-zA-Z0-9._-]+|k=[a-zA-Z0-9._-]+(&for=share)?)$') {
+        if ($link -notmatch '^(t=[a-zA-Z0-9._-]+|k=[a-zA-Z0-9._-]+(&for=share)?)\z') {
             Die "that doesn't look like a Hogman invite link (invalid token)"
         }
         $link = "https://$expected/join#$link"

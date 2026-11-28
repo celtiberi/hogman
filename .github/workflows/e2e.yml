@@ -149,6 +149,7 @@ jobs:
               { host, cleanLink: shareLink, forShare: true, isWork: false },
               { host, cleanLink: shareLink, forShare: true, isWork: true },
               { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "photos", target: "~/My Photos", privateName: false, note: "Family''s photos" } },
+              { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "blog", target: "C:\\Bob\u2019s Photos", privateName: false, note: "Bob\u2019s blog\u2019; Write-Host PWNED; \u2018\u201A\u201B" } },
               { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "", target: "C:\\My Photos", privateName: true, note: "Private label" } },
             ]) {
               const { winStartCmd, winManualCmd } = buildJoinCommands(opts);
@@ -160,13 +161,13 @@ jobs:
             throw "failed to generate Windows PowerShell commands from commands.js"
           }
           $cmdFile = Join-Path $env:RUNNER_TEMP "win-join-cmds.txt"
-          [System.IO.File]::WriteAllLines($cmdFile, $cmds, [System.Text.Encoding]::ASCII)
+          [System.IO.File]::WriteAllLines($cmdFile, $cmds, (New-Object System.Text.UTF8Encoding($false)))
           $checkScript = @'
           $ErrorActionPreference = "Stop"
           $tokens = $null; $errs = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "core/join-page/start.ps1").Path, [ref]$tokens, [ref]$errs)
           if ($errs -and $errs.Count -gt 0) { throw "start.ps1 parse errors: $($errs -join '; ')" }
-          foreach ($line in [System.IO.File]::ReadAllLines($env:WIN_CMD_FILE)) {
+          foreach ($line in [System.IO.File]::ReadAllLines($env:WIN_CMD_FILE, [System.Text.Encoding]::UTF8)) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
             $t2 = $null; $e2 = $null
             [void][System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$t2, [ref]$e2)

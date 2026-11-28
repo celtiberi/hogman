@@ -151,6 +151,42 @@ test('buildJoinCommands generates compact zsh-safe and PowerShell-safe start and
   assert.equal(localShare.unixCmd, `~/hogman share --pen bobo photos ~/Photos --note='Trips'`);
   assert.equal(localShare.winCmd, `& "$env:USERPROFILE\\hogman.exe" 'share' '--pen' 'bobo' 'photos' ($HOME + '\\Photos') '--note=Trips'`);
 
+  // PowerShell single-quote escaping MUST double ASCII ' and all four Unicode
+  // curly single-quote delimiters (U+2018, U+2019, U+201A, U+201B) in notes,
+  // regular folder paths, and ~\ paths.
+  for (const [label, ch] of [
+    ['ASCII apostrophe', "'"],
+    ['left single quote U+2018', '\u2018'],
+    ['right single quote U+2019', '\u2019'],
+    ['low-9 single quote U+201A', '\u201A'],
+    ['high-reversed-9 quote U+201B', '\u201B'],
+  ]) {
+    const dbl = ch + ch;
+    const payload = `Bob${ch}s blog${ch}; Write-Host PWNED; ${ch}`;
+    const winDir = buildLocalShareCommands({
+      name: 'blog',
+      target: `C:\\Bob${ch}s Photos`,
+      note: payload,
+    });
+    assert.equal(winDir.ok, true, label);
+    assert.ok(winDir.winCmd.includes(`'C:\\Bob${dbl}s Photos'`), `folder failed for ${label}: ${winDir.winCmd}`);
+    assert.ok(
+      winDir.winCmd.includes(`'--note=Bob${dbl}s blog${dbl}; Write-Host PWNED; ${dbl}'`),
+      `note failed for ${label}: ${winDir.winCmd}`,
+    );
+
+    const tildeDir = buildLocalShareCommands({
+      name: 'blog',
+      target: `~\\Bob${ch}s Photos`,
+      note: payload,
+    });
+    assert.equal(tildeDir.ok, true, label);
+    assert.ok(
+      tildeDir.winCmd.includes(`($HOME + '\\Bob${dbl}s Photos')`),
+      `tilde folder failed for ${label}: ${tildeDir.winCmd}`,
+    );
+  }
+
   // Direct helpers match buildJoinCommands output.
   assert.equal(buildStartCommand(HOST, link), personalJoin.startCmd);
   assert.equal(buildManualCommand(HOST, link), personalJoin.manualCmd);
@@ -371,6 +407,7 @@ test('join-page extension install button and copy use same-origin icon and offic
   const html = fs.readFileSync(new URL('../../join-page/index.html', import.meta.url), 'utf8');
   const storeURL = 'https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk';
   assert.ok(!html.includes('nothing else to set'), 'join-page must not claim nothing else to set');
+  assert.ok(!html.includes('maxlength='), 'join-page must not use HTML maxlength (D-56: validate instead of truncating)');
   assert.ok(!html.includes('Windows support is coming soon'), 'join-page Windows tab must be active');
   assert.ok(html.includes('href="/start.ps1"'), 'join-page Windows tab must link to /start.ps1');
   assert.ok(

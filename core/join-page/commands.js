@@ -192,17 +192,25 @@ export function quotePosixArg(raw, { expandTilde = false } = {}) {
   return quotePosixLiteral(s);
 }
 
+// PowerShell treats ASCII ' (U+0027) AND Unicode curly single quotes
+// (U+2018, U+2019, U+201A, U+201B) as single-quote string delimiters.
+// Double every one of them by itself so Smart Quotes cannot break out.
+const PS_SINGLE_QUOTE_RE = /['\u2018\u2019\u201A\u201B]/g;
+
+function escapePowerShellSingleQuoted(raw) {
+  return String(raw).replace(PS_SINGLE_QUOTE_RE, m => m + m);
+}
+
 export function quotePowerShellArg(raw, { expandTilde = false } = {}) {
   const s = String(raw);
   if (expandTilde) {
     if (s === '~' || s === '~/' || s === '~\\') return '$HOME';
     if (s.startsWith('~/') || s.startsWith('~\\')) {
       const rest = s.slice(2).replaceAll('/', '\\');
-      const escaped = rest.replaceAll("'", "''");
-      return `($HOME + '\\${escaped}')`;
+      return `($HOME + '\\${escapePowerShellSingleQuoted(rest)}')`;
     }
   }
-  return `'${s.replaceAll("'", "''")}'`;
+  return `'${escapePowerShellSingleQuoted(s)}'`;
 }
 
 export function compactLinkArg(host, cleanLink) {
