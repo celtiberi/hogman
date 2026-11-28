@@ -148,7 +148,7 @@ jobs:
               { host, cleanLink: link, forShare: false, isWork: false },
               { host, cleanLink: shareLink, forShare: true, isWork: false },
               { host, cleanLink: shareLink, forShare: true, isWork: true },
-              { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "photos", target: "~/My Photos", privateName: false, note: "Family'\''s photos" } },
+              { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "photos", target: "~/My Photos", privateName: false, note: "Family''s photos" } },
               { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "", target: "C:\\My Photos", privateName: true, note: "Private label" } },
             ]) {
               const { winStartCmd, winManualCmd } = buildJoinCommands(opts);
