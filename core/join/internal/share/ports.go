@@ -18,6 +18,10 @@ type DiscoveredPort struct {
 	SuggestedName string
 }
 
+// Curated common local web-app and media-server ports. Admin tools and
+// unauthenticated host-control services (such as Portainer, Syncthing,
+// Ollama, Jupyter, Prometheus, and n8n) are intentionally omitted from
+// one-key suggestions so users don't accidentally expose them to the whole pen.
 var commonWebPorts = []DiscoveredPort{
 	{Port: 2283, Label: "Immich", SuggestedName: "immich"},
 	{Port: 2368, Label: "Ghost", SuggestedName: "blog"},
@@ -28,21 +32,13 @@ var commonWebPorts = []DiscoveredPort{
 	{Port: 4321, Label: "Astro dev server", SuggestedName: "app"},
 	{Port: 5000, Label: "Local web app", SuggestedName: "app"},
 	{Port: 5173, Label: "Vite dev server", SuggestedName: "app"},
-	{Port: 5678, Label: "n8n", SuggestedName: "n8n"},
-	{Port: 7860, Label: "Gradio / AI UI", SuggestedName: "ai"},
 	{Port: 8000, Label: "Local web server", SuggestedName: "app"},
 	{Port: 8080, Label: "Local web server", SuggestedName: "app"},
 	{Port: 8081, Label: "Local web server", SuggestedName: "app"},
 	{Port: 8088, Label: "Local web server", SuggestedName: "app"},
 	{Port: 8096, Label: "Jellyfin", SuggestedName: "jellyfin"},
 	{Port: 8123, Label: "Home Assistant", SuggestedName: "home-assistant"},
-	{Port: 8384, Label: "Syncthing", SuggestedName: "syncthing"},
 	{Port: 8443, Label: "Local HTTPS service", SuggestedName: "app"},
-	{Port: 8888, Label: "Jupyter / web server", SuggestedName: "notebook"},
-	{Port: 9000, Label: "Local web service", SuggestedName: "app"},
-	{Port: 9090, Label: "Prometheus / web service", SuggestedName: "metrics"},
-	{Port: 9443, Label: "Portainer / HTTPS service", SuggestedName: "app"},
-	{Port: 11434, Label: "Ollama", SuggestedName: "ollama"},
 	{Port: 32400, Label: "Plex Media Server", SuggestedName: "plex"},
 }
 
@@ -67,18 +63,19 @@ func HogmanProxyPorts(pens []PenConn) map[int]bool {
 	return out
 }
 
-// DiscoverLocalPorts probes common local web-app ports on 127.0.0.1 in parallel
-// without elevated privileges or external commands, closing connections
-// immediately without sending bytes.
+// DiscoverLocalPorts probes common local web-app ports on 127.0.0.1 and [::1]
+// in parallel without elevated privileges or external commands, closing
+// connections immediately without sending bytes.
 func DiscoverLocalPorts(exclude map[int]bool) []DiscoveredPort {
-	return discoverPortsOn("127.0.0.1", commonWebPorts, exclude, 60*time.Millisecond)
+	return discoverPortsOn([]string{"127.0.0.1", "::1"}, commonWebPorts, exclude, 60*time.Millisecond)
 }
 
-func discoverPortsOn(host string, candidates []DiscoveredPort, exclude map[int]bool, timeout time.Duration) []DiscoveredPort {
+func discoverPortsOn(hosts []string, candidates []DiscoveredPort, exclude map[int]bool, timeout time.Duration) []DiscoveredPort {
 	var (
-		mu  sync.Mutex
-		wg  sync.WaitGroup
-		hit []DiscoveredPort
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		seen = make(map[int]bool)
+		hit  []DiscoveredPort
 	)
 	for _, cand := range candidates {
 		if exclude[cand.Port] {
@@ -87,14 +84,21 @@ func discoverPortsOn(host string, candidates []DiscoveredPort, exclude map[int]b
 		wg.Add(1)
 		go func(c DiscoveredPort) {
 			defer wg.Done()
-			conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(c.Port)), timeout)
-			if err != nil {
+			portStr := strconv.Itoa(c.Port)
+			for _, host := range hosts {
+				conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, portStr), timeout)
+				if err != nil {
+					continue
+				}
+				_ = conn.Close()
+				mu.Lock()
+				if !seen[c.Port] {
+					seen[c.Port] = true
+					hit = append(hit, c)
+				}
+				mu.Unlock()
 				return
 			}
-			_ = conn.Close()
-			mu.Lock()
-			hit = append(hit, c)
-			mu.Unlock()
 		}(cand)
 	}
 	wg.Wait()

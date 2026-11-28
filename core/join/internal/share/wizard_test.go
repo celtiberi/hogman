@@ -62,7 +62,7 @@ func TestDiscoverPortsAndExcludeProxyPorts(t *testing.T) {
 	candidates := []DiscoveredPort{
 		{Port: port, Label: "Test app", SuggestedName: "testapp"},
 	}
-	found := discoverPortsOn("127.0.0.1", candidates, nil, 150*time.Millisecond)
+	found := discoverPortsOn([]string{"127.0.0.1", "::1"}, candidates, nil, 150*time.Millisecond)
 	if len(found) != 1 || found[0].Port != port {
 		t.Fatalf("discoverPortsOn = %+v, want port %d", found, port)
 	}
@@ -72,9 +72,29 @@ func TestDiscoverPortsAndExcludeProxyPorts(t *testing.T) {
 	if !excl[port] {
 		t.Fatalf("HogmanProxyPorts did not extract port %d: %+v", port, excl)
 	}
-	found = discoverPortsOn("127.0.0.1", candidates, excl, 150*time.Millisecond)
+	found = discoverPortsOn([]string{"127.0.0.1", "::1"}, candidates, excl, 150*time.Millisecond)
 	if len(found) != 0 {
 		t.Fatalf("excluded port should not be returned, got %+v", found)
+	}
+
+	// IPv6 loopback-only servers (e.g. Vite/Node bound to ::1) are also discovered.
+	if ln6, err := net.Listen("tcp6", "[::1]:0"); err == nil {
+		defer ln6.Close()
+		port6 := ln6.Addr().(*net.TCPAddr).Port
+		found6 := discoverPortsOn([]string{"127.0.0.1", "::1"}, []DiscoveredPort{
+			{Port: port6, Label: "IPv6 app", SuggestedName: "app"},
+		}, nil, 150*time.Millisecond)
+		if len(found6) != 1 || found6[0].Port != port6 {
+			t.Fatalf("discoverPortsOn IPv6 [::1] = %+v, want port %d", found6, port6)
+		}
+	}
+
+	// Admin/unauthenticated host-control ports must not appear in commonWebPorts.
+	blocked := map[int]bool{9443: true, 8384: true, 11434: true, 8888: true, 9090: true, 5678: true, 7860: true}
+	for _, p := range commonWebPorts {
+		if blocked[p.Port] {
+			t.Fatalf("commonWebPorts must not suggest risky admin/unauth port %d (%s)", p.Port, p.Label)
+		}
 	}
 }
 

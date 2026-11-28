@@ -60,7 +60,7 @@ func RunWizard(o StartOptions, u *ui.UI, deps *WizardDeps) (*WizardResult, error
 		NoteSet:     o.NoteSet,
 	}
 
-	u.Say("Share an app or folder on your pen (press Enter at any prompt to cancel).\n")
+	u.Say("Share an app or folder on your pen (Enter cancels unless a [default] is shown).\n")
 
 	// 1. Resolve pen (if joined) or prompt for a one-time share link.
 	pens := deps.listPens()
