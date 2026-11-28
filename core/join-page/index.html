@@ -49,6 +49,37 @@
 
     <p id="lead" class="lead">Open Terminal on the computer you want to join, and paste this:</p>
 
+    <div id="share-builder" class="step-card share-builder" hidden>
+      <div class="step-head">
+        <span class="step-title">Configure your share</span>
+      </div>
+      <div class="field-group" id="share-name-row">
+        <label for="share-name" id="share-name-label">Site name</label>
+        <input id="share-name" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="photos">
+        <p class="field-hint" id="share-preview">Pick a short name for this site on your pen.</p>
+        <p class="field-err" id="share-name-err" role="alert" hidden></p>
+      </div>
+      <label class="check-row" for="share-private">
+        <input id="share-private" type="checkbox">
+        <span>Use a private random name (keeps your friendly label out of public certificate logs)</span>
+      </label>
+      <div class="field-group">
+        <label for="share-target" id="share-target-label">What to share</label>
+        <input id="share-target" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="8080, http://192.168.1.40, or ~/Photos">
+        <div class="preset-row" id="share-presets" aria-label="Quick examples">
+          <button type="button" class="chip" data-preset="port">Port 8080</button>
+          <button type="button" class="chip" data-preset="folder">Folder</button>
+          <button type="button" class="chip" data-preset="lan">LAN address</button>
+        </div>
+        <p class="field-err" id="share-target-err" role="alert" hidden></p>
+      </div>
+      <div class="field-group">
+        <label for="share-note" id="share-note-label">Description (optional)</label>
+        <input id="share-note" type="text" autocomplete="off" maxlength="140" placeholder="Shown on your pen's home page">
+        <p class="field-err" id="share-note-err" role="alert" hidden></p>
+      </div>
+    </div>
+
     <div id="unix-panel">
       <div class="step-card">
         <div class="step-head">

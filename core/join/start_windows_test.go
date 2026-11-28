@@ -298,6 +298,24 @@ func TestStartPs1BehaviorAndSecurity(t *testing.T) {
 				t.Fatalf("case 4: expected download from pen2, curlLog:\n%s", curlLog)
 			}
 
+			// 4b. Compact share token (k=<key>&for=share) expands with -ExpectedHost and forwards flags cleanly.
+			out, curlLog, err = runStart(home1, nil, "-ExpectedHost", "pen2.gate.example.com", "k=abc123&for=share", "share", "--private-name", "8080", "--note=Mom's photos")
+			if err != nil {
+				t.Fatalf("case 4b (compact share token) failed: err=%v out=%s", err, out)
+			}
+			if !strings.Contains(out, "FAKE_HOGMAN_ARGS:share --private-name 8080 --note=Mom's photos "+shareLink) {
+				t.Fatalf("case 4b: expected expanded share args, got:\n%s", out)
+			}
+			if !strings.Contains(curlLog, "https://pen2.gate.example.com/join/dl/"+binFile) {
+				t.Fatalf("case 4b: expected download from pen2, curlLog:\n%s", curlLog)
+			}
+
+			// 4c. Compact token without -ExpectedHost must be rejected before downloading.
+			out, curlLog, err = runStart(home1, nil, "t=abc123")
+			if err == nil || strings.TrimSpace(curlLog) != "" {
+				t.Fatalf("case 4c (compact token without ExpectedHost) should fail before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+			}
+
 			// 5. Scriptblock invocation (exact /join one-liner mechanism) must survive in an
 			// interactive PowerShell session on BOTH success and error paths without closing the shell.
 			sbHome := filepath.Join(tmp, shellName+"-sb")
@@ -368,6 +386,11 @@ func TestStartPs1BehaviorAndSecurity(t *testing.T) {
 				"https://pen2.gate.example.com/other#t=abc",
 				"https://pen2.gate.example.com/join#t=",
 				"https://user@pen2.gate.example.com/join#t=abc",
+				"t=",
+				"k=&for=share",
+				"t=abc&for=share",
+				"k=abc&extra=1",
+				"k=abc;id",
 			} {
 				out, curlLog, err = runStart(badHome, nil, badLink)
 				if err == nil || strings.TrimSpace(curlLog) != "" {

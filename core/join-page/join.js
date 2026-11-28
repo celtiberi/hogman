@@ -133,19 +133,163 @@ export function initJoinPage({
   const { kind, forShare, cleanLink } = parsed;
   const host = loc.host;
   let isWorkTheme = false;
+  let penZone = '';
   let activeOS = /Windows/.test(nav.userAgent) ? 'win' : 'unix';
-  let {
-    startCmd: unixCmd,
-    manualCmd: longCmd,
-    winStartCmd,
-    winManualCmd,
-  } = buildJoinCommands({ host, cleanLink, forShare, isWork: false });
-  $('cmd').textContent = unixCmd;
-  $('cmd-manual').textContent = longCmd;
-  if ($('win-cmd')) $('win-cmd').textContent = winStartCmd;
-  if ($('win-cmd-manual')) $('win-cmd-manual').textContent = winManualCmd;
-  $('manual').hidden = forShare;
-  if ($('win-manual')) $('win-manual').hidden = forShare;
+  const shareBuilderEl = $('share-builder');
+  const shareNameEl = $('share-name');
+  const sharePrivateEl = $('share-private');
+  const shareTargetEl = $('share-target');
+  const shareNoteEl = $('share-note');
+  const shareNameRowEl = $('share-name-row');
+  const sharePreviewEl = $('share-preview');
+  const shareNoteLabelEl = $('share-note-label');
+  const shareNameErrEl = $('share-name-err');
+  const shareTargetErrEl = $('share-target-err');
+  const shareNoteErrEl = $('share-note-err');
+  const hasShareBuilder = Boolean(forShare && shareBuilderEl && shareNameEl && shareTargetEl);
+
+  const touched = { name: false, target: false, note: false };
+  let unixCmd = '';
+  let longCmd = '';
+  let winStartCmd = '';
+  let winManualCmd = '';
+  let commandReady = true;
+
+  const setFieldErr = (el, msg) => {
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  };
+
+  const setCopyDisabled = disabled => {
+    if ($('copy')) $('copy').disabled = disabled;
+    if ($('win-copy')) $('win-copy').disabled = disabled;
+  };
+
+  const updateSharePlaceholders = () => {
+    if (!hasShareBuilder) return;
+    if (shareNameEl) {
+      shareNameEl.placeholder = isWorkTheme ? 'cooler-1' : 'photos';
+    }
+    if (shareTargetEl) {
+      const folderEx = activeOS === 'win' ? 'C:\\Photos' : '~/Photos';
+      shareTargetEl.placeholder = isWorkTheme
+        ? `http://192.168.1.40, 8080, or ${folderEx}`
+        : `8080, http://192.168.1.40, or ${folderEx}`;
+    }
+  };
+
+  const renderCommands = () => {
+    if (!hasShareBuilder) {
+      ({
+        startCmd: unixCmd,
+        manualCmd: longCmd,
+        winStartCmd,
+        winManualCmd,
+      } = buildJoinCommands({ host, cleanLink, forShare, isWork: isWorkTheme }));
+      commandReady = true;
+      $('cmd').textContent = unixCmd;
+      $('cmd-manual').textContent = longCmd;
+      if ($('win-cmd')) $('win-cmd').textContent = winStartCmd;
+      if ($('win-cmd-manual')) $('win-cmd-manual').textContent = winManualCmd;
+      setCopyDisabled(false);
+      return;
+    }
+
+    const privateName = Boolean(sharePrivateEl && sharePrivateEl.checked);
+    const rawName = String(shareNameEl.value || '');
+    const rawTarget = String(shareTargetEl.value || '');
+    const rawNote = String((shareNoteEl && shareNoteEl.value) || '');
+
+    if (shareNameRowEl) shareNameRowEl.hidden = privateName;
+    if (shareNoteLabelEl) {
+      shareNoteLabelEl.textContent = privateName
+        ? 'Portal label (recommended — stays inside the pen)'
+        : 'Description (optional)';
+    }
+
+    const built = buildJoinCommands({
+      host,
+      cleanLink,
+      forShare: true,
+      isWork: isWorkTheme,
+      share: { name: rawName, target: rawTarget, privateName, note: rawNote },
+    });
+
+    if (sharePreviewEl) {
+      const z = penZone || 'your-pen';
+      if (privateName) {
+        sharePreviewEl.textContent = `Random address under .${z} (friendly label stays inside the pen).`;
+      } else if (!built.errors.name && rawName.trim()) {
+        sharePreviewEl.textContent = `Address: https://${rawName.trim().toLowerCase()}.${z} (site names appear in public certificate logs; contents stay private).`;
+      } else {
+        sharePreviewEl.textContent = `Becomes https://<name>.${z} (site names appear in public certificate logs; contents stay private).`;
+      }
+    }
+
+    const showNameErr = !privateName && (touched.name || rawName.trim().length > 0) ? built.errors.name : '';
+    const showTargetErr = (touched.target || rawTarget.trim().length > 0) ? built.errors.target : '';
+    const showNoteErr = (touched.note || rawNote.trim().length > 0) ? built.errors.note : '';
+    setFieldErr(shareNameErrEl, showNameErr);
+    setFieldErr(shareTargetErrEl, showTargetErr);
+    setFieldErr(shareNoteErrEl, showNoteErr);
+
+    commandReady = built.ok;
+    if (built.ok) {
+      unixCmd = built.startCmd;
+      longCmd = built.manualCmd;
+      winStartCmd = built.winStartCmd;
+      winManualCmd = built.winManualCmd;
+      $('cmd').textContent = unixCmd;
+      $('cmd-manual').textContent = longCmd;
+      if ($('win-cmd')) $('win-cmd').textContent = winStartCmd;
+      if ($('win-cmd-manual')) $('win-cmd-manual').textContent = winManualCmd;
+      setCopyDisabled(false);
+    } else {
+      unixCmd = '';
+      longCmd = '';
+      winStartCmd = '';
+      winManualCmd = '';
+      const placeholder = privateName
+        ? 'Enter what to share above to build your command.'
+        : 'Enter a site name and what to share above to build your command.';
+      $('cmd').textContent = placeholder;
+      $('cmd-manual').textContent = placeholder;
+      if ($('win-cmd')) $('win-cmd').textContent = placeholder;
+      if ($('win-cmd-manual')) $('win-cmd-manual').textContent = placeholder;
+      setCopyDisabled(true);
+    }
+    if ($('copied')) $('copied').textContent = '';
+    if ($('win-copied')) $('win-copied').textContent = '';
+  };
+
+  if (shareBuilderEl) shareBuilderEl.hidden = !hasShareBuilder;
+  if (hasShareBuilder) {
+    shareNameEl.oninput = () => { touched.name = true; renderCommands(); };
+    shareTargetEl.oninput = () => { touched.target = true; renderCommands(); };
+    if (sharePrivateEl) sharePrivateEl.onchange = () => { renderCommands(); };
+    if (shareNoteEl) shareNoteEl.oninput = () => { touched.note = true; renderCommands(); };
+    doc.querySelectorAll('#share-presets button').forEach(btn => {
+      btn.onclick = () => {
+        const preset = btn.dataset.preset;
+        if (preset === 'port') {
+          shareTargetEl.value = '8080';
+        } else if (preset === 'folder') {
+          shareTargetEl.value = activeOS === 'win' ? 'C:\\Photos' : '~/Photos';
+        } else if (preset === 'lan') {
+          shareTargetEl.value = 'http://192.168.1.40';
+        }
+        touched.target = true;
+        renderCommands();
+      };
+    });
+  }
+
+  updateSharePlaceholders();
+  renderCommands();
+
+  $('manual').hidden = false;
+  if ($('win-manual')) $('win-manual').hidden = false;
   // Sharing doesn't need browser proxy setup or VPN coexistence steps.
   $('proxy-note').hidden = forShare;
   $('vpn-note').hidden = forShare;
@@ -159,11 +303,11 @@ export function initJoinPage({
   const updateLead = () => {
     if (forShare) {
       if (isWorkTheme) {
-        $('lead').textContent = 'Run this command on the on-site computer or bridge machine. It downloads hogman and bridges your LAN controller or internal web app over HTTPS:';
+        $('lead').textContent = 'Pick a name and target below, then run the command on the on-site computer or bridge machine:';
       } else if (activeOS === 'win') {
-        $('lead').textContent = 'Copy this into PowerShell on the Windows computer hosting your app or folder. It downloads hogman (no other software needed):';
+        $('lead').textContent = 'Pick a name and what to share below, then paste the command into PowerShell on that Windows computer:';
       } else {
-        $('lead').textContent = 'Copy this into a terminal on the computer hosting your app or folder. It downloads hogman (no other software needed):';
+        $('lead').textContent = 'Pick a name and what to share below, then paste the command into a terminal on that computer:';
       }
       return;
     }
@@ -181,6 +325,7 @@ export function initJoinPage({
     $('join-details').hidden = forShare;
     $('share-details').hidden = !forShare;
     $('sums-line').hidden = false;
+    updateSharePlaceholders();
     updateLead();
     doc.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.os === activeOS)));
   };
@@ -188,6 +333,7 @@ export function initJoinPage({
   show(activeOS);
 
   $('copy').onclick = async () => {
+    if (!commandReady || !unixCmd) return;
     try {
       await nav.clipboard.writeText(unixCmd);
       $('copied').textContent = 'Copied.';
@@ -197,6 +343,7 @@ export function initJoinPage({
   };
   if ($('win-copy')) {
     $('win-copy').onclick = async () => {
+      if (!commandReady || !winStartCmd) return;
       try {
         await nav.clipboard.writeText(winStartCmd);
         if ($('win-copied')) $('win-copied').textContent = 'Copied.';
@@ -214,6 +361,7 @@ export function initJoinPage({
     if (!n || !n.zone) throw new Error('missing zone');
     const isWork = n.theme === 'work';
     isWorkTheme = isWork;
+    penZone = n.zone;
     doc.querySelectorAll('.zone').forEach(el => { el.textContent = '.' + n.zone; });
     if ($('proxy-zone')) $('proxy-zone').textContent = n.zone;
     if ($('vpn-zone')) $('vpn-zone').textContent = n.zone;
@@ -222,26 +370,16 @@ export function initJoinPage({
     $('title').textContent = (forShare ? 'Share into ' : 'Join ') + n.zone;
     if (isWork) {
       applyWorkTheme(doc, n.zone, forShare);
-      if (forShare) {
-        ({
-          startCmd: unixCmd,
-          manualCmd: longCmd,
-          winStartCmd,
-          winManualCmd,
-        } = buildJoinCommands({ host, cleanLink, forShare, isWork: true }));
-        $('cmd').textContent = unixCmd;
-        $('cmd-manual').textContent = longCmd;
-        if ($('win-cmd')) $('win-cmd').textContent = winStartCmd;
-        if ($('win-cmd-manual')) $('win-cmd-manual').textContent = winManualCmd;
-      }
     }
+    updateSharePlaceholders();
+    renderCommands();
     updateLead();
     $('what').textContent = kind === 'invite'
       ? (isWork ? 'You have been invited to join this private network. This link works once.' : 'You have been invited. This link works once.')
       : kind === 'share'
         ? (isWork
-            ? 'Bridge a local LAN controller or internal web app into this pen: replace cooler-1 with a short name and http://192.168.1.40 with your local LAN URL, port, or folder. This link works once, for an hour.'
-            : 'Put something in the pen from this computer: change blog to the name you want, and 8080 to your app\'s port (or a folder). This link works once, for an hour.')
+            ? 'Bridge a local LAN controller or internal web app into this pen. This link works once, for an hour.'
+            : 'Put an app or folder into this pen from this computer. This link works once, for an hour.')
         : 'Add another device. This link works once, for an hour.';
     if (n.cert_mode && n.cert_mode !== 'public') {
       err('This network returned an unrecognized certificate mode.');

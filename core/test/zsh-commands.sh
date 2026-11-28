@@ -38,6 +38,20 @@ for (const opts of [
   { host, cleanLink: link, forShare: false, isWork: false },
   { host, cleanLink: shareLink, forShare: true, isWork: false },
   { host, cleanLink: shareLink, forShare: true, isWork: true },
+  {
+    host,
+    cleanLink: shareLink,
+    forShare: true,
+    isWork: false,
+    share: { name: "photos", target: "~/My Photos", privateName: false, note: "Mom'\''s $(trip) photos" },
+  },
+  {
+    host,
+    cleanLink: shareLink,
+    forShare: true,
+    isWork: false,
+    share: { name: "", target: "8080", privateName: true, note: "Private app label" },
+  },
 ]) {
   const { startCmd, manualCmd } = buildJoinCommands(opts);
   console.log(startCmd);
