@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 
 import { createApiClient } from '../../portal/js/api.js';
 import { renderBillingBanner, renderPenDelete } from '../../portal/js/billing.js';
 import { renderDirectory } from '../../portal/js/directory.js';
 import { createPressTwice, formatUTCDate, formatUTCTime, relativeTime } from '../../portal/js/dom.js';
+import { createHostBuilderSection } from '../../portal/js/host_builder.js';
 
 class FakeClassList {
   constructor() {
@@ -364,4 +366,133 @@ test('renderDirectory provides Copy URL to all members and inline Edit note + pr
   await rmName.onclick();
   await rmName.onclick();
   assert.deepEqual(apiCalls[2], { method: 'DELETE', path: '/names/sub.app', body: undefined });
+});
+
+test('portal share_commands.js stays byte-for-byte identical to join-page commands.js and #host inputs omit maxlength', () => {
+  const joinSrc = fs.readFileSync(new URL('../../join-page/commands.js', import.meta.url), 'utf8');
+  const portalSrc = fs.readFileSync(new URL('../../portal/js/share_commands.js', import.meta.url), 'utf8');
+  assert.equal(portalSrc, joinSrc, 'core/portal/js/share_commands.js must match core/join-page/commands.js');
+
+  const html = fs.readFileSync(new URL('../../portal/index.html', import.meta.url), 'utf8');
+  for (const id of ['host-name', 'host-target', 'host-note']) {
+    const m = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+    assert.ok(m, `missing #${id} input in core/portal/index.html`);
+    assert.ok(!/maxlength=/i.test(m[0]), `#${id} must not use HTML maxlength (D-56)`);
+  }
+});
+
+test('createHostBuilderSection builds short local commands, checks taken names, and supports remote share links', async () => {
+  const ids = [
+    'host-name', 'host-name-row', 'host-private', 'host-target', 'host-note',
+    'host-note-label', 'host-preview', 'host-name-err', 'host-target-err',
+    'host-note-err', 'host-cmd', 'host-copy', 'host-copied', 'host-key-warn',
+    'host-wizard-tip', 'host-remote-box', 'host-gen-link', 'host-remote-link-wrap',
+    'host-share-link', 'host-copy-link', 'host-link-expires', 'host-remote-err',
+  ];
+  const { byId, doc } = makeFakeDoc(ids);
+  const modeBtns = [
+    Object.assign(new FakeNode('button'), { dataset: { mode: 'local' } }),
+    Object.assign(new FakeNode('button'), { dataset: { mode: 'remote' } }),
+  ];
+  const osBtns = [
+    Object.assign(new FakeNode('button'), { dataset: { os: 'unix' } }),
+    Object.assign(new FakeNode('button'), { dataset: { os: 'win' } }),
+  ];
+  const presetBtns = [
+    Object.assign(new FakeNode('button'), { dataset: { preset: 'port' } }),
+    Object.assign(new FakeNode('button'), { dataset: { preset: 'folder' } }),
+    Object.assign(new FakeNode('button'), { dataset: { preset: 'lan' } }),
+  ];
+  doc.querySelector = sel => (sel === '#host-mode button[data-mode="remote"]' ? modeBtns[1] : null);
+  doc.querySelectorAll = sel => {
+    if (sel === '#host-mode button') return modeBtns;
+    if (sel === '#host-os button') return osBtns;
+    if (sel === '#host-presets button') return presetBtns;
+    return [];
+  };
+
+  let nowMs = 1_700_000_000_000;
+  let intervalFn = null;
+  let copied = '';
+  const apiCalls = [];
+  const api = async (method, path, body) => {
+    apiCalls.push({ method, path, body });
+    return {
+      join_link: 'https://demo.gate.hogman.network/join#k=srvkey99&for=share',
+      expires_at: Math.floor(nowMs / 1000) + 3600,
+    };
+  };
+
+  const sites = [{ name: 'taken.demo.pens.hogman.network', member: 'alice', note: 'Existing' }];
+  const section = createHostBuilderSection({
+    doc,
+    api,
+    clipboard: { writeText: async t => { copied = t; } },
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)',
+    getMe: () => ({ zone: 'demo.pens.hogman.network', devices: [{ id: 1 }] }),
+    getIsWork: () => false,
+    getCachedSites: () => sites,
+    setIntervalFn: fn => { intervalFn = fn; return 1; },
+    clearIntervalFn: () => { intervalFn = null; },
+    now: () => nowMs,
+  });
+
+  // Starts in local mode with Copy disabled until fields are filled.
+  assert.equal(byId['host-remote-box'].hidden, true);
+  assert.equal(byId['host-copy'].disabled, true);
+
+  // Live collision check rejects a name already in the directory.
+  byId['host-name'].value = 'taken';
+  byId['host-name'].oninput();
+  presetBtns[1].onclick(); // ~/Photos
+  assert.equal(byId['host-name-err'].hidden, false);
+  assert.ok(byId['host-name-err'].textContent.includes('already in use'));
+  assert.equal(byId['host-copy'].disabled, true);
+
+  // Unused name produces short ~/hogman share command (no curl/sh, no secret key).
+  byId['host-name'].value = 'photos';
+  byId['host-name'].oninput();
+  byId['host-note'].value = 'Bob\u2019s trips';
+  byId['host-note'].oninput();
+  assert.equal(byId['host-name-err'].hidden, true);
+  assert.equal(byId['host-copy'].disabled, false);
+  assert.equal(byId['host-cmd'].textContent, `~/hogman share --pen demo photos ~/Photos --note='Bob\u2019s trips'`);
+  assert.equal(byId['host-key-warn'].hidden, true);
+
+  // Windows tab doubles curly quote U+2019 cleanly in local PowerShell command.
+  osBtns[1].onclick();
+  assert.equal(
+    byId['host-cmd'].textContent,
+    `& "$env:USERPROFILE\\hogman.exe" 'share' '--pen' 'demo' 'photos' ($HOME + '\\Photos') '--note=Bob\u2019\u2019s trips'`,
+  );
+  await byId['host-copy'].onclick();
+  assert.equal(copied, byId['host-cmd'].textContent);
+
+  // Switch to Mac/Linux + remote mode: Copy disabled until one-time share link is generated.
+  osBtns[0].onclick();
+  modeBtns[1].onclick();
+  assert.equal(byId['host-remote-box'].hidden, false);
+  assert.equal(byId['host-copy'].disabled, true);
+
+  await byId['host-gen-link'].onclick();
+  assert.deepEqual(apiCalls[0], { method: 'POST', path: '/devices', body: { kind: 'server' } });
+  assert.equal(byId['host-copy'].disabled, false);
+  assert.equal(byId['host-key-warn'].hidden, false);
+  assert.ok(byId['host-cmd'].textContent.includes(`'k=srvkey99&for=share' share photos ~/Photos --note='Bob\u2019s trips'`));
+
+  // Private random name hides name row and works even if name box held a taken name.
+  byId['host-name'].value = 'taken';
+  byId['host-private'].checked = true;
+  byId['host-private'].onchange();
+  assert.equal(byId['host-name-row'].hidden, true);
+  assert.equal(byId['host-copy'].disabled, false);
+  assert.ok(byId['host-cmd'].textContent.includes('share --private-name ~/Photos'));
+
+  // Link expiry disables remote command Copy cleanly.
+  nowMs += 3601 * 1000;
+  assert.ok(intervalFn);
+  intervalFn();
+  assert.equal(byId['host-copy'].disabled, true);
+  assert.equal(byId['host-key-warn'].hidden, true);
+  section.refresh();
 });

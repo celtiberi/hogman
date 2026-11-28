@@ -3,6 +3,7 @@ import { renderBillingBanner, renderPenDelete } from './js/billing.js';
 import { createAdminDevicesSection, createDeviceLinkAdder, renderMyDevices } from './js/devices.js';
 import { renderDirectory, renderOverview } from './js/directory.js';
 import { createPressTwice, showErrorIn } from './js/dom.js';
+import { createHostBuilderSection } from './js/host_builder.js';
 import { createAuditSection, createHerdSection, createInvitesSection } from './js/members.js';
 import { applyWorkTheme } from './js/theme.js';
 
@@ -45,6 +46,7 @@ export function initPortal({
       pressTwice,
       onAfterDelete: () => load(),
     }, me);
+    hostBuilderSection.refresh();
   };
 
   const loadDirectory = async () => {
@@ -63,6 +65,7 @@ export function initPortal({
       },
     });
     refreshOverview();
+    hostBuilderSection.refresh();
   };
 
   const refreshMeAndDelete = () => api('GET', '/me').then(fresh => {
@@ -76,6 +79,15 @@ export function initPortal({
     api,
     clipboard,
     getIsWork: () => isWork,
+  });
+
+  const hostBuilderSection = createHostBuilderSection({
+    doc,
+    api,
+    clipboard,
+    getMe: () => me,
+    getIsWork: () => isWork,
+    getCachedSites: () => cachedSites,
   });
 
   const invitesSection = createInvitesSection({

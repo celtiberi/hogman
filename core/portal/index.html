@@ -200,12 +200,77 @@
   <section id="host" class="panel">
     <div class="section-head">
       <h2 id="host-title">Host something</h2>
+      <a class="section-link" id="host-guide-link" href="https://hogman.network/docs/share.html" target="_blank" rel="noopener noreferrer">Read the hosting guide &rarr;</a>
     </div>
-    <p class="host-intro" id="host-intro">Put a folder of files or a web app you're already running into this pen under its own private HTTPS address. Read the hosting guide for step-by-step instructions (including running in the background, sharing from a spare computer, and private site names).</p>
-    <p class="btn-row">
-      <a class="btn primary" id="host-guide-link" href="https://hogman.network/docs/share.html" target="_blank" rel="noopener noreferrer">Read the hosting guide &rarr;</a>
-    </p>
-    <p class="muted hint" id="host-hint-ctlog">Site names appear in public certificate logs (contents stay private) — see the guide for <code>--private-name</code> if you want a random hostname.</p>
+    <p class="host-intro" id="host-intro">Put a folder of files or a web app you're already running into this pen under its own private HTTPS address.</p>
+
+    <div class="host-builder">
+      <div class="host-bar">
+        <div class="seg-group" id="host-mode" role="group" aria-label="Where the app or folder lives">
+          <button type="button" class="seg active" data-mode="local" aria-pressed="true">From this computer</button>
+          <button type="button" class="seg" data-mode="remote" aria-pressed="false">From another computer</button>
+        </div>
+        <div class="seg-group" id="host-os" role="group" aria-label="Operating system">
+          <button type="button" class="seg active" data-os="unix" aria-pressed="true">Mac / Linux</button>
+          <button type="button" class="seg" data-os="win" aria-pressed="false">Windows</button>
+        </div>
+      </div>
+
+      <div id="host-remote-box" class="card host-remote-box" hidden>
+        <p class="muted hint">For a NAS, Raspberry Pi, spare computer, or on-site bridge that isn't joined to this pen. Generate a one-time link, then either open it on that computer or copy the ready-to-run command below.</p>
+        <div class="btn-row">
+          <button type="button" class="primary" id="host-gen-link">Generate one-time share link</button>
+        </div>
+        <div id="host-remote-link-wrap" class="host-remote-link-wrap" hidden>
+          <pre class="link" id="host-share-link"></pre>
+          <p class="btn-row">
+            <button type="button" id="host-copy-link">Copy link</button>
+            <span class="muted small" id="host-link-expires"></span>
+          </p>
+        </div>
+        <p class="error" id="host-remote-err" hidden></p>
+      </div>
+
+      <div class="host-fields">
+        <div class="field-group" id="host-name-row">
+          <label for="host-name">Site name</label>
+          <input id="host-name" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="photos">
+          <p class="field-hint" id="host-preview">Becomes https://&lt;name&gt;.your-pen</p>
+          <p class="field-err" id="host-name-err" role="alert" hidden></p>
+        </div>
+        <label class="check-row" for="host-private">
+          <input id="host-private" type="checkbox">
+          <span>Use a private random name (keeps your friendly label out of public certificate logs)</span>
+        </label>
+        <div class="field-group">
+          <label for="host-target">What to share</label>
+          <input id="host-target" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="8080, http://192.168.1.40, or ~/Photos">
+          <div class="preset-row" id="host-presets" aria-label="Quick examples">
+            <button type="button" class="chip" data-preset="port">Port 8080</button>
+            <button type="button" class="chip" data-preset="folder">Folder</button>
+            <button type="button" class="chip" data-preset="lan">LAN address</button>
+          </div>
+          <p class="field-err" id="host-target-err" role="alert" hidden></p>
+        </div>
+        <div class="field-group">
+          <label for="host-note" id="host-note-label">Description (optional)</label>
+          <input id="host-note" type="text" autocomplete="off" placeholder="Shown on your pen's home page">
+          <p class="field-err" id="host-note-err" role="alert" hidden></p>
+        </div>
+      </div>
+
+      <div class="host-cmd-box">
+        <pre id="host-cmd">Enter a site name and what to share above to build your command.</pre>
+        <p class="btn-row">
+          <button type="button" class="primary" id="host-copy" disabled>Copy command</button>
+          <span class="ok-msg" id="host-copied" aria-live="polite"></span>
+        </p>
+        <p class="callout warn" id="host-key-warn" hidden>This command embeds a one-time key — treat it like a password and don't share it.</p>
+        <p class="muted small" id="host-wizard-tip"></p>
+      </div>
+    </div>
+
+    <p class="muted hint" id="host-hint-ctlog">Site names appear in public certificate logs (contents stay private) — check "Use a private random name" above if you want a random hostname.</p>
   </section>
 
   <section id="pen-delete" class="panel danger-panel" hidden>

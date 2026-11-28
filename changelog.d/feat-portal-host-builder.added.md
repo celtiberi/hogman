@@ -1,0 +1,1 @@
+- Added an interactive **Host something** (`#host`) share command builder on `home.<pen>` supporting both **From this computer** (short `~/hogman share --pen ...` command) and **From another computer** (inline one-time share link + compact `/start` command), with live taken-name checks against the pen's directory.
