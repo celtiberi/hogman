@@ -30,7 +30,7 @@ Mobile browsers (Safari on iOS, Chrome on Android) do not support native-messagi
 - **iOS:** `NEPacketTunnelProvider` (Network Extension)
 
 **Explicit trade-offs:**
-- iOS and Android allow only one active VPN tunnel at a time, so Hogman Mobile cannot run simultaneously with another VPN app (such as Mullvad or NordVPN) on the same phone.
+- iOS and Android allow only one active VPN tunnel at a time, so Hogman Mobile cannot run simultaneously with another VPN app (such as Proton VPN, Mullvad, Tailscale, or a corporate VPN) on the same phone. For the planned option to coexist with other VPNs when browsing pen web apps, see [Future Option: In-App No-VPN Viewer Mode (VPN Coexistence)](#future-option-in-app-no-vpn-viewer-mode-vpn-coexistence).
 - On Android, users must **not** enable Android's **"Block connections without VPN"** ("Always-on VPN" kill-switch) setting for Hogman: because Hogman routes only pen peers and tears down when disconnected, enabling that OS setting blocks all non-pen internet access. The app warns users if this mode is detected or when explaining VPN settings.
 
 ---
@@ -215,3 +215,75 @@ Nobody copies a shell command on a phone. Mobile supports these join paths using
    - Build & verify all non-NE flows (join, pen list, Keychain/App Group storage, QR, leave) on iOS Simulator immediately; enable `com.apple.developer.networking.networkextension`, test on a physical iPhone, and ship to TestFlight as soon as the Apple Developer Organization account is active.
 5. **Stage 5 — Mobile onboarding polish on `/join` and `home.<pen>`:**
    - Vendored client-side QR code modal on `home.<pen>` (`Add another device` with 1-hour/single-use note & `Invite someone`), and mobile `/join` copy (plus verified Universal Links / App Links once store accounts publish AASA and `assetlinks.json`).
+
+---
+
+## Future Option: In-App No-VPN Viewer Mode (VPN Coexistence)
+
+> **Status:** Future design record only — not implemented and not scheduled ahead of current mobile stages.
+
+### Why Offer Two Modes Instead of Exit Nodes
+
+Because iOS and Android allow only one active OS VPN tunnel at a time, turning on Hogman's split-tunnel VPN disconnects Proton VPN, Tailscale, or corporate VPNs. Making Hogman a full-device exit node (`0.0.0.0/0`) would solve the wrong problem: it would push all phone traffic through hosted DERP relays on cellular CGNAT, create double-VPN MTU and latency overhead, and break Hogman's non-VPN scope.
+
+Keeping two user-selectable modes preserves both workflows:
+
+1. **In-App Viewer mode (no OS VPN):** Opens `home.<pen>` and pen web apps inside an embedded WebView in the Hogman app using a foreground loopback HTTP CONNECT proxy (the same model as desktop). It coexists completely with Proton VPN, Tailscale, and corporate VPNs, needs no OS VPN permission, stays out of iOS's 50 MB Network Extension memory limit, and uses zero background battery when closed.
+2. **System Split-Tunnel VPN mode (existing design above):** User-controlled toggle when they want Safari/Chrome, Home Screen PWAs, iOS Shortcuts, or native third-party apps (Immich, Jellyfin, Home Assistant).
+
+### Transport and Platform Wiring
+
+- **Foreground Go proxy engine:** Runs `wgengine` + `ipnlocal` + userspace TCP/IP (`netstack`) inside the foreground app process, backed by the pen's existing `<data_dir>/pens/<zone>/` directory and `EncryptedStateStore`. Because both modes share the same encrypted node state and device DEK, a phone remains a single enrolled device in the pen with no re-enrollment when switching modes. The engine listens on an ephemeral IPv4 loopback address (`127.0.0.1:0`) and serves an authenticated HTTP `CONNECT` proxy.
+- **iOS (17.0+):** Configures `WKWebsiteDataStore.proxyConfigurations` on the viewer's `WKWebsiteDataStore` with `Network.ProxyConfiguration(httpCONNECTProxy:)`, `applyCredential(username:password:)`, and `matchDomains = [zone]`. Because `proxyConfigurations` requires iOS 17 (whereas current builds target `IOS_MIN_VERSION=16.0`), In-App Viewer mode must be hidden/disabled on iOS 16 unless the minimum deployment target is raised to iOS 17 when implemented.
+- **Android:** Configures `androidx.webkit.ProxyController.setProxyOverride(...)` gated on `WebViewFeature.PROXY_OVERRIDE`, `WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS`, and `WebViewFeature.MULTI_PROFILE`, using `setReverseBypassEnabled(true)` and `addBypassRule("*." + zone)` so **only** `*.<zone>` routes to `127.0.0.1:<port>` while external subresources use the phone's normal network/VPN. Do **not** chain `addDirect()`: if the local proxy stops, pen requests must fail closed rather than falling back to external DNS. Call `clearProxyOverride(...)` on viewer teardown. Because `ProxyController` applies process-wide to all WebViews in the Android app, ensure no other WebView in the app (such as a future help or billing page) runs under the pen proxy override — open non-pen pages in the system browser / Custom Tabs or clear the override first.
+- **Real end-to-end TLS (D-18):** The proxy pipes raw TCP bytes for `CONNECT` tunnels without terminating TLS or installing a custom root CA. WebKit and Android WebView verify real public-CA Let's Encrypt certificates end-to-end.
+- **External links:** Top-level navigations outside `*.<zone>` (including `target="_blank"` / `window.open`) are intercepted in `WKNavigationDelegate` / `WebViewClient.shouldOverrideUrlLoading` and opened in the system browser only after confirming the scheme is `https://` or `http://` (never blindly forwarding `intent:`, `file:`, `javascript:`, or `tel:`).
+
+### Security Invariants
+
+1. **Per-pen WebView data store isolation (cleared on Leave):** Because `pens.hogman.network` is not on the Public Suffix List (D-19), a site in pen A could set a cookie scoped to `.pens.hogman.network` and leak it to pen B if both pens shared a WebView store. Every enrolled zone must use its own isolated WebView data store — `WKWebsiteDataStore(forIdentifier:)` on iOS 17+ (`removeDataStore(forIdentifier:)` on Leave) and AndroidX `ProfileStore` + `WebViewCompat.setProfile` on Android (`deleteProfile(zone)` on Leave; if `MULTI_PROFILE` is unavailable on an older WebView, refuse In-App Viewer mode rather than sharing cookies across pens). Clear the zone's WebView data store whenever the user runs `Leave pen` / `hogman_leave`.
+2. **Loopback-only listener with ephemeral port and per-launch credentials:** Bind strictly to `127.0.0.1:0` (never `0.0.0.0` or `::`), using an OS-assigned random port and a fresh 256-bit random `Proxy-Authorization: Basic` credential (`crypto/rand`) on every start. Verify credentials with constant-time comparison (`subtle.ConstantTimeCompare`), returning `407 Proxy Authentication Required` otherwise. When the viewer stops or the app relaunches, any previous port and credential must stop working immediately. On Android, `WebViewClient.onReceivedHttpAuthRequest` must verify `host == "127.0.0.1"` (matching the active proxy listener) and call `handler.cancel()` for every other host so a remote site can never harvest the local proxy credential.
+3. **`proxy_pass` stays strictly in memory:** Never write `proxy_pass` to logs, crash reports, analytics, `hogman_status()`, the clipboard, or disk. Keep it in memory only and zero it on `hogman_stop_proxy()`.
+4. **Stop proxy on background:** Tear down the foreground proxy engine immediately when the app moves to the background (iOS suspends background apps anyway; Android must match in `onStop`), so the loopback proxy socket exists only while the viewer is on screen.
+5. **Strict dial allowlist and DNS rebinding protection (`*.<zone>:443` only):** Accept only `CONNECT <host>:443` where `<host>` is a valid subdomain of the active `<zone>` (reject plain HTTP proxy requests, any port other than `443`, and IP literals). Resolve `<host>` strictly through the pen's verified `tag:infra` DNS peer (`penDNS:53`) over WireGuard, confirm the resolved IPv4 is inside `100.64.0.0/10` and belongs to an active `tag:infra` or `tag:server` peer in the live Headscale netmap (the same allowlist as `ComputeTunnelPlan`), and **dial that exact verified peer mesh IP** directly over `netstack` — never re-resolve or dial the hostname string (preventing DNS rebinding). Never fall back to OS DNS or dial loopback, link-local, LAN, public IPs, or other personal devices.
+6. **No extra loopback HTTP endpoints:** Unlike desktop (where the browser extension queries `/status` and `/proxy.pac`), the mobile loopback proxy exposes **only** `CONNECT`. App status stays on the C-ABI `hogman_status()` call.
+7. **WebView hardening and no release debugging:** Never register native JS bridges (`WKScriptMessageHandler` / `addJavascriptInterface`) on pen web pages; disable Android `allowFileAccess` and `allowContentAccess`; never bypass TLS errors (`onReceivedSslError` always calls `handler.cancel()`); reject `javascript:`, `file:`, and `data:` top-level navigations; and disable WebView inspection in release builds (`WKWebView.isInspectable = false` on iOS, `WebView.setWebContentsDebuggingEnabled(false)` on Android, gated on the same debug-only build flag as `control_ca_pem`).
+8. **Safe downloads:** Sanitize `Content-Disposition` filenames strictly — reject path separators, `..`, control characters, or Unicode bidi overrides (reject rather than truncating, D-56) — and save files only through the OS share sheet or system file picker, never directly into shared storage.
+
+### Strict Mutual Exclusion
+
+Running the foreground proxy engine and the OS VPN tunnel at the same time on the same `tailscaled.state.enc` corrupts encrypted state on disk and causes Headscale session flapping on the shared node key. Mutual exclusion must be enforced at both layers:
+
+- **Platform orchestration:**
+  - If System VPN is already active for the requested pen, use it directly instead of starting the proxy.
+  - Switching between modes stops the running engine and waits for full teardown (`.disconnected` on iOS / `stopSelf()` + `hogman_stop_tunnel()` on Android) before starting the other.
+  - On iOS, if the user activates Hogman's VPN from iOS Settings while the in-app viewer is open, `TunnelManager` (`NEVPNStatusDidChange`) must immediately call `hogman_stop_proxy()` on `.connecting`/`.connected`.
+- **Engine-level lockfile (defense in depth):** Both `StartTunnel` and `StartProxy` acquire a non-blocking advisory `flock` on `<data_dir>/pens/<zone>/.engine.lock` inside the shared App Group container (iOS) or `noBackupFilesDir` (Android), held until shutdown (and released automatically by the kernel on crash or Jetsam). If the lock is already held by the other process, fail closed with an explicit engine-busy error before touching `tailscaled.state.enc`.
+
+### `core/join/mobile` and `libhogman` Implications
+
+#### 1. Keeping `ts_omit_netstack` out of the iOS Network Extension
+Today `mobile/build-core.sh` compiles one library with `ts_omit_netstack` so the iOS `NEPacketTunnelProvider` stays well below 50 MB RSS. Because In-App Viewer mode has no kernel TUN, WireGuard TCP dialing requires userspace TCP/IP (`netstack`):
+
+- **iOS (two separate link targets):** `HogmanTunnel` (Network Extension, 50 MB Jetsam ceiling) must continue linking the lean `ts_omit_netstack` static archive (`proxy_stub.go`). `HogmanApp` (foreground process, not subject to the 50 MB NE cap) links a second archive built without `ts_omit_netstack` (`proxy_enabled.go`), keeping all other desktop/server `ts_omit_*` omissions.
+- **Android (single shared library, lazy init):** `MainActivity` and `HogmanVpnService` share `libhogman.so` without a 50 MB NE Jetsam cap. Android can drop `ts_omit_netstack` and initialize `netstack` lazily inside `StartProxy` only, so System VPN mode continues using direct kernel TUN with zero runtime gVisor memory overhead.
+
+#### 2. Additive C-ABI Surface
+Extending the 9-function bridge requires only two additive functions (existing callers remain compatible):
+
+| Function | Purpose |
+|---|---|
+| `hogman_start_proxy(data_dir, state_key, state_key_len, zone)` | Validates `state_key_len == 32`, acquires `.engine.lock`, starts `wgengine` + `netstack` + `ipnlocal` backed by `EncryptedStateStore` and an authenticated `127.0.0.1:0` HTTP CONNECT proxy; returns `{mode: "proxy", zone, portal, proxy_addr, proxy_user, proxy_pass}` (`proxy_pass` returned once on startup only). |
+| `hogman_stop_proxy()` | Closes the proxy listener, shuts down `ipnlocal`/`wgengine`, releases `.engine.lock`, and zeroes the DEK and proxy credential in memory. |
+
+Existing bridge calls adapt cleanly:
+- `hogman_status()` includes `"mode": "vpn" | "proxy"` (never `proxy_pass`).
+- `hogman_update_network(...)` also nudges `netMon` in proxy mode on Wi-Fi ↔ cellular handoffs.
+- `hogman_leave(...)` sends `DELETE /api/devices/<self>` over `netstack` when `mode == "proxy"` (using the same sole-owner guard) instead of a TUN-bound OS socket.
+
+### UX Trade-Offs and Plumbing Required When Built
+
+- **Isolated WebView storage:** Cookies, `localStorage`, and app sessions inside the embedded WebView are isolated per pen and separate from Safari and Chrome. Standard OS password autofill (iCloud Keychain, Android Autofill, password managers) still works on web login forms.
+- **Foreground-only lifecycle:** Backgrounding or closing the Hogman app stops the foreground proxy immediately, guaranteeing zero background battery drain and ensuring the loopback socket exists only while the viewer is on screen (returning from another app reconnects transparently).
+- **Native viewer glue:** Building the viewer still requires minimal browser chrome (verified host + TLS indicator, back/forward/reload, external-link handoff), sanitized file downloads via share sheet / system file picker (`WKDownloadDelegate` / `DownloadListener`), camera/microphone/file-picker prompts (`UIDocumentPicker` / `onShowFileChooser`), and `target="_blank"` handling.
+- **Scope boundary:** In-App Viewer mode covers `home.<pen>` and pen web apps only; Safari/Chrome tabs, Home Screen PWAs, iOS Shortcuts, and native third-party apps continue to require System Split-Tunnel VPN mode.
