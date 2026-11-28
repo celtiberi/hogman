@@ -167,6 +167,10 @@ hogman_fns="$(awk '
   /^valid_host\(\)/,/^}/ { print }
   /^valid_ipv4\(\)/,/^}/ { print }
   /^valid_image_id\(\)/,/^}/ { print }
+  /^normalize_image_id\(\)/,/^}/ { print }
+  /^valid_socket_path\(\)/,/^}/ { print }
+  /^configure_runtime\(\)/,/^}/ { print }
+  /^rt_build\(\)/,/^}/ { print }
   /^load_env\(\)/,/^}/ { print }
   /^use_prebuilt_or_build\(\)/,/^}/ { print }
 ' "$REPO/core/hogman")"
@@ -259,3 +263,108 @@ solo_out="$(
 [ "$solo_out" = "|--build" ] || fail "standalone got '$solo_out', want '|--build'"
 [ -f "$tmp_shared/standalone/data/join-dl/SHA256SUMS" ] || fail "standalone did not copy prebuilt/join to data/join-dl"
 echo "hosted shared-binary mode check: ok"
+
+# ---------------------------------------------------------------------------
+# E4: HOGMAN_RUNTIME=docker|podman selection and validation
+# ---------------------------------------------------------------------------
+runtime_fns="$hogman_fns"
+
+cat > "$tmp_shared/bin/podman" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = "build" ]; then
+  shift
+  iid=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --iidfile) iid="$2"; shift 2 ;;
+      -f) shift 2 ;;
+      -q|--output) [ "$1" = "--output" ] && shift 2 || shift ;;
+      *) shift ;;
+    esac
+  done
+  # Return bare 64-hex (without sha256:) to verify normalize_image_id handles it.
+  if [ -n "$iid" ]; then
+    printf '%064x\n' 9 > "$iid"
+  fi
+  exit 0
+fi
+exit 0
+SH
+chmod +x "$tmp_shared/bin/podman"
+
+# 1. HOGMAN_RUNTIME=podman sets DOCKER_HOST to unix:///run/podman/podman.sock by default.
+podman_default="$(
+  cd "$tmp_shared/pen"
+  unset DOCKER_HOST PODMAN_SOCKET REGISTRAR_IMAGE
+  export HOGMAN_RUNTIME=podman DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$runtime_fns"
+  load_env
+  printf '%s|%s\n' "$HOGMAN_RUNTIME" "$DOCKER_HOST"
+)" || fail "HOGMAN_RUNTIME=podman default load_env failed"
+[ "$podman_default" = "podman|unix:///run/podman/podman.sock" ] || fail "podman default got '$podman_default'"
+
+# 2. Custom PODMAN_SOCKET is honored; explicit DOCKER_HOST is preserved.
+podman_custom="$(
+  cd "$tmp_shared/pen"
+  unset DOCKER_HOST REGISTRAR_IMAGE
+  export HOGMAN_RUNTIME=podman PODMAN_SOCKET=/run/custom/podman.sock DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$runtime_fns"
+  load_env
+  printf '%s\n' "$DOCKER_HOST"
+)" || fail "HOGMAN_RUNTIME=podman custom socket failed"
+[ "$podman_custom" = "unix:///run/custom/podman.sock" ] || fail "podman custom socket got '$podman_custom'"
+
+podman_explicit_host="$(
+  cd "$tmp_shared/pen"
+  unset REGISTRAR_IMAGE
+  export HOGMAN_RUNTIME=podman DOCKER_HOST=unix:///var/run/docker.sock DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$runtime_fns"
+  load_env
+  printf '%s\n' "$DOCKER_HOST"
+)" || fail "HOGMAN_RUNTIME=podman explicit DOCKER_HOST failed"
+[ "$podman_explicit_host" = "unix:///var/run/docker.sock" ] || fail "explicit DOCKER_HOST overwritten: '$podman_explicit_host'"
+
+# 3. Invalid HOGMAN_RUNTIME and traversal PODMAN_SOCKET fail closed.
+bad_rt="$(
+  cd "$tmp_shared/pen"
+  export HOGMAN_RUNTIME=rkt DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$runtime_fns"
+  load_env 2>&1
+  echo UNEXPECTED_OK
+)" || true
+grep -q "UNEXPECTED_OK" <<<"$bad_rt" && fail "invalid HOGMAN_RUNTIME accepted"
+
+bad_sock="$(
+  cd "$tmp_shared/pen"
+  export HOGMAN_RUNTIME=podman PODMAN_SOCKET=/run/../tmp/bad.sock DATA="$tmp_shared/pen/data" STATE="$tmp_shared/pen/data/state.env"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$runtime_fns"
+  load_env 2>&1
+  echo UNEXPECTED_OK
+)" || true
+grep -q "UNEXPECTED_OK" <<<"$bad_sock" && fail "traversal PODMAN_SOCKET accepted"
+
+# 4. Standalone Podman without REGISTRAR_IMAGE builds via `podman build`, normalizes bare hex, and sets --no-build.
+solo_podman="$(
+  cd "$tmp_shared/standalone"
+  unset DOCKER_HOST REGISTRAR_IMAGE
+  export PATH="$tmp_shared/bin:$PATH" HOGMAN_RUNTIME=podman DATA="$tmp_shared/standalone/data" STATE="$tmp_shared/standalone/data/state.env"
+  die() { echo "hogman: $*" >&2; exit 1; }
+  info() { :; }
+  eval "$runtime_fns"
+  load_env
+  use_prebuilt_or_build
+  printf '%s|%s\n' "${REGISTRAR_IMAGE:-}" "$REGISTRAR_BUILD_FLAG"
+)" || fail "standalone podman use_prebuilt_or_build failed"
+want_podman_id="$(printf 'sha256:%064x|--no-build' 9)"
+[ "$solo_podman" = "$want_podman_id" ] || fail "standalone podman got '$solo_podman', want '$want_podman_id'"
+echo "container runtime switch check: ok"

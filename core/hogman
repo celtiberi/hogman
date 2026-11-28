@@ -60,14 +60,65 @@ valid_image_id() {
   [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]
 }
 
+normalize_image_id() {
+  local raw="${1:-}"
+  if [[ "$raw" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'sha256:%s\n' "$raw"
+  else
+    printf '%s\n' "$raw"
+  fi
+}
+
+valid_socket_path() {
+  local s="${1:-}"
+  [ -n "$s" ] && [ "${#s}" -le 256 ] || return 1
+  [[ "$s" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+  [[ "$s" != *..* ]] || return 1
+}
+
+configure_runtime() {
+  local rt="${HOGMAN_RUNTIME:-docker}"
+  case "$rt" in
+    docker)
+      export HOGMAN_RUNTIME="docker"
+      ;;
+    podman)
+      local sock="${PODMAN_SOCKET:-/run/podman/podman.sock}"
+      valid_socket_path "$sock" || die "PODMAN_SOCKET must be a clean absolute path"
+      export HOGMAN_RUNTIME="podman"
+      export PODMAN_SOCKET="$sock"
+      if [ -z "${DOCKER_HOST:-}" ]; then
+        export DOCKER_HOST="unix://$sock"
+      fi
+      ;;
+    *)
+      die "HOGMAN_RUNTIME must be 'docker' or 'podman' (got '$rt')"
+      ;;
+  esac
+}
+
+rt_build() {
+  if [ "${HOGMAN_RUNTIME:-docker}" = "podman" ]; then
+    command -v podman >/dev/null 2>&1 || die "podman is required for image builds when HOGMAN_RUNTIME=podman"
+    podman build "$@"
+  else
+    docker build "$@"
+  fi
+}
+
 load_env() {
   [ -f .env ] || die "no .env. Copy .env.example to .env and edit it."
   local caller_registrar_image="${REGISTRAR_IMAGE:-}"
+  local caller_runtime="${HOGMAN_RUNTIME:-}"
+  local caller_podman_socket="${PODMAN_SOCKET:-}"
   set -a
   # shellcheck disable=SC1091
   . ./.env
   [ -f "$STATE" ] && . "$STATE"
   set +a
+  [ -n "$caller_runtime" ] && HOGMAN_RUNTIME="$caller_runtime"
+  [ -n "$caller_podman_socket" ] && PODMAN_SOCKET="$caller_podman_socket"
+  configure_runtime
   if [ -n "$caller_registrar_image" ]; then
     REGISTRAR_IMAGE="$caller_registrar_image"
   fi
@@ -321,7 +372,7 @@ use_prebuilt_or_build() {
       info "Building the join tool for download"
       mkdir -p "$DATA/join-dl"
       rm -f "$DATA/join-dl"/hogman-join-*
-      docker build -q --output "type=local,dest=$DATA/join-dl" join >/dev/null
+      rt_build -q --output "type=local,dest=$DATA/join-dl" join >/dev/null
     fi
     chmod 755 "$DATA/join-dl" 2>/dev/null || true
     chmod -R a+rX "$DATA/join-dl" 2>/dev/null || true
@@ -344,6 +395,18 @@ use_prebuilt_or_build() {
     die "hosted pen has no REGISTRAR_IMAGE and no prebuilt/registrar (run via host upgrade)"
   else
     export REGISTRAR_DOCKERFILE=Dockerfile
+  fi
+  # Over podman.sock, `docker compose --build` cannot invoke BuildKit; build
+  # the image with `podman build` and run Compose with --no-build instead.
+  if [ "${HOGMAN_RUNTIME:-docker}" = "podman" ]; then
+    local iid_file img_id
+    iid_file="$(mktemp)"
+    rt_build -q -f "registrar/$REGISTRAR_DOCKERFILE" --iidfile "$iid_file" registrar >/dev/null || { rm -f "$iid_file"; die "podman build failed for registrar"; }
+    img_id="$(normalize_image_id "$(tr -d '\r\n' < "$iid_file")")"
+    rm -f "$iid_file"
+    valid_image_id "$img_id" || die "podman build produced invalid registrar image ID: $img_id"
+    export REGISTRAR_IMAGE="$img_id"
+    REGISTRAR_BUILD_FLAG="--no-build"
   fi
 }
 
