@@ -152,7 +152,7 @@ func promptShareTarget(discovered []DiscoveredPort, u *ui.UI) (rawTarget, sugges
 			if idx, err := strconv.Atoi(ans); err == nil && idx >= 1 && idx <= otherIdx {
 				if idx <= len(discovered) {
 					picked := discovered[idx-1]
-					return strconv.Itoa(picked.Port), picked.SuggestedName, false, nil
+					return picked.Target(), picked.SuggestedName, false, nil
 				}
 				// User explicitly chose "other" -> ask for the custom target below.
 				break

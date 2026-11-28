@@ -77,15 +77,37 @@ func TestDiscoverPortsAndExcludeProxyPorts(t *testing.T) {
 		t.Fatalf("excluded port should not be returned, got %+v", found)
 	}
 
-	// IPv6 loopback-only servers (e.g. Vite/Node bound to ::1) are also discovered.
+	// IPv6 loopback-only servers (e.g. Vite/Node bound to ::1) are discovered with
+	// Host="::1" and produce an explicit http://[::1]:<port> target accepted by ParseTarget.
 	if ln6, err := net.Listen("tcp6", "[::1]:0"); err == nil {
 		defer ln6.Close()
 		port6 := ln6.Addr().(*net.TCPAddr).Port
 		found6 := discoverPortsOn([]string{"127.0.0.1", "::1"}, []DiscoveredPort{
 			{Port: port6, Label: "IPv6 app", SuggestedName: "app"},
 		}, nil, 150*time.Millisecond)
-		if len(found6) != 1 || found6[0].Port != port6 {
-			t.Fatalf("discoverPortsOn IPv6 [::1] = %+v, want port %d", found6, port6)
+		if len(found6) != 1 || found6[0].Port != port6 || found6[0].Host != "::1" {
+			t.Fatalf("discoverPortsOn IPv6 [::1] = %+v, want port %d on ::1", found6, port6)
+		}
+		wantTarget := "http://[::1]:" + ln6.Addr().(*net.TCPAddr).String()[len("[::1]:"):]
+		if gotTarget := found6[0].Target(); gotTarget != wantTarget {
+			t.Fatalf("IPv6 Target() = %q, want %q", gotTarget, wantTarget)
+		}
+		parsedTarget, isFolder, err := ParseTarget(found6[0].Target())
+		if err != nil || isFolder || parsedTarget != wantTarget {
+			t.Fatalf("ParseTarget(%q) = (%q, %v, %v)", found6[0].Target(), parsedTarget, isFolder, err)
+		}
+
+		// End-to-end through RunWizard: selecting an IPv6-only port returns http://[::1]:<port>.
+		u6, _, _ := fakeWizardUI("1", "", "")
+		res6, err := RunWizard(StartOptions{}, u6, &WizardDeps{
+			ListPens:      func() []PenConn { return []PenConn{{Zone: "bobo.pens.example.com"}} },
+			DiscoverPorts: func(map[int]bool) []DiscoveredPort { return found6 },
+		})
+		if err != nil {
+			t.Fatalf("RunWizard IPv6-only port failed: %v", err)
+		}
+		if res6.Target != wantTarget {
+			t.Fatalf("RunWizard IPv6-only Target = %q, want %q", res6.Target, wantTarget)
 		}
 	}
 

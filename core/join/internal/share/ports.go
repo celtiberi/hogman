@@ -14,8 +14,19 @@ import (
 // interactive `hogman share` walkthrough.
 type DiscoveredPort struct {
 	Port          int
+	Host          string // "127.0.0.1" or "::1" when discovered; empty defaults to IPv4 bare port
 	Label         string
 	SuggestedName string
+}
+
+// Target returns the share target string for this port. IPv6-only loopback
+// listeners return http://[::1]:<port> because bare port numbers map to
+// 127.0.0.1 in ParseTarget.
+func (p DiscoveredPort) Target() string {
+	if p.Host == "::1" {
+		return fmt.Sprintf("http://[::1]:%d", p.Port)
+	}
+	return strconv.Itoa(p.Port)
 }
 
 // Curated common local web-app and media-server ports. Admin tools and
@@ -91,10 +102,12 @@ func discoverPortsOn(hosts []string, candidates []DiscoveredPort, exclude map[in
 					continue
 				}
 				_ = conn.Close()
+				found := c
+				found.Host = host
 				mu.Lock()
 				if !seen[c.Port] {
 					seen[c.Port] = true
-					hit = append(hit, c)
+					hit = append(hit, found)
 				}
 				mu.Unlock()
 				return
