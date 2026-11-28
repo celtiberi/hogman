@@ -170,8 +170,12 @@ jobs:
           foreach ($line in [System.IO.File]::ReadAllLines($env:WIN_CMD_FILE, [System.Text.Encoding]::UTF8)) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
             $t2 = $null; $e2 = $null
-            [void][System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$t2, [ref]$e2)
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$t2, [ref]$e2)
             if ($e2 -and $e2.Count -gt 0) { throw "command parse errors ($line): $($e2 -join '; ')" }
+            if ($line -match 'Write-Host') {
+              $injected = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Write-Host' }, $true)
+              if ($injected.Count -gt 0) { throw "PowerShell command injection detected in: $line" }
+            }
           }
           [Console]::Out.WriteLine("PowerShell AST check passed on $($PSVersionTable.PSVersion)")
           '@
