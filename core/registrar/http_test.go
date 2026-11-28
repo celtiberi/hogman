@@ -1086,3 +1086,168 @@ func TestMeHelpersPropagateStoreErrors(t *testing.T) {
 		t.Fatal("PenDeleteView on closed store = nil, want error")
 	}
 }
+
+func TestDirectoryManagementAndUpdateNote(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	cli := registrar.Actor{CLI: true}
+
+	if _, err := e.svc.AddMember(ctx, cli, "owner1", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.AddMember(ctx, cli, "admin1", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.AddMember(ctx, cli, "alice", "member"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.AddMember(ctx, cli, "bob", "member"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.addDevice(t, "owner1", "personal", "owner-laptop", "100.64.0.10", "")
+	_, ownerSrv := e.addDevice(t, "owner1", "server", "owner-srv", "100.64.0.11", "")
+	e.addDevice(t, "admin1", "personal", "admin-laptop", "100.64.0.12", "")
+	e.addDevice(t, "alice", "personal", "alice-laptop", "100.64.0.13", "")
+	_, aliceSrv := e.addDevice(t, "alice", "server", "alice-srv", "100.64.0.14", "")
+	_, aliceMultiSrv := e.addDevice(t, "alice", "server", "alice-multi", "100.64.0.15", "")
+	e.addDevice(t, "bob", "personal", "bob-laptop", "100.64.0.16", "")
+
+	note := func(s string) *string { return &s }
+	if _, err := e.svc.Claim(cli, "owner1", "ops", ownerSrv.ID, note("Owner site")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Claim(cli, "alice", "photos", aliceSrv.ID, note("Old photos")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Claim(cli, "alice", "multi1", aliceMultiSrv.ID, note("First")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Claim(cli, "alice", "multi2", aliceMultiSrv.ID, note("Second")); err != nil {
+		t.Fatal(err)
+	}
+
+	h := e.meshHandler(e.svc)
+	getDir := func(srcIP string) map[string]api.DirectoryEntry {
+		t.Helper()
+		rec := doMeshReq(h, "GET", "/api/directory", srcIP, "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/directory from %s: %d %s", srcIP, rec.Code, rec.Body.String())
+		}
+		var rows []api.DirectoryEntry
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("unmarshal directory: %v", err)
+		}
+		out := make(map[string]api.DirectoryEntry, len(rows))
+		for _, r := range rows {
+			out[r.Name] = r
+		}
+		return out
+	}
+
+	// Regular member bob cannot manage anyone else's sites and never sees internal device IDs.
+	bobDir := getDir("100.64.0.16")
+	for name, row := range bobDir {
+		if row.CanManage || row.ShortName != "" || row.RemoveDeviceID != nil {
+			t.Fatalf("bob should not get management metadata for %s: %+v", name, row)
+		}
+	}
+
+	// Server device never gets management metadata.
+	srvDir := getDir("100.64.0.14")
+	for name, row := range srvDir {
+		if row.CanManage || row.ShortName != "" || row.RemoveDeviceID != nil {
+			t.Fatalf("server device should not get management metadata for %s: %+v", name, row)
+		}
+	}
+
+	// Alice manages her own sites; sole-name server gets RemoveDeviceID, multi-name server omits it.
+	aliceDir := getDir("100.64.0.13")
+	if !aliceDir["photos.bobo.hogman"].CanManage || aliceDir["photos.bobo.hogman"].ShortName != "photos" ||
+		aliceDir["photos.bobo.hogman"].RemoveDeviceID == nil || *aliceDir["photos.bobo.hogman"].RemoveDeviceID != aliceSrv.ID {
+		t.Fatalf("alice photos entry = %+v", aliceDir["photos.bobo.hogman"])
+	}
+	if !aliceDir["multi1.bobo.hogman"].CanManage || aliceDir["multi1.bobo.hogman"].RemoveDeviceID != nil {
+		t.Fatalf("alice multi-name server should omit RemoveDeviceID: %+v", aliceDir["multi1.bobo.hogman"])
+	}
+	if aliceDir["ops.bobo.hogman"].CanManage || aliceDir["ops.bobo.hogman"].RemoveDeviceID != nil {
+		t.Fatalf("alice should not manage owner site: %+v", aliceDir["ops.bobo.hogman"])
+	}
+
+	// Admin manages regular member sites, not owner sites.
+	adminDir := getDir("100.64.0.12")
+	if !adminDir["photos.bobo.hogman"].CanManage || adminDir["ops.bobo.hogman"].CanManage {
+		t.Fatalf("admin dir permissions wrong: photos=%+v ops=%+v", adminDir["photos.bobo.hogman"], adminDir["ops.bobo.hogman"])
+	}
+
+	// Owner manages all sites.
+	ownerDir := getDir("100.64.0.10")
+	if !ownerDir["photos.bobo.hogman"].CanManage || !ownerDir["ops.bobo.hogman"].CanManage {
+		t.Fatalf("owner dir permissions wrong: photos=%+v ops=%+v", ownerDir["photos.bobo.hogman"], ownerDir["ops.bobo.hogman"])
+	}
+
+	js := map[string]string{"Content-Type": "application/json"}
+
+	// PATCH /api/names/{name}: permission checks and CSRF/Content-Type enforcement.
+	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.13", `{"note":"x"}`, nil); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("missing Content-Type PATCH = %d, want 415", rec.Code)
+	}
+	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.13", `{"note":"x"}`, map[string]string{"Content-Type": "application/json", "Sec-Fetch-Site": "same-site"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("same-site PATCH = %d, want 403", rec.Code)
+	}
+	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.16", `{"note":"hijack"}`, js); rec.Code != http.StatusForbidden {
+		t.Fatalf("bob editing alice's note = %d, want 403", rec.Code)
+	}
+	if rec := doMeshReq(h, "PATCH", "/api/names/ops", "100.64.0.12", `{"note":"hijack"}`, js); rec.Code != http.StatusForbidden {
+		t.Fatalf("admin editing owner's note = %d, want 403", rec.Code)
+	}
+	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.14", `{"note":"srv"}`, js); rec.Code != http.StatusForbidden {
+		t.Fatalf("server calling PATCH /api/names = %d, want 403", rec.Code)
+	}
+	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.13", `{}`, js); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing note field = %d, want 400", rec.Code)
+	}
+	// D-56: >140 runes must be rejected, not silently truncated.
+	tooLong := strings.Repeat("a", 141)
+	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.13", fmt.Sprintf(`{"note":%q}`, tooLong), js); rec.Code != http.StatusBadRequest {
+		t.Fatalf(">140 rune note = %d, want 400 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Alice updates her own note (including newline/bidi sanitization).
+	rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.13", `{"note":"  Summer\n\u202e trip  "}`, js)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice PATCH note = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var patchResp struct {
+		OK   bool   `json:"ok"`
+		Note string `json:"note"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &patchResp); err != nil || !patchResp.OK || patchResp.Note != "Summer trip" {
+		t.Fatalf("unexpected PATCH response: %s (err=%v)", rec.Body.String(), err)
+	}
+	if got := getDir("100.64.0.13")["photos.bobo.hogman"].Note; got != "Summer trip" {
+		t.Fatalf("directory note = %q, want Summer trip", got)
+	}
+
+	// Admin can clear regular member's note; audit log records name.note.
+	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.12", `{"note":""}`, js); rec.Code != http.StatusOK {
+		t.Fatalf("admin clear note = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := getDir("100.64.0.13")["photos.bobo.hogman"].Note; got != "" {
+		t.Fatalf("directory note after clear = %q, want empty", got)
+	}
+	audit, err := e.svc.ListAuditLog(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundAudit := false
+	for _, a := range audit {
+		if a.Action == "name.note" && a.Target == "photos.bobo.hogman" {
+			foundAudit = true
+			break
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("expected name.note audit record for photos.bobo.hogman, got %+v", audit)
+	}
+}

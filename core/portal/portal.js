@@ -50,7 +50,18 @@ export function initPortal({
   const loadDirectory = async () => {
     const sites = await api('GET', '/directory');
     cachedSites = Array.isArray(sites) ? sites : [];
-    renderDirectory(doc, cachedSites);
+    renderDirectory(doc, cachedSites, {
+      api,
+      pressTwice,
+      clipboard,
+      onAfterChange: async () => {
+        const tasks = [loadDirectory(), refreshMeAndDelete()];
+        if (me && me.is_admin) {
+          tasks.push(adminDevicesSection.load(), auditSection.load());
+        }
+        await Promise.allSettled(tasks);
+      },
+    });
     refreshOverview();
   };
 

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { createApiClient } from '../../portal/js/api.js';
 import { renderBillingBanner, renderPenDelete } from '../../portal/js/billing.js';
+import { renderDirectory } from '../../portal/js/directory.js';
 import { createPressTwice, formatUTCDate, formatUTCTime, relativeTime } from '../../portal/js/dom.js';
 
 class FakeClassList {
@@ -37,11 +38,14 @@ class FakeNode {
     this.value = '';
     this.placeholder = '';
     this.textContent = '';
+    this.dataset = {};
     this.children = [];
     this.onclick = null;
     this.oninput = null;
     this.onsubmit = null;
   }
+  setAttribute() {}
+  remove() { this.isConnected = false; }
   append(...nodes) {
     this.children.push(...nodes);
   }
@@ -260,4 +264,103 @@ test('formatUTCDate and formatUTCTime format ISO strings and Dates without strin
   assert.equal(formatUTCTime(new Date(Date.UTC(2026, 0, 2, 3, 4))), '03:04');
   assert.equal(formatUTCDate('not-a-date'), '');
   assert.equal(formatUTCTime(''), '');
+});
+
+function findByTag(root, tag) {
+  if (root.tag === tag) return root;
+  for (const child of root.children || []) {
+    const found = findByTag(child, tag);
+    if (found) return found;
+  }
+  return null;
+}
+
+test('renderDirectory provides Copy URL to all members and inline Edit note + press-twice Remove to managers', async () => {
+  const { byId, doc } = makeFakeDoc(['sites', 'sites-err', 'sites-info', 'sites-empty', 'directory']);
+  const apiCalls = [];
+  const api = async (method, path, body) => {
+    apiCalls.push({ method, path, body });
+    return { ok: true };
+  };
+  let copied = '';
+  const clipboard = { writeText: async text => { copied = text; } };
+  let refreshed = 0;
+  const pressTwice = createPressTwice({ setTimer: () => 1, clearTimer() {} });
+
+  const sites = [
+    {
+      name: 'other.demo.pens.example.com',
+      member: 'alice',
+      note: 'Read-only site',
+      can_manage: false,
+    },
+    {
+      name: 'photos.demo.pens.example.com',
+      short_name: 'photos',
+      member: 'bob',
+      note: 'Old note',
+      can_manage: true,
+      remove_device_id: 42,
+    },
+    {
+      name: 'sub.app.demo.pens.example.com',
+      short_name: 'sub.app',
+      member: 'bob',
+      note: '',
+      can_manage: true,
+    },
+  ];
+
+  renderDirectory(doc, sites, {
+    api,
+    pressTwice,
+    clipboard,
+    onAfterChange: async () => { refreshed += 1; },
+  });
+
+  const items = byId.directory.children;
+  assert.equal(items.length, 3);
+
+  // Unmanaged site: Copy URL only, no Edit note or Remove buttons.
+  const copyOther = findButton(items[0], 'Copy URL');
+  assert.ok(copyOther);
+  assert.equal(findButton(items[0], 'Edit note'), null);
+  assert.equal(findButton(items[0], 'Remove'), null);
+  await copyOther.onclick();
+  assert.equal(copied, 'https://other.demo.pens.example.com');
+  assert.equal(copyOther.textContent, 'Copied');
+
+  // Managed server site: inline Edit note sends PATCH /names/photos.
+  const editBtn = findButton(items[1], 'Edit note');
+  assert.ok(editBtn);
+  editBtn.onclick();
+  const form = findByTag(items[1], 'form');
+  const input = findByTag(form, 'input');
+  assert.equal(input.value, 'Old note');
+  input.value = 'Summer trip';
+  await form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(apiCalls[0], {
+    method: 'PATCH',
+    path: '/names/photos',
+    body: { note: 'Summer trip' },
+  });
+  assert.equal(refreshed, 1);
+
+  // Managed sole-name server site: press-twice Remove deletes device 42 and shows host cleanup hint.
+  const rmServer = findButton(items[1], 'Remove');
+  assert.ok(rmServer);
+  await rmServer.onclick();
+  assert.equal(apiCalls.length, 1);
+  assert.equal(rmServer.textContent, 'Remove photos?');
+  await rmServer.onclick();
+  assert.deepEqual(apiCalls[1], { method: 'DELETE', path: '/devices/42', body: undefined });
+  assert.equal(byId['sites-info'].hidden, false);
+  assert.ok(byId['sites-info'].textContent.includes('hogman share stop photos'));
+
+  // Managed non-sole-server site: press-twice Remove calls DELETE /names/sub.app.
+  const rmName = findButton(items[2], 'Remove');
+  assert.ok(rmName);
+  await rmName.onclick();
+  await rmName.onclick();
+  assert.deepEqual(apiCalls[2], { method: 'DELETE', path: '/names/sub.app', body: undefined });
 });

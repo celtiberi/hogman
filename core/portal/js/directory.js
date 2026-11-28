@@ -1,4 +1,4 @@
-import { el, formatUTCDate, presenceBadge } from './dom.js';
+import { copyToClipboard, el, formatUTCDate, presenceBadge, showErrorIn } from './dom.js';
 
 export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices }) {
   if (!me || !me.is_admin) return;
@@ -74,7 +74,15 @@ export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices 
   }
 }
 
-export function renderDirectory(doc, sites, nowMs = Date.now()) {
+export function renderDirectory(doc, sites, optsOrNowMs = {}) {
+  const opts = typeof optsOrNowMs === 'number' ? { nowMs: optsOrNowMs } : (optsOrNowMs || {});
+  const {
+    nowMs = Date.now(),
+    api = null,
+    pressTwice = null,
+    clipboard = globalThis.navigator?.clipboard,
+    onAfterChange = null,
+  } = opts;
   const $ = id => doc.getElementById(id);
   const list = Array.isArray(sites) ? sites : [];
   $('sites').hidden = false;
@@ -82,13 +90,21 @@ export function renderDirectory(doc, sites, nowMs = Date.now()) {
   const ul = $('directory');
   ul.replaceChildren();
   $('sites-empty').hidden = list.length > 0;
+  const setSitesInfo = msg => {
+    const info = $('sites-info');
+    if (!info) return;
+    info.textContent = msg || '';
+    info.hidden = !msg;
+  };
+
   for (const s of list) {
     const li = doc.createElement('li');
     const main = doc.createElement('div');
     main.className = 'site-main';
     const head = el(doc, 'div', 'site-head');
     const a = doc.createElement('a');
-    a.href = 'https://' + s.name;
+    const siteURL = 'https://' + s.name;
+    a.href = siteURL;
     a.rel = 'noopener';
     const hasPrivateLabel = Boolean(s.private && s.note);
     a.className = hasPrivateLabel ? 'site-link site-link-label' : 'site-link';
@@ -108,10 +124,89 @@ export function renderDirectory(doc, sites, nowMs = Date.now()) {
       note.textContent = s.note;
       main.append(note);
     }
-    const by = doc.createElement('span');
-    by.className = 'muted small';
-    by.textContent = `run by ${s.member}`;
-    li.append(main, by);
+
+    const foot = el(doc, 'div', 'site-foot');
+    const by = el(doc, 'span', 'muted small site-owner', `run by ${s.member}`);
+    const actions = el(doc, 'div', 'site-actions');
+
+    const copyBtn = el(doc, 'button', 'link small', 'Copy URL');
+    copyBtn.type = 'button';
+    copyBtn.onclick = () => copyToClipboard(siteURL, copyBtn, clipboard);
+    actions.append(copyBtn);
+
+    if (s.can_manage && api && s.short_name) {
+      const editBtn = el(doc, 'button', 'link small', s.note ? 'Edit note' : 'Add note');
+      editBtn.type = 'button';
+      editBtn.onclick = () => {
+        if (main.dataset && main.dataset.editing === '1') return;
+        if (main.dataset) main.dataset.editing = '1';
+        editBtn.hidden = true;
+        const form = el(doc, 'form', 'site-note-form');
+        const input = el(doc, 'input', 'site-note-input');
+        input.type = 'text';
+        input.value = s.note || '';
+        input.placeholder = s.private ? 'Label shown in directory' : 'Short description (optional)';
+        input.maxLength = 140;
+        const saveBtn = el(doc, 'button', 'small primary', 'Save');
+        saveBtn.type = 'submit';
+        const cancelBtn = el(doc, 'button', 'link small', 'Cancel');
+        cancelBtn.type = 'button';
+        const closeEditor = () => {
+          if (main.dataset) delete main.dataset.editing;
+          editBtn.hidden = false;
+          if (form.remove) form.remove();
+        };
+        cancelBtn.onclick = closeEditor;
+        form.onsubmit = async ev => {
+          if (ev && ev.preventDefault) ev.preventDefault();
+          saveBtn.disabled = cancelBtn.disabled = true;
+          $('sites-err').hidden = true;
+          setSitesInfo('');
+          try {
+            await api('PATCH', '/names/' + encodeURIComponent(s.short_name), { note: input.value });
+          } catch (e) {
+            saveBtn.disabled = cancelBtn.disabled = false;
+            showErrorIn(doc, 'sites-err', e);
+            return;
+          }
+          if (onAfterChange) await onAfterChange();
+        };
+        form.append(input, saveBtn, cancelBtn);
+        main.append(form);
+        if (input.focus) input.focus();
+      };
+      actions.append(editBtn);
+
+      if (pressTwice) {
+        const rmBtn = el(doc, 'button', 'link danger small', 'Remove');
+        rmBtn.type = 'button';
+        const label = hasPrivateLabel ? s.note : s.short_name;
+        rmBtn.onclick = async () => {
+          if (!pressTwice('site:' + s.name, rmBtn, `Remove ${label}?`)) return;
+          rmBtn.disabled = true;
+          $('sites-err').hidden = true;
+          setSitesInfo('');
+          try {
+            if (s.remove_device_id) {
+              await api('DELETE', '/devices/' + s.remove_device_id);
+              setSitesInfo(`Removed ${s.name}. It is immediately cut off from the pen (run "hogman share stop ${s.short_name}" on its host computer to clean up local files).`);
+            } else {
+              await api('DELETE', '/names/' + encodeURIComponent(s.short_name));
+              setSitesInfo(`Released ${s.name}.`);
+            }
+          } catch (e) {
+            rmBtn.disabled = false;
+            showErrorIn(doc, 'sites-err', e);
+            return;
+          }
+          if (onAfterChange) await onAfterChange();
+        };
+        actions.append(rmBtn);
+      }
+    }
+
+    foot.append(by, actions);
+    li.append(main, foot);
     ul.append(li);
   }
 }
