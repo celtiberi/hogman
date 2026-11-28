@@ -315,12 +315,21 @@ func (a *meshAPI) handleDeleteDevice(w http.ResponseWriter, r *http.Request, c c
 		writeError(a.logger, w, httpForbidden("a server can only remove itself"))
 		return
 	}
+	onlyName := strings.TrimSpace(r.URL.Query().Get("only_name"))
 	if id == c.device.ID {
+		if onlyName != "" {
+			writeError(a.logger, w, httpBad("only_name is not valid for self-removal"))
+			return
+		}
 		if err := a.svc.SelfRemoveDevice(c.actor(), id); err != nil {
 			writeError(a.logger, w, err)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+		return
+	}
+	if onlyName != "" {
+		writeOK(a.logger, w, a.svc.RemoveDeviceIfSoleName(r.Context(), c.actor(), id, onlyName))
 		return
 	}
 	writeOK(a.logger, w, a.svc.RemoveDevice(r.Context(), c.actor(), id))

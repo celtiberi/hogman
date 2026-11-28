@@ -337,6 +337,7 @@ test('renderDirectory provides Copy URL to all members and inline Edit note + pr
   const form = findByTag(items[1], 'form');
   const input = findByTag(form, 'input');
   assert.equal(input.value, 'Old note');
+  assert.equal(input.maxLength, undefined, 'note input must not use maxLength (D-56)');
   input.value = 'Summer trip';
   await form.onsubmit({ preventDefault() {} });
   assert.deepEqual(apiCalls[0], {
@@ -346,14 +347,14 @@ test('renderDirectory provides Copy URL to all members and inline Edit note + pr
   });
   assert.equal(refreshed, 1);
 
-  // Managed sole-name server site: press-twice Remove deletes device 42 and shows host cleanup hint.
+  // Managed sole-name server site: press-twice Remove warns about server disconnect and sends ?only_name=.
   const rmServer = findButton(items[1], 'Remove');
   assert.ok(rmServer);
   await rmServer.onclick();
   assert.equal(apiCalls.length, 1);
-  assert.equal(rmServer.textContent, 'Remove photos?');
+  assert.equal(rmServer.textContent, 'Remove photos and disconnect its server?');
   await rmServer.onclick();
-  assert.deepEqual(apiCalls[1], { method: 'DELETE', path: '/devices/42', body: undefined });
+  assert.deepEqual(apiCalls[1], { method: 'DELETE', path: '/devices/42?only_name=photos', body: undefined });
   assert.equal(byId['sites-info'].hidden, false);
   assert.ok(byId['sites-info'].textContent.includes('hogman share stop photos'));
 

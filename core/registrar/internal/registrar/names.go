@@ -31,22 +31,11 @@ func sanitizeNameNoteText(raw string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// cleanNameNote turns a site description into a single plain-text line capped at
-// 140 runes, replacing line/tab breaks with spaces and dropping control,
-// invisible filler, and Unicode format characters (including bidi overrides)
-// while preserving ZWJ/ZWNJ for normal emoji and script shaping.
-func cleanNameNote(raw string) string {
-	collapsed := sanitizeNameNoteText(raw)
-	runes := []rune(collapsed)
-	if len(runes) > maxNameNoteRunes {
-		return strings.TrimRight(string(runes[:maxNameNoteRunes]), " ")
-	}
-	return collapsed
-}
-
-// validateNameNoteForUpdate sanitizes whitespace/control characters and rejects
-// notes exceeding maxNameNoteRunes instead of truncating (D-56).
-func validateNameNoteForUpdate(raw string) (string, error) {
+// validateNameNote turns a site description into a single plain-text line,
+// replacing line/tab breaks with spaces, dropping control/invisible/bidi
+// characters (while preserving ZWJ/ZWNJ for normal emoji and script shaping),
+// and rejecting notes over maxNameNoteRunes instead of truncating (D-56).
+func validateNameNote(raw string) (string, error) {
 	collapsed := sanitizeNameNoteText(raw)
 	if len([]rune(collapsed)) > maxNameNoteRunes {
 		return "", bad("description must be %d characters or fewer", maxNameNoteRunes)
@@ -198,6 +187,13 @@ func (s *Service) claimLocked(a Actor, handle, rawName string, deviceID int64, r
 	if allocatePrivate && strings.TrimSpace(rawName) != "" {
 		return "", bad("cannot pass both a name and private: true")
 	}
+	var validatedNote string
+	if rawNote != nil {
+		validatedNote, err = validateNameNote(*rawNote)
+		if err != nil {
+			return "", err
+		}
+	}
 
 	var name string
 	var existing *store.Name
@@ -302,7 +298,7 @@ func (s *Service) claimLocked(a Actor, handle, rawName string, deviceID int64, r
 	}
 	note := ""
 	if rawNote != nil {
-		note = cleanNameNote(*rawNote)
+		note = validatedNote
 	} else if existing != nil && existing.RetiredAt == nil && existing.MemberID == m.ID {
 		note = existing.Note
 	}
@@ -425,7 +421,7 @@ func (s *Service) UpdateNote(a Actor, rawName, rawNote string) (string, error) {
 	); err != nil {
 		return "", err
 	}
-	note, err := validateNameNoteForUpdate(rawNote)
+	note, err := validateNameNote(rawNote)
 	if err != nil {
 		return "", err
 	}

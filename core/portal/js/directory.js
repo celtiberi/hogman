@@ -146,7 +146,6 @@ export function renderDirectory(doc, sites, optsOrNowMs = {}) {
         input.type = 'text';
         input.value = s.note || '';
         input.placeholder = s.private ? 'Label shown in directory' : 'Short description (optional)';
-        input.maxLength = 140;
         const saveBtn = el(doc, 'button', 'small primary', 'Save');
         saveBtn.type = 'submit';
         const cancelBtn = el(doc, 'button', 'link small', 'Cancel');
@@ -181,15 +180,18 @@ export function renderDirectory(doc, sites, optsOrNowMs = {}) {
         const rmBtn = el(doc, 'button', 'link danger small', 'Remove');
         rmBtn.type = 'button';
         const label = hasPrivateLabel ? s.note : s.short_name;
+        const confirmLabel = s.remove_device_id
+          ? `Remove ${label} and disconnect its server?`
+          : `Remove ${label}?`;
         rmBtn.onclick = async () => {
-          if (!pressTwice('site:' + s.name, rmBtn, `Remove ${label}?`)) return;
+          if (!pressTwice('site:' + s.name, rmBtn, confirmLabel)) return;
           rmBtn.disabled = true;
           $('sites-err').hidden = true;
           setSitesInfo('');
           try {
             if (s.remove_device_id) {
-              await api('DELETE', '/devices/' + s.remove_device_id);
-              setSitesInfo(`Removed ${s.name}. It is immediately cut off from the pen (run "hogman share stop ${s.short_name}" on its host computer to clean up local files).`);
+              await api('DELETE', '/devices/' + s.remove_device_id + '?only_name=' + encodeURIComponent(s.short_name));
+              setSitesInfo(`Removed ${s.name} and disconnected its server (run "hogman share stop ${s.short_name}" on its host computer to clean up local files).`);
             } else {
               await api('DELETE', '/names/' + encodeURIComponent(s.short_name));
               setSitesInfo(`Released ${s.name}.`);

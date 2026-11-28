@@ -549,10 +549,15 @@ func TestNameDirectoryNoteAndMigration(t *testing.T) {
 		t.Fatalf("server claim with note: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Rune cap is 140 runes for multi-byte UTF-8 text.
-	longNote := strings.Repeat("é", 150)
-	if _, err := e.svc.Claim(cli, "bob", "blog", bobSrv.ID, &longNote); err != nil {
-		t.Fatalf("claim long note: %v", err)
+	// D-56: notes exceeding 140 runes must be rejected on claim (never silently truncated),
+	// while exactly 140 multi-byte UTF-8 runes are accepted intact.
+	tooLongNote := strings.Repeat("é", 141)
+	if _, err := e.svc.Claim(cli, "bob", "blog", bobSrv.ID, &tooLongNote); err == nil {
+		t.Fatal("claim with 141-rune note succeeded, want rejection (D-56)")
+	}
+	exactNote := strings.Repeat("é", 140)
+	if _, err := e.svc.Claim(cli, "bob", "blog", bobSrv.ID, &exactNote); err != nil {
+		t.Fatalf("claim 140-rune note: %v", err)
 	}
 
 	type dirEntry struct {
@@ -1249,5 +1254,35 @@ func TestDirectoryManagementAndUpdateNote(t *testing.T) {
 	}
 	if !foundAudit {
 		t.Fatalf("expected name.note audit record for photos.bobo.hogman, got %+v", audit)
+	}
+
+	// Server-side TOCTOU check: DELETE /api/devices/{id}?only_name=... refuses if the
+	// server hosts any other active name, and succeeds only when it is the sole name.
+	multiURL := fmt.Sprintf("/api/devices/%d?only_name=multi1", aliceMultiSrv.ID)
+	if rec := doMeshReq(h, "DELETE", multiURL, "100.64.0.13", "", nil); rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE multi-name server with only_name = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	// Both sibling sites remain intact after 409.
+	afterMulti := getDir("100.64.0.13")
+	if _, ok := afterMulti["multi1.bobo.hogman"]; !ok {
+		t.Fatal("multi1 disappeared after 409")
+	}
+	if _, ok := afterMulti["multi2.bobo.hogman"]; !ok {
+		t.Fatal("multi2 disappeared after 409")
+	}
+
+	// Wrong only_name on sole-name server also refuses with 409.
+	wrongURL := fmt.Sprintf("/api/devices/%d?only_name=other", aliceSrv.ID)
+	if rec := doMeshReq(h, "DELETE", wrongURL, "100.64.0.13", "", nil); rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE sole server with wrong only_name = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Matching sole name succeeds and removes both server and name.
+	soleURL := fmt.Sprintf("/api/devices/%d?only_name=photos", aliceSrv.ID)
+	if rec := doMeshReq(h, "DELETE", soleURL, "100.64.0.13", "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE sole server with matching only_name = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if _, ok := getDir("100.64.0.13")["photos.bobo.hogman"]; ok {
+		t.Fatal("photos still present after sole-name server removal")
 	}
 }
