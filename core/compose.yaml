@@ -84,7 +84,7 @@ services:
       context: ./registrar
       # Dockerfile.prebuilt when the release shipped a compiled registrar (see ./hogman).
       dockerfile: ${REGISTRAR_DOCKERFILE:-Dockerfile}
-    image: hogman/registrar:dev
+    image: ${REGISTRAR_IMAGE:-hogman/registrar:dev}
     restart: unless-stopped
     user: "${HOGMAN_UID:-1000}:${HOGMAN_GID:-1000}"
     read_only: true

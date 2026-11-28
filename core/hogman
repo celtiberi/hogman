@@ -56,13 +56,27 @@ valid_ipv4() {
   done
 }
 
+valid_image_id() {
+  [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]
+}
+
 load_env() {
   [ -f .env ] || die "no .env. Copy .env.example to .env and edit it."
+  local caller_registrar_image="${REGISTRAR_IMAGE:-}"
   set -a
   # shellcheck disable=SC1091
   . ./.env
   [ -f "$STATE" ] && . "$STATE"
   set +a
+  if [ -n "$caller_registrar_image" ]; then
+    REGISTRAR_IMAGE="$caller_registrar_image"
+  fi
+  if [ -n "${REGISTRAR_IMAGE:-}" ]; then
+    valid_image_id "$REGISTRAR_IMAGE" || die "REGISTRAR_IMAGE must be an immutable sha256:<64-hex> image ID"
+    export REGISTRAR_IMAGE
+  else
+    unset REGISTRAR_IMAGE
+  fi
   : "${NETWORK:?set NETWORK in .env}"
   : "${PUBLIC_HOST:?set PUBLIC_HOST in .env}"
   : "${ZONE:?set ZONE in .env, e.g. ${NETWORK}.pens.hogman.network}"
@@ -163,8 +177,11 @@ run_ids() {   # prints "UID GID"
 # one-time ownership migration via an already-pulled Alpine/Caddy image so
 # non-root headscale can read its keys and database.
 own_runtime_files() {
-  chmod 755 "$DATA/join-dl" 2>/dev/null || true
-  chmod -R a+rX "$DATA/join-dl" "$DATA/headscale/config" "$DATA/edge-trust" 2>/dev/null || true
+  if [ -d "$DATA/join-dl" ] && [ ! -L "$DATA/join-dl" ]; then
+    chmod 755 "$DATA/join-dl" 2>/dev/null || true
+    chmod -R a+rX "$DATA/join-dl" 2>/dev/null || true
+  fi
+  chmod -R a+rX "$DATA/headscale/config" "$DATA/edge-trust" 2>/dev/null || true
   [ -n "${HOGMAN_UID:-}" ] && [ "$HOGMAN_UID" != 0 ] || return 0
   if [ "$(id -u)" = 0 ]; then
     local d
@@ -198,8 +215,13 @@ cmd_init() {
   load_env
   [ -n "${INITIALISED:-}" ] && die "already initialised ($INITIALISED)."
   info "Network $NETWORK, zone $ZONE, control host $PUBLIC_HOST (public certificates)"
-  mkdir -p "$DATA"/{headscale/config,headscale/lib,registrar/tsnet} \
-           "$DATA"/{edge,edge-trust,secrets/registrar,join-dl,tmp,home-tls}
+  if [ "$FRONT_DOOR" = true ]; then
+    mkdir -p "$DATA"/{headscale/config,headscale/lib,registrar/tsnet} \
+             "$DATA"/{edge-trust,secrets/registrar,tmp,home-tls}
+  else
+    mkdir -p "$DATA"/{headscale/config,headscale/lib,registrar/tsnet} \
+             "$DATA"/{edge,edge-trust,secrets/registrar,join-dl,tmp,home-tls}
+  fi
   chmod 700 "$DATA/secrets/registrar" "$DATA/registrar" "$DATA/registrar/tsnet" "$DATA/headscale/lib" \
             "$DATA/home-tls"
   local ids; ids="$(run_ids)"
@@ -277,31 +299,49 @@ migrate_legacy_tailscale_state() {
 # Releases ship the join tool and the registrar already compiled (prebuilt/,
 # checked by install.sh against the release's checksums), so a small server
 # does not spend half an hour compiling. Without prebuilt/, build from source.
+#
+# Behind a shared front door (FRONT_DOOR=true), the front door already serves
+# /join/dl from its own read-only host folder and no pen container mounts
+# data/join-dl, so hosted pens skip copying join binaries. When REGISTRAR_IMAGE
+# is set to a local sha256:<64-hex> image ID built once for the release, pens
+# run that shared image directly with --no-build instead of building per pen.
 use_prebuilt_or_build() {
-  if [ -f prebuilt/join/SHA256SUMS ]; then
-    info "Using the prebuilt join tool from this release"
-    mkdir -p "$DATA/join-dl"
-    rm -f "$DATA/join-dl"/hogman-join-*
-    cp prebuilt/join/* "$DATA/join-dl/"
-  elif [ -n "${FRONT_JOIN_DL:-}" ] && [ -f "$FRONT_JOIN_DL/SHA256SUMS" ]; then
-    info "Using the join tool built for the front door"
-    mkdir -p "$DATA/join-dl"
-    rm -f "$DATA/join-dl"/hogman-join-*
-    cp "$FRONT_JOIN_DL"/* "$DATA/join-dl/"
-  else
-    info "Building the join tool for download"
-    mkdir -p "$DATA/join-dl"
-    rm -f "$DATA/join-dl"/hogman-join-*
-    docker build -q --output "type=local,dest=$DATA/join-dl" join >/dev/null
+  if [ "$FRONT_DOOR" != true ]; then
+    if [ -f prebuilt/join/SHA256SUMS ]; then
+      info "Using the prebuilt join tool from this release"
+      mkdir -p "$DATA/join-dl"
+      rm -f "$DATA/join-dl"/hogman-join-*
+      cp prebuilt/join/* "$DATA/join-dl/"
+    elif [ -n "${FRONT_JOIN_DL:-}" ] && [ -f "$FRONT_JOIN_DL/SHA256SUMS" ]; then
+      info "Using the join tool built for the front door"
+      mkdir -p "$DATA/join-dl"
+      rm -f "$DATA/join-dl"/hogman-join-*
+      cp "$FRONT_JOIN_DL"/* "$DATA/join-dl/"
+    else
+      info "Building the join tool for download"
+      mkdir -p "$DATA/join-dl"
+      rm -f "$DATA/join-dl"/hogman-join-*
+      docker build -q --output "type=local,dest=$DATA/join-dl" join >/dev/null
+    fi
+    chmod 755 "$DATA/join-dl" 2>/dev/null || true
+    chmod -R a+rX "$DATA/join-dl" 2>/dev/null || true
   fi
-  chmod 755 "$DATA/join-dl" 2>/dev/null || true
-  chmod -R a+rX "$DATA/join-dl" 2>/dev/null || true
+  if [ -n "${REGISTRAR_IMAGE:-}" ]; then
+    docker image inspect "$REGISTRAR_IMAGE" >/dev/null 2>&1 \
+      || die "shared registrar image $REGISTRAR_IMAGE is not present locally"
+    info "Using shared registrar image $REGISTRAR_IMAGE"
+    REGISTRAR_BUILD_FLAG="--no-build"
+    return 0
+  fi
+  REGISTRAR_BUILD_FLAG="--build"
   local arch
   case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) arch="" ;; esac
   if [ -n "$arch" ] && [ -f "prebuilt/registrar/registrar-linux-$arch" ]; then
     info "Using the prebuilt registrar from this release"
     install -m 0755 "prebuilt/registrar/registrar-linux-$arch" registrar/registrar.bin
     export REGISTRAR_DOCKERFILE=Dockerfile.prebuilt
+  elif [ "$FRONT_DOOR" = true ]; then
+    die "hosted pen has no REGISTRAR_IMAGE and no prebuilt/registrar (run via host upgrade)"
   else
     export REGISTRAR_DOCKERFILE=Dockerfile
   fi
@@ -312,8 +352,13 @@ cmd_up() {
   [ -n "${INITIALISED:-}" ] || die "run ./hogman init first."
   [ -s "$DATA/secrets/registrar/challenge_dns_token" ] \
     || die "no challenge DNS token in data/secrets/registrar/challenge_dns_token (hogman-host adds it)"
-  mkdir -p "$DATA"/{edge,edge-trust,join-dl,tmp,home-tls,registrar/tsnet}
-  chmod 700 "$DATA/edge" "$DATA/home-tls" "$DATA/registrar" "$DATA/registrar/tsnet"
+  if [ "$FRONT_DOOR" = true ]; then
+    mkdir -p "$DATA"/{edge-trust,tmp,home-tls,registrar/tsnet}
+  else
+    mkdir -p "$DATA"/{edge,edge-trust,join-dl,tmp,home-tls,registrar/tsnet}
+  fi
+  [ -d "$DATA/edge" ] && chmod 700 "$DATA/edge"
+  chmod 700 "$DATA/home-tls" "$DATA/registrar" "$DATA/registrar/tsnet"
   # Pens raised as root before audit H3 ran the registrar as root too. Move it
   # to the unprivileged user on the next start.
   if [ "${HOGMAN_UID:-}" = 0 ] && [ "$(id -u)" = 0 ]; then
@@ -375,7 +420,7 @@ cmd_up() {
     chmod 600 "$DATA/registrar/tsnet/.authkey"
     own_runtime_files
 
-    dc up -d --build registrar
+    dc up -d "$REGISTRAR_BUILD_FLAG" registrar
     wait_for "core mesh IP" 90 has_registrar_mesh_ip
     set_state CORE_MESH_IP "$(registrar_mesh_ip)"
     rm -f "$DATA/registrar/tsnet/.authkey"
@@ -395,10 +440,13 @@ cmd_up() {
     dc --profile standalone rm -sf edge >/dev/null 2>&1 || true
   fi
   stop_legacy_core_mesh
-  dc up -d --build --remove-orphans
+  dc up -d "$REGISTRAR_BUILD_FLAG" --remove-orphans
   local wait_secs="${REGISTRAR_WAIT_SECS:-90}"
   wait_for "registrar" "$wait_secs" reg sync
   wait_for "registrar health" "$wait_secs" reg health
+  if [ -n "${REGISTRAR_IMAGE:-}" ]; then
+    set_state REGISTRAR_IMAGE "$REGISTRAR_IMAGE"
+  fi
   if [ -d "$DATA/coredns" ]; then
     rm -rf "$DATA/coredns"
   fi
