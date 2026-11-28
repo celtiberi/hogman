@@ -129,7 +129,6 @@ CREATE TABLE IF NOT EXISTS sync_state (
 	policy_gen  INTEGER NOT NULL DEFAULT 0,
 	applied_gen INTEGER NOT NULL DEFAULT 0
 );
-INSERT OR IGNORE INTO sync_state (id, policy_gen, applied_gen) VALUES (1, 0, 0);
 -- A brand-new member has 0 devices and cannot change buildPolicy() output;
 -- upgraded databases drop legacy members_policy_gen_ai and update
 -- devices_policy_gen_au via migratePolicyTriggers so read-only CLI opens do
@@ -161,7 +160,9 @@ CREATE TABLE IF NOT EXISTS audit (
 func Open(path string) (*Store, error) {
 	// Cap SQLite's page cache at 256 KiB (default is 2 MiB) since a pen ledger
 	// is well under 1 MiB and per-pen memory directly limits host density.
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=cache_size(-256)")
+	// Write paths use a 15 s busy_timeout so concurrent CLI and serve writes
+	// tolerate slow VPS fsync bursts without spurious SQLITE_BUSY errors.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=cache_size(-256)")
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +170,10 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
+	}
+	if err := ensureSyncStateRow(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("seed sync_state: %w", err)
 	}
 	for _, m := range []struct{ table, col, def string }{
 		{"names", "note", "TEXT NOT NULL DEFAULT ''"},
@@ -188,6 +193,36 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate policy triggers: %w", err)
 	}
 	return &Store{db: db, path: path, logger: slog.Default()}, nil
+}
+
+// OpenReadOnly opens an existing registrar ledger strictly read-only with a
+// short busy timeout (3 s) and query_only enabled, skipping schema and
+// migration DDL so read-only CLI commands can never acquire a write lock.
+func OpenReadOnly(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(3000)&_pragma=query_only(1)&_pragma=foreign_keys(1)&_pragma=cache_size(-256)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Store{db: db, path: path, logger: slog.Default()}, nil
+}
+
+// ensureSyncStateRow seeds the singleton sync_state row only when absent so
+// steady-state Store opens never take an unnecessary SQLite write lock.
+func ensureSyncStateRow(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sync_state WHERE id = 1`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := db.Exec(`INSERT OR IGNORE INTO sync_state (id, policy_gen, applied_gen) VALUES (1, 0, 0)`)
+	return err
 }
 
 func (s *Store) lockAdvisoryFile(suffix string) (func(), error) {

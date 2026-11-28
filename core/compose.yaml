@@ -19,9 +19,9 @@ services:
     mem_limit: 256m
     pids_limit: 128
     environment:
-      GOMAXPROCS: "${HEADSCALE_GOMAXPROCS:-1}"
+      GOMAXPROCS: "${HEADSCALE_GOMAXPROCS:-2}"
       GOGC: "${HEADSCALE_GOGC:-25}"
-      GOMEMLIMIT: "${HEADSCALE_GOMEMLIMIT:-24MiB}"
+      GOMEMLIMIT: "${HEADSCALE_GOMEMLIMIT:-180MiB}"
     tmpfs:
       - /var/run/headscale:uid=${HOGMAN_UID:-1000},gid=${HOGMAN_GID:-1000},mode=0700
       - /tmp:uid=${HOGMAN_UID:-1000},gid=${HOGMAN_GID:-1000},mode=0700
@@ -125,7 +125,7 @@ services:
       ACME_RESOLVERS: ${ACME_RESOLVERS:-1.1.1.1:53,8.8.8.8:53}
       GOMAXPROCS: "${REGISTRAR_GOMAXPROCS:-1}"
       GOGC: "${REGISTRAR_GOGC:-25}"
-      GOMEMLIMIT: "${REGISTRAR_GOMEMLIMIT:-16MiB}"
+      GOMEMLIMIT: "${REGISTRAR_GOMEMLIMIT:-96MiB}"
     volumes:
       - ./data/registrar:/var/lib/registrar
       - ./portal:/srv/portal:ro
