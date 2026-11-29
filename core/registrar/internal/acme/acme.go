@@ -16,6 +16,7 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -307,9 +308,88 @@ func (s dns01GateSolver) CleanUp(ctx context.Context, ch acme.Challenge) error {
 	return s.inner.CleanUp(ctx, ch)
 }
 
+// isDuplicateCertRateLimitProblem reports whether an ACME problem is Let's
+// Encrypt's "New Certificates per Exact Set of Identifiers" (duplicate
+// certificate) 429 limit. Per https://letsencrypt.org/docs/rate-limits/, this
+// limit is 5 certs/7d per exact identifier set and cannot be bypassed by
+// retrying or failing over to the shared fallback CA.
+func isDuplicateCertRateLimitProblem(prob acme.Problem) bool {
+	if isDuplicateCertRateLimitDetail(prob.Detail) {
+		return true
+	}
+	for _, sub := range prob.Subproblems {
+		if isDuplicateCertRateLimitDetail(sub.Detail) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDuplicateCertRateLimitDetail(detail string) bool {
+	d := strings.ToLower(detail)
+	return strings.Contains(d, "exact set of identifiers") || strings.Contains(d, "exact set of domains")
+}
+
+func isDuplicateCertRateLimitErr(err error) bool {
+	var prob acme.Problem
+	return errors.As(err, &prob) && isDuplicateCertRateLimitProblem(prob)
+}
+
+const (
+	duplicateCertMinRetryDelay = time.Hour
+	duplicateCertMaxRetryDelay = 48 * time.Hour
+)
+
+// duplicateCertRetryDelay extracts any CA-provided "retry after <timestamp>"
+// hint from a duplicate-certificate ACME problem and clamps it to [1h, 48h].
+func duplicateCertRetryDelay(err error, now time.Time) time.Duration {
+	var prob acme.Problem
+	if errors.As(err, &prob) {
+		if d, ok := parseRetryAfterFromDetail(prob.Detail, now); ok {
+			return clampDuplicateRetryDelay(d)
+		}
+		for _, sub := range prob.Subproblems {
+			if d, ok := parseRetryAfterFromDetail(sub.Detail, now); ok {
+				return clampDuplicateRetryDelay(d)
+			}
+		}
+	}
+	return duplicateCertMinRetryDelay
+}
+
+func clampDuplicateRetryDelay(d time.Duration) time.Duration {
+	if d < duplicateCertMinRetryDelay {
+		return duplicateCertMinRetryDelay
+	}
+	if d > duplicateCertMaxRetryDelay {
+		return duplicateCertMaxRetryDelay
+	}
+	return d
+}
+
+var retryAfterDetailRE = regexp.MustCompile(`(?i)retry after\s+([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s*UTC|Z|[+-][0-9]{2}:[0-9]{2}))`)
+
+func parseRetryAfterFromDetail(detail string, now time.Time) (time.Duration, bool) {
+	m := retryAfterDetailRE.FindStringSubmatch(detail)
+	if len(m) < 2 {
+		return 0, false
+	}
+	raw := strings.TrimSpace(m[1])
+	for _, layout := range []string{"2006-01-02 15:04:05 MST", time.RFC3339} {
+		if ts, err := time.Parse(layout, raw); err == nil {
+			if d := ts.Sub(now); d > 0 {
+				return d, true
+			}
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
 // shouldFailoverACME returns true only when an ACME failure points to rate
 // limiting, CA 5xx responses, or CA transport/outage failures — never when our
-// DNS challenge setup/validation fails.
+// DNS challenge setup/validation fails or when the CA reports a duplicate
+// certificate ("exact set of identifiers") limit.
 func shouldFailoverACME(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
@@ -320,6 +400,9 @@ func shouldFailoverACME(err error) bool {
 	}
 	var prob acme.Problem
 	if errors.As(err, &prob) {
+		if isDuplicateCertRateLimitProblem(prob) {
+			return false
+		}
 		if prob.Status == http.StatusTooManyRequests || prob.Status >= 500 || strings.HasSuffix(prob.Type, ":rateLimited") {
 			return true
 		}
@@ -599,7 +682,58 @@ func (n nonInteractiveACMEIssuer) PreCheck(ctx context.Context, names []string, 
 	return n.ACMEIssuer.PreCheck(ctx, names, false)
 }
 
-func (m *HomeCertManager) newSyncConfig(cfg *certmagic.Config, iss *certmagic.ACMEIssuer) *certmagic.Config {
+// hasStoredACMEAccount reports whether CertMagic storage already holds a
+// registration (.json) and private key (.key) under acme/<issuerKey>/users.
+// When present (all renewals), CertMagic's setEmail finds gotRecentEmail=true
+// and never prompts os.Stdin even when ACME_EMAIL is empty.
+func hasStoredACMEAccount(ctx context.Context, storage certmagic.Storage, issuerKey string) bool {
+	if storage == nil || issuerKey == "" {
+		return false
+	}
+	usersPrefix := path.Join("acme", certmagic.StorageKeys.Safe(issuerKey), "users")
+	entries, err := storage.List(ctx, usersPrefix, false)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	for _, entry := range entries {
+		info, err := storage.Stat(ctx, entry)
+		if err != nil || info.IsTerminal {
+			continue
+		}
+		files, err := storage.List(ctx, entry, false)
+		if err != nil {
+			continue
+		}
+		var hasJSON, hasKey bool
+		for _, f := range files {
+			if strings.HasSuffix(f, ".json") {
+				hasJSON = true
+			}
+			if strings.HasSuffix(f, ".key") {
+				hasKey = true
+			}
+		}
+		if hasJSON && hasKey {
+			return true
+		}
+	}
+	return false
+}
+
+// syncIssuer returns the bare *certmagic.ACMEIssuer whenever PreCheck cannot
+// prompt os.Stdin (non-empty Email or an existing ACME account in storage),
+// preserving CertMagic's concrete issuer.(*ACMEIssuer) type assertion that
+// attaches ARI "replaces" on synchronous renewals (EnsureOnce / ForceRenew).
+// Only initial issuance with an empty email and no stored account uses
+// nonInteractiveACMEIssuer (where there is no prior certificate to replace).
+func syncIssuer(ctx context.Context, storage certmagic.Storage, iss *certmagic.ACMEIssuer) certmagic.Issuer {
+	if strings.TrimSpace(iss.Email) != "" || hasStoredACMEAccount(ctx, storage, iss.IssuerKey()) {
+		return iss
+	}
+	return nonInteractiveACMEIssuer{iss}
+}
+
+func (m *HomeCertManager) newSyncConfig(ctx context.Context, cfg *certmagic.Config, iss *certmagic.ACMEIssuer) *certmagic.Config {
 	onEvent := func(ctx context.Context, event string, data map[string]any) error {
 		if event != "cert_obtained" {
 			return nil
@@ -610,12 +744,12 @@ func (m *HomeCertManager) newSyncConfig(cfg *certmagic.Config, iss *certmagic.AC
 		Storage: m.storage,
 		OnEvent: onEvent,
 		Logger:  m.zapLogger,
-		Issuers: []certmagic.Issuer{nonInteractiveACMEIssuer{iss}},
+		Issuers: []certmagic.Issuer{syncIssuer(ctx, m.storage, iss)},
 	})
 }
 
 func (m *HomeCertManager) obtainOrRenewSync(ctx context.Context, cfg *certmagic.Config, iss *certmagic.ACMEIssuer, force bool) error {
-	syncCfg := m.newSyncConfig(cfg, iss)
+	syncCfg := m.newSyncConfig(ctx, cfg, iss)
 	if m.storageHasPair(ctx, iss.IssuerKey()) {
 		return syncCfg.RenewCertSync(ctx, m.host, force)
 	}
@@ -811,15 +945,23 @@ func (m *HomeCertManager) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			m.slog.Warn("acme: managing certificate failed; retrying", "host", m.host, "retry_in", delay, "err", err)
+			wait := delay
+			if isDuplicateCertRateLimitErr(err) {
+				wait = duplicateCertRetryDelay(err, time.Now())
+				m.slog.Error("acme: duplicate-certificate rate limit reached; skipping fallback CA", "host", m.host, "retry_in", wait, "err", err)
+			} else {
+				m.slog.Warn("acme: managing certificate failed; retrying", "host", m.host, "retry_in", wait, "err", err)
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(delay):
+			case <-time.After(wait):
 			}
-			delay *= 2
-			if delay > 5*time.Minute {
-				delay = 5 * time.Minute
+			if !isDuplicateCertRateLimitErr(err) {
+				delay *= 2
+				if delay > 5*time.Minute {
+					delay = 5 * time.Minute
+				}
 			}
 			continue
 		}
