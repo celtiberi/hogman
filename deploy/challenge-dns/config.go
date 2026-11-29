@@ -10,27 +10,36 @@ import (
 )
 
 // CapsConfig holds certificate-name and EAB rate-limit caps across plans and
-// the global fleet, plus the 7-day Let's Encrypt allowance used for alerting.
+// the global fleet, plus the 7-day Let's Encrypt allowance used for alerting
+// and Free-tier budget protection (D-59).
 type CapsConfig struct {
-	HourlyCap           int // distinct new names per personal pen per rolling hour
-	WeeklyCap           int // distinct new names per personal pen per rolling 7 days
-	WorkHourlyCap       int // distinct new names per work pen per rolling hour
-	WorkWeeklyCap       int // distinct new names per work pen per rolling 7 days
-	GlobalHourlyCap     int // soft global hourly cap across all pens
-	GlobalHardHourlyCap int // hard global hourly ceiling (headroom above soft is reserved for quiet pens)
-	LEWeeklyAllowance   int // Let's Encrypt 7-day registered-domain allowance for 80% alerting
+	FreeHourlyCap          int // distinct new names per free pen per rolling hour
+	FreeWeeklyCap          int // distinct new names per free pen per rolling 7 days
+	FreeFQDNWeeklyCap      int // max issuance bursts per exact FQDN per rolling 7 days on free
+	HourlyCap              int // distinct new names per personal pen per rolling hour
+	WeeklyCap              int // distinct new names per personal pen per rolling 7 days
+	WorkHourlyCap          int // distinct new names per work pen per rolling hour
+	WorkWeeklyCap          int // distinct new names per work pen per rolling 7 days
+	GlobalHourlyCap        int // soft global hourly cap across all pens
+	GlobalHardHourlyCap    int // hard global hourly ceiling (headroom above soft is reserved for quiet pens)
+	LEWeeklyAllowance      int // Let's Encrypt 7-day registered-domain allowance for 80% alerting & D-59
+	PaidWeeklyReserveFloor int // minimum weekly new-cert headroom strictly reserved for paid pens
 }
 
 // DefaultCapsConfig returns the production default certificate caps.
 func DefaultCapsConfig() CapsConfig {
 	return CapsConfig{
-		HourlyCap:           defaultHourlyCap,
-		WeeklyCap:           defaultCapNames,
-		WorkHourlyCap:       defaultWorkHourlyCap,
-		WorkWeeklyCap:       defaultWorkWeeklyCap,
-		GlobalHourlyCap:     defaultGlobalHourlyCap,
-		GlobalHardHourlyCap: defaultGlobalHardHourlyCap,
-		LEWeeklyAllowance:   defaultLEWeeklyAllowance,
+		FreeHourlyCap:          defaultFreeHourlyCap,
+		FreeWeeklyCap:          defaultFreeWeeklyCap,
+		FreeFQDNWeeklyCap:      defaultFreeFQDNWeeklyCap,
+		HourlyCap:              defaultHourlyCap,
+		WeeklyCap:              defaultCapNames,
+		WorkHourlyCap:          defaultWorkHourlyCap,
+		WorkWeeklyCap:          defaultWorkWeeklyCap,
+		GlobalHourlyCap:        defaultGlobalHourlyCap,
+		GlobalHardHourlyCap:    defaultGlobalHardHourlyCap,
+		LEWeeklyAllowance:      defaultLEWeeklyAllowance,
+		PaidWeeklyReserveFloor: defaultPaidWeeklyReserveFloor,
 	}
 }
 
@@ -44,6 +53,10 @@ func defaultPositive[T ~int | ~int64](v *T, def T) {
 // clamps so partial struct literals in tests behave predictably.
 func (c CapsConfig) resolved() CapsConfig {
 	out := c
+	defaultPositive(&out.FreeWeeklyCap, defaultFreeWeeklyCap)
+	defaultPositive(&out.FreeHourlyCap, defaultFreeHourlyCap)
+	out.FreeHourlyCap = min(out.FreeHourlyCap, out.FreeWeeklyCap)
+	defaultPositive(&out.FreeFQDNWeeklyCap, defaultFreeFQDNWeeklyCap)
 	defaultPositive(&out.WeeklyCap, defaultCapNames)
 	defaultPositive(&out.HourlyCap, defaultHourlyCap)
 	out.HourlyCap = min(out.HourlyCap, out.WeeklyCap)
@@ -61,6 +74,7 @@ func (c CapsConfig) resolved() CapsConfig {
 	}
 	out.GlobalHardHourlyCap = max(out.GlobalHardHourlyCap, out.GlobalHourlyCap)
 	defaultPositive(&out.LEWeeklyAllowance, defaultLEWeeklyAllowance)
+	defaultPositive(&out.PaidWeeklyReserveFloor, defaultPaidWeeklyReserveFloor)
 	return out
 }
 
@@ -72,6 +86,18 @@ func (c CapsConfig) Validate() error {
 			return fmt.Errorf("%s must be an integer between 1 and %d (got %d)", name, maxVal, v)
 		}
 		return nil
+	}
+	if err := checkRange("CDNS_FREE_WEEKLY_CAP", c.FreeWeeklyCap, 1000); err != nil {
+		return err
+	}
+	if err := checkRange("CDNS_FREE_HOURLY_CAP", c.FreeHourlyCap, 1000); err != nil {
+		return err
+	}
+	if c.FreeHourlyCap > c.FreeWeeklyCap {
+		return fmt.Errorf("CDNS_FREE_HOURLY_CAP (%d) must not exceed CDNS_FREE_WEEKLY_CAP (%d)", c.FreeHourlyCap, c.FreeWeeklyCap)
+	}
+	if err := checkRange("CDNS_FREE_FQDN_WEEKLY_CAP", c.FreeFQDNWeeklyCap, 20); err != nil {
+		return err
 	}
 	if err := checkRange("CDNS_WEEKLY_CAP", c.WeeklyCap, 1000); err != nil {
 		return err
@@ -109,29 +135,71 @@ func (c CapsConfig) Validate() error {
 	if err := checkRange("CDNS_LE_WEEKLY_ALLOWANCE", c.LEWeeklyAllowance, 100000); err != nil {
 		return err
 	}
+	if err := checkRange("CDNS_PAID_WEEKLY_RESERVE_FLOOR", c.PaidWeeklyReserveFloor, 100000); err != nil {
+		return err
+	}
+	if c.PaidWeeklyReserveFloor > c.LEWeeklyAllowance {
+		return fmt.Errorf("CDNS_PAID_WEEKLY_RESERVE_FLOOR (%d) must not exceed CDNS_LE_WEEKLY_ALLOWANCE (%d)", c.PaidWeeklyReserveFloor, c.LEWeeklyAllowance)
+	}
 	return nil
 }
 
-func (c CapsConfig) Hourly() int           { return c.resolved().HourlyCap }
-func (c CapsConfig) Weekly() int           { return c.resolved().WeeklyCap }
-func (c CapsConfig) WorkHourly() int       { return c.resolved().WorkHourlyCap }
-func (c CapsConfig) WorkWeekly() int       { return c.resolved().WorkWeeklyCap }
-func (c CapsConfig) GlobalHourly() int     { return c.resolved().GlobalHourlyCap }
-func (c CapsConfig) GlobalHardHourly() int { return c.resolved().GlobalHardHourlyCap }
-func (c CapsConfig) LEWeekly() int         { return c.resolved().LEWeeklyAllowance }
+func (c CapsConfig) FreeHourly() int             { return c.resolved().FreeHourlyCap }
+func (c CapsConfig) FreeWeekly() int             { return c.resolved().FreeWeeklyCap }
+func (c CapsConfig) FreeFQDNWeekly() int         { return c.resolved().FreeFQDNWeeklyCap }
+func (c CapsConfig) Hourly() int                 { return c.resolved().HourlyCap }
+func (c CapsConfig) Weekly() int                 { return c.resolved().WeeklyCap }
+func (c CapsConfig) WorkHourly() int             { return c.resolved().WorkHourlyCap }
+func (c CapsConfig) WorkWeekly() int             { return c.resolved().WorkWeeklyCap }
+func (c CapsConfig) GlobalHourly() int           { return c.resolved().GlobalHourlyCap }
+func (c CapsConfig) GlobalHardHourly() int       { return c.resolved().GlobalHardHourlyCap }
+func (c CapsConfig) LEWeekly() int               { return c.resolved().LEWeeklyAllowance }
+func (c CapsConfig) PaidWeeklyReserveFloorVal() int { return c.resolved().PaidWeeklyReserveFloor }
+
+func (c CapsConfig) UsableWeeklyBudget() int {
+	return (c.LEWeekly() * weeklyAlertPct) / 100
+}
+
+// EffectivePaidReserve returns max(PaidWeeklyReserveFloor, ceil(1.5 * paidNew7d)).
+func (c CapsConfig) EffectivePaidReserve(paidNew7d int) int {
+	r := c.PaidWeeklyReserveFloorVal()
+	if scaled := (paidNew7d*3 + 1) / 2; scaled > r {
+		r = scaled
+	}
+	return r
+}
+
+// FreeGlobalWeeklyCap returns F_cap = max(0, B_usable - R_paid), guaranteeing
+// Free pens can never consume headroom reserved for Paying pens.
+func (c CapsConfig) FreeGlobalWeeklyCap(paidNew7d int) int {
+	usable := c.UsableWeeklyBudget()
+	reserve := c.EffectivePaidReserve(paidNew7d)
+	if usable <= reserve {
+		return 0
+	}
+	return usable - reserve
+}
 
 func (c CapsConfig) WeeklyFor(cred Cred) int {
-	if cred.Plan == planWork {
+	switch cred.Plan {
+	case planFree:
+		return c.FreeWeekly()
+	case planWork:
 		return c.WorkWeekly()
+	default:
+		return c.Weekly()
 	}
-	return c.Weekly()
 }
 
 func (c CapsConfig) HourlyFor(cred Cred) int {
-	if cred.Plan == planWork {
+	switch cred.Plan {
+	case planFree:
+		return c.FreeHourly()
+	case planWork:
 		return c.WorkHourly()
+	default:
+		return c.Hourly()
 	}
-	return c.Hourly()
 }
 
 func (c CapsConfig) WeeklyAlertThreshold() int {
@@ -160,6 +228,23 @@ func parseCap(envName, raw string, def, max int) (int, error) {
 func CapsConfigFromEnv(lookup func(string) string) (CapsConfig, error) {
 	if lookup == nil {
 		lookup = os.Getenv
+	}
+	freeWeekly, err := parseCap("CDNS_FREE_WEEKLY_CAP", lookup("CDNS_FREE_WEEKLY_CAP"), defaultFreeWeeklyCap, 1000)
+	if err != nil {
+		return CapsConfig{}, err
+	}
+	freeHourlyRaw := lookup("CDNS_FREE_HOURLY_CAP")
+	freeHourlyDef := defaultFreeHourlyCap
+	if freeHourlyRaw == "" && freeWeekly < freeHourlyDef {
+		freeHourlyDef = freeWeekly
+	}
+	freeHourly, err := parseCap("CDNS_FREE_HOURLY_CAP", freeHourlyRaw, freeHourlyDef, 1000)
+	if err != nil {
+		return CapsConfig{}, err
+	}
+	freeFQDNWeekly, err := parseCap("CDNS_FREE_FQDN_WEEKLY_CAP", lookup("CDNS_FREE_FQDN_WEEKLY_CAP"), defaultFreeFQDNWeeklyCap, 20)
+	if err != nil {
+		return CapsConfig{}, err
 	}
 	weekly, err := parseCap("CDNS_WEEKLY_CAP", lookup("CDNS_WEEKLY_CAP"), defaultCapNames, 1000)
 	if err != nil {
@@ -209,14 +294,27 @@ func CapsConfigFromEnv(lookup func(string) string) (CapsConfig, error) {
 	if err != nil {
 		return CapsConfig{}, err
 	}
+	paidReserveRaw := lookup("CDNS_PAID_WEEKLY_RESERVE_FLOOR")
+	paidReserveDef := defaultPaidWeeklyReserveFloor
+	if paidReserveRaw == "" && leWeekly < paidReserveDef {
+		paidReserveDef = leWeekly
+	}
+	paidReserve, err := parseCap("CDNS_PAID_WEEKLY_RESERVE_FLOOR", paidReserveRaw, paidReserveDef, 100000)
+	if err != nil {
+		return CapsConfig{}, err
+	}
 	cfg := CapsConfig{
-		HourlyCap:           hourly,
-		WeeklyCap:           weekly,
-		WorkHourlyCap:       workHourly,
-		WorkWeeklyCap:       workWeekly,
-		GlobalHourlyCap:     globalHourly,
-		GlobalHardHourlyCap: globalHardHourly,
-		LEWeeklyAllowance:   leWeekly,
+		FreeHourlyCap:          freeHourly,
+		FreeWeeklyCap:          freeWeekly,
+		FreeFQDNWeeklyCap:      freeFQDNWeekly,
+		HourlyCap:              hourly,
+		WeeklyCap:              weekly,
+		WorkHourlyCap:          workHourly,
+		WorkWeeklyCap:          workWeekly,
+		GlobalHourlyCap:        globalHourly,
+		GlobalHardHourlyCap:    globalHardHourly,
+		LEWeeklyAllowance:      leWeekly,
+		PaidWeeklyReserveFloor: paidReserve,
 	}
 	if err := cfg.Validate(); err != nil {
 		return CapsConfig{}, err
@@ -265,6 +363,24 @@ func parseNtfyURL(raw string) (string, error) {
 		host := u.Hostname()
 		if u.Scheme != "http" || (host != "127.0.0.1" && host != "::1") {
 			return "", fmt.Errorf("CDNS_NTFY_URL must use https:// (got %q)", raw)
+		}
+	}
+	return raw, nil
+}
+
+// parsePSLTXT validates an optional RFC 8553 Public Suffix List verification
+// TXT value served at _psl.<pens zone> (CDNS_PSL_TXT). Empty disables it.
+func parsePSLTXT(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) > 255 {
+		return "", fmt.Errorf("CDNS_PSL_TXT must be at most 255 ASCII bytes (got %d)", len(raw))
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] > 0x7e {
+			return "", fmt.Errorf("CDNS_PSL_TXT must contain only printable ASCII characters")
 		}
 	}
 	return raw, nil

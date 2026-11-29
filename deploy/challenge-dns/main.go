@@ -30,10 +30,10 @@ import (
 const usage = `challenge-dns: DNS-01 challenge server for Hogman pens
 
   challenge-dns serve
-  challenge-dns cred add pen <penname> [--plan personal|work]
+  challenge-dns cred add pen <penname> [--plan free|personal|work]
                                          a credential for one pen (prints its token once)
   challenge-dns cred add host            the front door's credential (gate wildcard)
-  challenge-dns cred plan <id-or-pen> personal|work
+  challenge-dns cred plan <id-or-pen> free|personal|work
                                          change a pen credential's certificate cap plan
   challenge-dns cred rm <id> [--release-if-unused]
   challenge-dns cred list
@@ -45,6 +45,7 @@ Settings (environment):
   CDNS_GATE_NAME     default _acme-challenge.gate.hogman.network
   CDNS_NS            default ns1.hogman.network
   CDNS_MBOX          default hostmaster.hogman.network
+  CDNS_PSL_TXT       optional RFC 8553 TXT served at _psl.<pens zone> for Public Suffix List verification
   CDNS_STATE         default /var/lib/challenge-dns/state.json
   CDNS_API_SOCK      default /run/hogman-acme/api.sock (registrars)
   CDNS_API_GID       group allowed on the API socket, default 65532
@@ -53,6 +54,9 @@ Settings (environment):
   CDNS_GCP_KEY       optional Google service-account key file (fallback CA)
   CDNS_GTS_CONTACT   contact email for fallback CA (Google) accounts; required for
                      handing out fallback account keys (Google refuses accounts without one)
+  CDNS_FREE_HOURLY_CAP       distinct new certificate names per free pen per rolling hour, default 2
+  CDNS_FREE_WEEKLY_CAP       distinct new certificate names per free pen per 7 days, default 4
+  CDNS_FREE_FQDN_WEEKLY_CAP  max issuance bursts per exact hostname per 7 days on free, default 2
   CDNS_HOURLY_CAP       distinct new certificate names per personal pen per rolling hour, default 5
   CDNS_WEEKLY_CAP       distinct new certificate names per personal pen per 7 days, default 20
   CDNS_WORK_HOURLY_CAP  distinct new certificate names per work pen per rolling hour, default 40
@@ -61,6 +65,7 @@ Settings (environment):
   CDNS_GLOBAL_HARD_HOURLY_CAP  hard global cap across all pens per rolling hour (headroom above soft
                                is reserved for quiet/new pens with <2 names this hour), default 120
   CDNS_LE_WEEKLY_ALLOWANCE     Let's Encrypt 7-day registered-domain allowance (alerts at 80%), default 300
+  CDNS_PAID_WEEKLY_RESERVE_FLOOR  minimum weekly new-cert headroom strictly reserved for paid pens, default 140
   CDNS_NTFY_URL                optional https:// ntfy topic URL for the 80% global 7-day budget alert
 `
 
@@ -189,6 +194,10 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	pslTXT, err := parsePSLTXT(os.Getenv("CDNS_PSL_TXT"))
+	if err != nil {
+		return err
+	}
 	zones := zonesFromEnv()
 	statePath := env("CDNS_STATE", "/var/lib/challenge-dns/state.json")
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
@@ -201,6 +210,9 @@ func serve() error {
 	store.caps = caps
 	store.onWeeklyAlert = newNtfyAlerter(ntfyURL, nil, logger)
 	logger.Info("certificate caps configured",
+		"free_hourly", caps.FreeHourly(),
+		"free_weekly", caps.FreeWeekly(),
+		"free_fqdn_weekly", caps.FreeFQDNWeekly(),
 		"personal_hourly", caps.Hourly(),
 		"personal_weekly", caps.Weekly(),
 		"work_hourly", caps.WorkHourly(),
@@ -209,10 +221,12 @@ func serve() error {
 		"global_hard_hourly", caps.GlobalHardHourly(),
 		"weekly_alert_threshold", caps.WeeklyAlertThreshold(),
 		"le_weekly_allowance", caps.LEWeekly(),
+		"paid_weekly_reserve_floor", caps.PaidWeeklyReserveFloorVal(),
+		"psl_txt_enabled", pslTXT != "",
 		"ntfy_enabled", ntfyURL != "",
 	)
 	d := &DNS{store: store, zones: zones, ns: env("CDNS_NS", "ns1.hogman.network"),
-		mbox: env("CDNS_MBOX", "hostmaster.hogman.network"), caa: defaultCAA()}
+		mbox: env("CDNS_MBOX", "hostmaster.hogman.network"), caa: defaultCAA(), pslTXT: pslTXT}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -308,18 +322,18 @@ func credCmd(args []string) error {
 		body := map[string]string{"kind": args[1]}
 		if args[1] == "pen" {
 			if len(args) < 3 {
-				return errors.New("usage: cred add pen <penname> [--plan personal|work]")
+				return errors.New("usage: cred add pen <penname> [--plan free|personal|work]")
 			}
 			body["pen_id"] = args[2]
 			switch len(args) {
 			case 3:
 			case 5:
 				if args[3] != "--plan" {
-					return errors.New("usage: cred add pen <penname> [--plan personal|work]")
+					return errors.New("usage: cred add pen <penname> [--plan free|personal|work]")
 				}
 				body["plan"] = args[4]
 			default:
-				return errors.New("usage: cred add pen <penname> [--plan personal|work]")
+				return errors.New("usage: cred add pen <penname> [--plan free|personal|work]")
 			}
 		} else if len(args) != 2 {
 			return errors.New("usage: cred add host")
@@ -394,7 +408,7 @@ func credCmd(args []string) error {
 			fmt.Printf("%-14s %-5s %-14s %-9s %s\n", c.ID, c.Kind, c.PenID, plan, c.Created.Format("2006-01-02 15:04"))
 		}
 	default:
-		return errors.New("usage: cred add pen <penname> [--plan personal|work] | cred add host | cred plan <id-or-pen> personal|work | cred rm <id> [--release-if-unused] | cred list")
+		return errors.New("usage: cred add pen <penname> [--plan free|personal|work] | cred add host | cred plan <id-or-pen> free|personal|work | cred rm <id> [--release-if-unused] | cred list")
 	}
 	return nil
 }

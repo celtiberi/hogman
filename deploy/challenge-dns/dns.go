@@ -18,11 +18,12 @@ import (
 )
 
 type DNS struct {
-	store *Store
-	zones Zones
-	ns    string    // our nameserver's name, e.g. ns1.hogman.network
-	mbox  string    // SOA contact, e.g. hostmaster.hogman.network
-	caa   []dns.CAA // records at the pens apex
+	store  *Store
+	zones  Zones
+	ns     string    // our nameserver's name, e.g. ns1.hogman.network
+	mbox   string    // SOA contact, e.g. hostmaster.hogman.network
+	caa    []dns.CAA // records at the pens apex
+	pslTXT string    // optional RFC 8553 TXT served at _psl.<pens zone>
 }
 
 const (
@@ -93,6 +94,8 @@ func (d *DNS) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	}
 
 	switch {
+	case q.Qtype == dns.TypeTXT && d.pslTXT != "" && normalize(q.Name) == pslPrefix+d.zones.Pens:
+		m.Answer = append(m.Answer, &dns.TXT{Hdr: hdr(dns.TypeTXT, apexTTL), Txt: []string{d.pslTXT}})
 	case q.Qtype == dns.TypeTXT && (strings.HasPrefix(normalize(q.Name), acmePrefix) || normalize(q.Name) == d.zones.Gate):
 		for _, v := range d.store.TXT(q.Name) {
 			m.Answer = append(m.Answer, &dns.TXT{Hdr: hdr(dns.TypeTXT, answerTTL), Txt: []string{v}})

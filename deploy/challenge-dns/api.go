@@ -360,6 +360,10 @@ func AdminHandler(s *Store, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /admin/names/{name}", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"used": s.NameUsed(r.PathValue("name"))})
 	})
+	// Live non-renewal 7-day certificate budget metrics for waitlist admission (D-59).
+	mux.HandleFunc("GET /admin/budget", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.Budget())
+	})
 	mux.HandleFunc("DELETE /admin/creds/{id}", func(w http.ResponseWriter, r *http.Request) {
 		release := r.URL.Query().Get("release_if_unused") == "1"
 		released, err := s.RemoveCredWithOptions(r.PathValue("id"), release)
