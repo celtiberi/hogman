@@ -30,10 +30,11 @@ import (
 )
 
 const (
-	qtypeNS  = 2
-	qtypeSOA = 6
-	qtypeTXT = 16
-	qclassIN = 1
+	qtypeNS      = 2
+	qtypeSOA     = 6
+	qtypeTXT     = 16
+	qclassIN     = 1
+	maxBodyBytes = 4096
 )
 
 type cred struct {
@@ -180,6 +181,31 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return false
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return false
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unexpected trailing json"})
+		return false
+	}
+	return true
+}
+
 func (s *server) handleListCreds(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	out := make([]cred, 0, len(s.st.Creds))
@@ -195,8 +221,7 @@ func (s *server) handleAddCred(w http.ResponseWriter, r *http.Request) {
 		Kind string `json:"kind"`
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+	if !decodeJSONBody(w, r, &req) {
 		return
 	}
 	req.Kind = strings.TrimSpace(req.Kind)
@@ -233,8 +258,7 @@ func (s *server) handlePutTXT(w http.ResponseWriter, r *http.Request) {
 		FQDN  string `json:"fqdn"`
 		Value string `json:"value"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+	if !decodeJSONBody(w, r, &req) {
 		return
 	}
 	fqdn := normalizeFQDN(req.FQDN)
@@ -290,8 +314,7 @@ func (s *server) handleDeleteTXT(w http.ResponseWriter, r *http.Request) {
 		FQDN  string `json:"fqdn"`
 		Value string `json:"value"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+	if !decodeJSONBody(w, r, &req) {
 		return
 	}
 	fqdn := normalizeFQDN(req.FQDN)
@@ -651,7 +674,13 @@ func runCredCLI(args []string) error {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+			if err != nil {
+				return fmt.Errorf("cred add HTTP %d (read error: %v)", resp.StatusCode, err)
+			}
+			if len(raw) > maxBodyBytes {
+				return fmt.Errorf("cred add HTTP %d (error body exceeded %d-byte limit; rejected without truncation)", resp.StatusCode, maxBodyBytes)
+			}
 			return fmt.Errorf("cred add HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 		}
 		var created cred

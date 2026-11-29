@@ -159,3 +159,46 @@ func TestAPIAndDNSFlow(t *testing.T) {
 		t.Fatalf("expected 0 TXT answers after DELETE, got %d", binary.BigEndian.Uint16(respAfter[6:8]))
 	}
 }
+
+func TestOversizedBodyReturns413(t *testing.T) {
+	s, err := newServer("pens.hogman.test", filepath.Join(t.TempDir(), "state.json"), 10, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.adminHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/creds", strings.NewReader(`{"kind":"pen","name":"acme"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add cred = %d", rec.Code)
+	}
+	var c cred
+	if err := json.Unmarshal(rec.Body.Bytes(), &c); err != nil {
+		t.Fatal(err)
+	}
+
+	bigBody := `{"fqdn":"_acme-challenge.photos.acme.pens.hogman.test","value":"` + strings.Repeat("a", maxBodyBytes+64) + `"}`
+
+	// 1. Admin POST /v1/creds > maxBodyBytes -> 413.
+	wCred := httptest.NewRecorder()
+	s.adminHandler().ServeHTTP(wCred, httptest.NewRequest(http.MethodPost, "/v1/creds", strings.NewReader(`{"kind":"pen","name":"`+strings.Repeat("a", maxBodyBytes+64)+`"}`)))
+	if wCred.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST /v1/creds oversized = %d, want 413", wCred.Code)
+	}
+
+	// 2. API POST /v1/txt > maxBodyBytes -> 413.
+	reqPut := httptest.NewRequest(http.MethodPost, "/v1/txt", strings.NewReader(bigBody))
+	reqPut.Header.Set("Authorization", "Bearer "+c.Token)
+	wPut := httptest.NewRecorder()
+	s.apiHandler().ServeHTTP(wPut, reqPut)
+	if wPut.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST /v1/txt oversized = %d, want 413", wPut.Code)
+	}
+
+	// 3. API DELETE /v1/txt > maxBodyBytes -> 413.
+	reqDel := httptest.NewRequest(http.MethodDelete, "/v1/txt", strings.NewReader(bigBody))
+	reqDel.Header.Set("Authorization", "Bearer "+c.Token)
+	wDel := httptest.NewRecorder()
+	s.apiHandler().ServeHTTP(wDel, reqDel)
+	if wDel.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("DELETE /v1/txt oversized = %d, want 413", wDel.Code)
+	}
+}
