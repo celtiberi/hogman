@@ -708,10 +708,10 @@ func main() {
 		}
 		hourlyCap = n
 	}
-	apiGID := -1
+	apiGID := 65532
 	if raw := strings.TrimSpace(os.Getenv("CDNS_API_GID")); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 {
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "invalid CDNS_API_GID: %q\n", raw)
 			os.Exit(2)
 		}
