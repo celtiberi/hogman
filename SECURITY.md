@@ -15,7 +15,6 @@ This policy covers:
 
 - [`core/`](core/) — the `hogman` client CLI, registrar, and pen configuration
 - [`browser-ext/`](browser-ext/) — the Chrome and Firefox browser extension
-- [`deploy/challenge-dns`](deploy/challenge-dns) — the ACME DNS-01 challenge server
 - Official released client binaries and the `ghcr.io/celtiberi/hogman-sidecar` container image
 
 ## What to expect

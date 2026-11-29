@@ -1,8 +1,8 @@
 # Offline Docker Compose stack for testing registrar ACME home-certificate
 # issuance, live in-memory SIGHUP renewal on embedded tsnet, mesh /api/acme/*
 # WireGuard-authenticated authorization + caps, and primary->fallback EAB
-# failover using real deploy/challenge-dns, real Headscale, real embedded-tsnet
-# registrar, Pebble, and a minimal Caddy mock429 responder.
+# failover using the test-only DNS-01 stub (core/test/testdns), real Headscale,
+# real embedded-tsnet registrar, Pebble, and a minimal Caddy mock429 responder.
 
 services:
   challenge-dns:

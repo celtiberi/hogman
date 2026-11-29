@@ -25,8 +25,8 @@ on Earth, there is no public IP address to scan.
 
 Hogman runs pen control planes hosted-only on `hogman.network` (no self-hosted pen server support),
 while your sites, folders, and bridged local devices run on your own machines via
-`hogman share`. The core networking stack, client CLI, browser extension, and ACME DNS-01
-challenge server are open source under [AGPL-3.0](LICENSE) with SLSA-attested release binaries.
+`hogman share`. The core networking stack, client CLI, and browser extension are open source
+under [AGPL-3.0](LICENSE) with SLSA-attested release binaries.
 
 ---
 
@@ -238,7 +238,7 @@ Built on [Headscale](https://github.com/juanfont/headscale), [Tailscale `tsnet`]
 | [`core/registrar`](core/registrar) | Membership ledger, invites, devices, names, kicking, ACL policy generation, mesh DNS, and ACME DNS-01 coordination. |
 | [`core/join`](core/join) | `hogman` client: enrolls devices, runs the loopback `:443` proxy, hosts `share` nodes, and provides `hogman-native-host` for the browser extension. |
 | [`browser-ext`](browser-ext) | Manifest V3 extension for Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (128+), and LibreWolf (VPN coexistence + per-profile pen allowlists). |
-| [`deploy/`](deploy/README.md) | Authoritative DNS-01 challenge server ([`deploy/challenge-dns`](deploy/challenge-dns)) plus build, release, and changelog scripts. |
+| [`deploy/`](deploy/README.md) | Build, release, and changelog scripts. |
 
 ### Building and testing from source
 
@@ -248,7 +248,6 @@ PeerAPI server is never linked in:
 ```bash
 (cd core/join && GOFLAGS="-tags=ts_omit_peerapiserver" go test ./...)
 (cd core/registrar && GOFLAGS="-tags=ts_omit_peerapiserver" go test ./...)
-(cd deploy/challenge-dns && go test ./...)
 node --test browser-ext/test/*_test.mjs core/test/web/*_test.mjs
 ```
 

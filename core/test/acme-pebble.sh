@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline end-to-end test suite for registrar and share ACME DNS-01 against
-# real deploy/challenge-dns, real Headscale, real embedded-tsnet registrar,
-# Pebble, and a minimal Caddy mock429 responder:
+# the test-only DNS-01 stub (core/test/testdns), real Headscale, real
+# embedded-tsnet registrar, Pebble, and a minimal Caddy mock429 responder:
 #   1. Initial home.<zone> cert issuance from Pebble1, registrar healthcheck,
 #      and TLS verification over WireGuard directly against embedded tsnet.
 #   2. Forced renewal via SIGHUP hot-swaps home.<zone>'s certificate in memory
@@ -214,13 +214,13 @@ chown -R 65532:65532 "$WORKDIR/data"
 chmod 700 "$WORKDIR/data/headscale/lib" "$WORKDIR/data/registrar" "$WORKDIR/data/registrar/tsnet" "$WORKDIR/data/home-tls"
 
 HOST_GOARCH="$(test_goarch)"
-if [ -n "$HOST_GOARCH" ] && [ -f "$ROOT_DIR/core/prebuilt/challenge-dns/challenge-dns-e2e-linux-$HOST_GOARCH" ]; then
-  install -m 0755 "$ROOT_DIR/core/prebuilt/challenge-dns/challenge-dns-e2e-linux-$HOST_GOARCH" "$WORKDIR/cdns/challenge-dns"
+if [ -n "$HOST_GOARCH" ] && [ -f "$ROOT_DIR/core/prebuilt/test-bins/testdns-linux-$HOST_GOARCH" ]; then
+  install -m 0755 "$ROOT_DIR/core/prebuilt/test-bins/testdns-linux-$HOST_GOARCH" "$WORKDIR/cdns/challenge-dns"
 else
-  docker run --rm -v "$ROOT_DIR/deploy/challenge-dns:/src:ro" -v "$WORKDIR/cdns:/out" -w /src \
+  docker run --rm -v "$ROOT_DIR/core/test/testdns:/src:ro" -v "$WORKDIR/cdns:/out" -w /src \
     -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
     golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
-    go build -tags=cdnstest -o /out/challenge-dns . || fail "failed building challenge-dns"
+    go build -o /out/challenge-dns . || fail "failed building core/test/testdns"
 fi
 
 cat >"$WORKDIR/cdns/test-eab.json" <<EOF

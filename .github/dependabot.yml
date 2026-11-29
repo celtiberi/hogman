@@ -3,7 +3,7 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: ["/core/join", "/core/registrar", "/deploy/challenge-dns"]
+    directories: ["/core/join", "/core/registrar"]
     schedule: { interval: weekly }
     groups:
       go: { patterns: ["*"] }

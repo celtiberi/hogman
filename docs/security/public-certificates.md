@@ -31,10 +31,10 @@ This architecture follows two established models:
   - Front doors live under `gate.` rather than `pens.`, keeping the front-door wildcard certificate and public ingress separate from mesh-only pen zones.
 - **No public A or AAAA records exist under pen zones.** Browsers do not resolve pen names via public DNS; the browser extension or PAC routes `*.<pen>.pens.hogman.network` to the local `hogman` proxy, which resolves names over WireGuard via the pen's registrar DNS. Public DNS answers only `_acme-challenge` TXT, CAA, NS, and SOA records.
 
-## Split-Horizon DNS and `challenge-dns`
+## Split-Horizon DNS and Hosted Challenge DNS
 
 - **Narrow NS delegation:**
-  - `pens.hogman.network` is delegated to the authoritative `challenge-dns` server (`deploy/challenge-dns`, built on `miekg/dns`). Nothing under `pens.` needs a public IP address.
+  - `pens.hogman.network` is delegated to Hogman's hosted authoritative `challenge-dns` server (operated as part of `hogman.network`'s infrastructure, following the `acme-dns` pattern). Nothing under `pens.` needs a public IP address.
   - For front doors, only `_acme-challenge.gate.hogman.network` is delegated for DNS-01 validation; public A records and `gate.` CAA live in the parent DNS zone.
   - Nothing `challenge-dns` can do modifies the apex domain (`hogman.network`).
 - **What `challenge-dns` serves:**
@@ -46,18 +46,10 @@ This architecture follows two established models:
     (No `accounturi` on `pens.` because every share registers its own ACME account.)
   - `TXT` records at `_acme-challenge.<name>`, created only through the private HTTP API and automatically expired after 10 minutes even if not explicitly deleted.
 - **Front-door CAA:** `gate.hogman.network` sets `0 issue ";"` plus `0 issuewild` entries for Let's Encrypt and Google Trust Services constrained by `validationmethods=dns-01` and the host's `accounturi`.
-- **Scoped credentials:**
+- **Scoped credentials & rate limits:**
   - Each pen receives a distinct bearer token scoped strictly to `_acme-challenge.*.<pen>.pens.hogman.network` — it cannot write TXT records for any other pen, any non-TXT record type, or anything under `gate.`.
   - A separate host credential is scoped strictly to `_acme-challenge.gate.hogman.network` for the `*.gate.hogman.network` wildcard.
-  - The HTTP API listens only on a private Unix socket (never exposed to the public internet) and permits at most 2 concurrent TXT values per name.
-- **Rate limits and caps:**
-  - `challenge-dns` counts distinct hostnames on first TXT write over rolling 1-hour and 7-day windows (retries for the same name within 7 days do not count again):
-    - **Free / Personal pens:** 5 new names/hour (`CDNS_HOURLY_CAP`), 20 per 7 days (`CDNS_WEEKLY_CAP`).
-    - **Work pens:** 40 new names/hour (`CDNS_WORK_HOURLY_CAP`), 120 per 7 days (`CDNS_WORK_WEEKLY_CAP`).
-    - **Global hourly ceiling:** 80/hour soft (`CDNS_GLOBAL_HOURLY_CAP`) and 120/hour hard (`CDNS_GLOBAL_HARD_HOURLY_CAP`). The 40-slot headroom between soft and hard caps is reserved exclusively for quiet or newly created pens (`< 2` new names in the past hour) so bursty pens cannot starve quiet pens or new sign-ups.
-    - `429` responses include a `Retry-After` header and distinguish hourly, weekly, and global limits.
-    - Optional 80% 7-day budget warning (`CDNS_LE_WEEKLY_ALLOWANCE`, `CDNS_NTFY_URL`, at most once per 24 hours persisted in state).
-  - Fallback EAB mints (`POST /v1/eab`) enforce the same per-credential hourly/weekly caps plus a process-wide burst limiter (20/minute, 90/hour) and a per-credential cooldown on upstream mint errors so one failing pen cannot starve others.
+  - The HTTP API listens only on a private Unix socket (never exposed to the public internet), permits at most 2 concurrent TXT values per name, and enforces per-pen and fleet-wide rolling issuance caps (`429` with `Retry-After`) plus fallback EAB rate limits so one pen cannot starve others.
 
 ## Who Gets Which Certificate
 
@@ -116,4 +108,4 @@ CI tests the full public-certificate flow offline against Pebble (`core/test/acm
 - `home.<zone>` obtains and reloads its certificate cleanly without touching any client trust store.
 - Share restarts reuse cached certificates without opening a new ACME order.
 - Failover to a secondary CA triggers on `429`/outage errors and does not trigger on DNS validation failures.
-- `challenge-dns` unit tests verify credential scoping (other pens, `gate.`, non-TXT, apex writes refused), CAA responses, per-pen/global caps, and EAB reservation/cooldown semantics.
+- Offline E2E uses a minimal test-only DNS-01 stub (`core/test/testdns`); production `challenge-dns` unit tests run in Hogman's hosted ops suite.

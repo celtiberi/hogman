@@ -9,9 +9,9 @@
 #   PUBLISH_FROM=<dir> deploy/release.sh <ref>           publish exactly those files
 #
 # Packages committed code only (never the working folder):
-#   hogman-<version>.tar.gz (core/, deploy/challenge-dns/, LICENSE, README.md),
-#   hogman-bin-<version>.tar.gz (compiled client CLI, registrar, and challenge
-#   DNS), standalone hogman-* client binaries + hogman-SHA256SUMS (for
+#   hogman-<version>.tar.gz (core/, LICENSE, README.md),
+#   hogman-bin-<version>.tar.gz (compiled client CLI and registrar),
+#   standalone hogman-* client binaries + hogman-SHA256SUMS (for
 #   `hogman update`), SHA256SUMS, and latest.
 #
 # Creates the GitHub Release as a draft with every asset uploaded first, verifies
@@ -101,7 +101,7 @@ fi
 echo "client version checked: $got_ver_out"
 
 # Only now that the compiled parts check out, package release assets from $REF.
-git archive --format=tar --prefix= "$REF" core deploy/challenge-dns LICENSE README.md \
+git archive --format=tar --prefix= "$REF" core LICENSE README.md \
   | gzip -9n > "$out/$tarball"
 # No macOS file metadata in the bundle (Linux tar warns about it), and every
 # entry owned by root (0:0). Without that the archive carries the builder's

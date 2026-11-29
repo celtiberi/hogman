@@ -11,10 +11,10 @@ if [ "$(id -u)" = 0 ]; then chgrp 65532 "$ACME/sock"; fi
 chmod 0750 "$ACME/sock"
 
 HOST_GOARCH="$(test_goarch)"
-if [ -n "$HOST_GOARCH" ] && [ -f "$SRC/prebuilt/challenge-dns/challenge-dns-linux-$HOST_GOARCH" ]; then
-  install -m 0755 "$SRC/prebuilt/challenge-dns/challenge-dns-linux-$HOST_GOARCH" "$ACME/cdns/challenge-dns"
+if [ -n "$HOST_GOARCH" ] && [ -f "$SRC/prebuilt/test-bins/testdns-linux-$HOST_GOARCH" ]; then
+  install -m 0755 "$SRC/prebuilt/test-bins/testdns-linux-$HOST_GOARCH" "$ACME/cdns/challenge-dns"
 else
-  docker run --rm -v "$REPO/deploy/challenge-dns:/src:ro" -v "$ACME/cdns:/out" -w /src \
+  docker run --rm -v "$REPO/core/test/testdns:/src:ro" -v "$ACME/cdns:/out" -w /src \
     -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
     golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
     go build -o /out/challenge-dns . || exit 1
