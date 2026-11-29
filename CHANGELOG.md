@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Core: optional `RENEW_KEY_FILE` env var in `registrar` so host-authored metadata (`BILLING_STATUS_FILE`, `host-meta.json`, `.renew-only`) can be mounted read-only while `renew.key` is injected separately as a read-only credential (failing closed if missing or corrupt without attempting to write into the metadata directory).
 - Core: optional external DERP map (`DERP_MAP_FILE`) and embedded-relay toggle (`DERP_EMBEDDED=true|false`, `compose.no-embedded-derp.yaml`), failing closed if `DERP_EMBEDDED=false` without a readable non-empty regular `DERP_MAP_FILE`, dropping the host UDP STUN port binding when embedded DERP is disabled, and restarting Headscale automatically when rendered config or DERP map changes.
 
 ### Changed

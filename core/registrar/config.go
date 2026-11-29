@@ -145,6 +145,7 @@ func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 		MaxMembers:        positiveIntEnv("MAX_MEMBERS", registrar.DefaultMaxMembers),
 		MaxDevices:        positiveIntEnv("MAX_DEVICES", registrar.DefaultMaxDevices),
 		BillingStatusPath: env("BILLING_STATUS_FILE", filepath.Join(filepath.Dir(dbPath), "billing-status.json")),
+		RenewKeyPath:      strings.TrimSpace(env("RENEW_KEY_FILE", "")),
 		ACMEBackend:       acmeBackend,
 		Logger:            slog.Default(),
 	}

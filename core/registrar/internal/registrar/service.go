@@ -60,6 +60,7 @@ type Config struct {
 	DeviceKeyTTL            time.Duration
 	MembersCanInvite        bool
 	BillingStatusPath       string
+	RenewKeyPath            string
 	MaxMembers              int
 	MaxDevices              int
 	MaxOpenDeviceKeys       int
