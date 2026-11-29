@@ -357,7 +357,7 @@ grep -q '^    automatically_add_embedded_derp_region: false$' "$tmp_derp/pen/dat
 ! grep -q 'ipv4:' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "external-only should omit embedded ipv4"
 grep -q '^    - /etc/headscale/derp-map.yaml$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "external-only missing derp-map path"
 
-# Rollback to embedded removes copied derp-map.yaml
+# Rollback to embedded removes copied derp-map.yaml even if caller env exports DERP_MAP_FILE
 cat > "$tmp_derp/pen/.env" <<'ENV'
 NETWORK=bobo
 ZONE=bobo.pens.example.com
@@ -365,9 +365,10 @@ PUBLIC_HOST=bobo.gate.example.com
 STUN_PORT=3479
 DERP_EMBEDDED=true
 ENV
-ch="$(run_derp_render)" || fail "rollback render_headscale failed"
+ch="$(DERP_MAP_FILE="$tmp_derp/derp-map.yaml" DERP_EMBEDDED=false run_derp_render)" || fail "rollback render_headscale failed"
 [ "$ch" = "true" ] || fail "rollback should set HEADSCALE_CONFIG_CHANGED=true"
 [ ! -e "$tmp_derp/pen/data/headscale/config/derp-map.yaml" ] || fail "rollback did not remove derp-map.yaml"
+grep -q '^  paths: \[\]$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "rollback leaked caller DERP_MAP_FILE into config.yaml"
 
 # Fail-closed: DERP_EMBEDDED=false without DERP_MAP_FILE
 cat > "$tmp_derp/pen/.env" <<'ENV'

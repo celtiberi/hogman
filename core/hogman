@@ -63,6 +63,9 @@ valid_image_id() {
 load_env() {
   [ -f .env ] || die "no .env. Copy .env.example to .env and edit it."
   local caller_registrar_image="${REGISTRAR_IMAGE:-}"
+  # Pen .env is authoritative for per-pen DERP settings; never inherit a
+  # host-level DERP_MAP_FILE or DERP_EMBEDDED from a parent wrapper process.
+  unset DERP_MAP_FILE DERP_EMBEDDED
   set -a
   # shellcheck disable=SC1091
   . ./.env
