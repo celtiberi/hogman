@@ -67,11 +67,23 @@ type PenDeleteView struct {
 // host-meta.json) and mints short-lived HMAC tokens for in-pen renewal and
 // self-service pen deletion.
 type Policy struct {
-	statusPath string
+	statusPath   string
+	renewKeyPath string
 }
 
 func NewPolicy(statusPath string) *Policy {
 	return &Policy{statusPath: statusPath}
+}
+
+// NewPolicyWithKey constructs a Policy whose HMAC signing key is loaded
+// read-only from renewKeyPath when non-empty (e.g. a systemd LoadCredential
+// file separate from a read-only host-meta directory). When renewKeyPath is
+// empty, the key falls back to <dir(statusPath)>/renew.key with create-on-first-use.
+func NewPolicyWithKey(statusPath, renewKeyPath string) *Policy {
+	return &Policy{
+		statusPath:   statusPath,
+		renewKeyPath: strings.TrimSpace(renewKeyPath),
+	}
 }
 
 func (p *Policy) IsRenewOnly() bool {
@@ -115,18 +127,24 @@ func (p *Policy) HostMeta() *HostMeta {
 }
 
 func (p *Policy) KeyPath() string {
-	if p == nil || p.statusPath == "" {
+	if p == nil {
+		return ""
+	}
+	if p.renewKeyPath != "" {
+		return p.renewKeyPath
+	}
+	if p.statusPath == "" {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(p.statusPath), "renew.key")
 }
 
 func (p *Policy) MintRenewToken(pen, handle, role string, now time.Time) (string, time.Time, error) {
-	return mintSignedToken(p.KeyPath(), renewTokenPurpose, pen, handle, role, now)
+	return mintSignedToken(p.KeyPath(), p.renewKeyPath != "", renewTokenPurpose, pen, handle, role, now)
 }
 
 func (p *Policy) MintDeleteToken(pen, handle string, now time.Time) (string, time.Time, error) {
-	return mintSignedToken(p.KeyPath(), deleteTokenPurpose, pen, handle, "owner", now)
+	return mintSignedToken(p.KeyPath(), p.renewKeyPath != "", deleteTokenPurpose, pen, handle, "owner", now)
 }
 
 func hostMetaPath(billingStatusPath string) string {
@@ -164,6 +182,28 @@ func readHostMeta(path string) *HostMeta {
 		return nil
 	}
 	return &m
+}
+
+func loadReadOnlyRenewKey(path string) ([]byte, error) {
+	if path == "" {
+		return nil, errors.New("missing renew key path")
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read renew key: %w", err)
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 256 {
+		return nil, errors.New("invalid renew.key")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read renew key: %w", err)
+	}
+	k, derr := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if derr != nil || len(k) != 32 {
+		return nil, errors.New("corrupt renew.key")
+	}
+	return k, nil
 }
 
 func loadOrCreateRenewKey(path string) ([]byte, error) {
@@ -208,8 +248,16 @@ func loadOrCreateRenewKey(path string) ([]byte, error) {
 	return key, nil
 }
 
-func mintSignedToken(keyPath, purpose, pen, handle, role string, now time.Time) (string, time.Time, error) {
-	key, err := loadOrCreateRenewKey(keyPath)
+func mintSignedToken(keyPath string, readOnlyKey bool, purpose, pen, handle, role string, now time.Time) (string, time.Time, error) {
+	var (
+		key []byte
+		err error
+	)
+	if readOnlyKey {
+		key, err = loadReadOnlyRenewKey(keyPath)
+	} else {
+		key, err = loadOrCreateRenewKey(keyPath)
+	}
 	if err != nil {
 		return "", time.Time{}, err
 	}

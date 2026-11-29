@@ -35,8 +35,16 @@ func (s *Service) BillingStatusPath() string { return s.cfg.BillingStatusPath }
 // SetBillingStatusPath updates the billing-status.json path (used by tests).
 func (s *Service) SetBillingStatusPath(path string) { s.cfg.BillingStatusPath = path }
 
+// RenewKeyPath returns the configured explicit renew.key path, if any.
+func (s *Service) RenewKeyPath() string { return s.cfg.RenewKeyPath }
+
+// SetRenewKeyPath updates the explicit renew.key path (used by tests).
+func (s *Service) SetRenewKeyPath(path string) { s.cfg.RenewKeyPath = path }
+
 // Billing returns the host-managed billing policy for this pen.
-func (s *Service) Billing() *billing.Policy { return billing.NewPolicy(s.cfg.BillingStatusPath) }
+func (s *Service) Billing() *billing.Policy {
+	return billing.NewPolicyWithKey(s.cfg.BillingStatusPath, s.cfg.RenewKeyPath)
+}
 
 // IsRenewOnly reports whether the pen is currently in restricted renew-only mode.
 func (s *Service) IsRenewOnly() bool { return s.Billing().IsRenewOnly() }
