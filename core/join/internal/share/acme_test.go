@@ -220,6 +220,10 @@ func TestShouldFailoverACME(t *testing.T) {
 		{"dns step wrapping registrar 429 cap", DNSStepError{Err: &penapi.HomeAPIError{Status: http.StatusTooManyRequests, Msg: "weekly cap"}}, false},
 		{"dns step wrapping acme 429", DNSStepError{Err: acme.Problem{Status: http.StatusTooManyRequests}}, false},
 		{"acme 429", acme.Problem{Status: http.StatusTooManyRequests}, true},
+		{"acme registered-domain rateLimited", acme.Problem{Status: http.StatusTooManyRequests, Type: "urn:ietf:params:acme:error:rateLimited", Detail: "too many certificates (50) already issued for this registered domain"}, true},
+		{"acme duplicate-cert exact set of identifiers", acme.Problem{Status: http.StatusTooManyRequests, Type: "urn:ietf:params:acme:error:rateLimited", Detail: "too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2026-11-30 14:22:15 UTC"}, false},
+		{"acme duplicate-cert legacy exact set of domains", acme.Problem{Status: http.StatusTooManyRequests, Type: "urn:ietf:params:acme:error:rateLimited", Detail: "too many certificates already issued for this exact set of domains"}, false},
+		{"acme duplicate-cert subproblem", acme.Problem{Status: http.StatusTooManyRequests, Subproblems: []acme.Subproblem{{Problem: acme.Problem{Status: http.StatusTooManyRequests, Detail: "exact set of identifiers"}}}}, false},
 		{"acme rateLimited urn", acme.Problem{Status: http.StatusBadRequest, Type: "urn:ietf:params:acme:error:rateLimited"}, true},
 		{"acme 503", acme.Problem{Status: http.StatusServiceUnavailable}, true},
 		{"acme subproblem 500", acme.Problem{Status: http.StatusBadRequest, Subproblems: []acme.Subproblem{{Problem: acme.Problem{Status: http.StatusInternalServerError}}}}, true},
@@ -657,12 +661,17 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type mockLeafACMEServer struct {
-	srv       *httptest.Server
-	caPool    *x509.CertPool
-	caFile    string
-	acctHits  atomic.Int32
-	orderHits atomic.Int32
-	failOrder atomic.Bool
+	srv             *httptest.Server
+	caPool          *x509.CertPool
+	caFile          string
+	acctHits        atomic.Int32
+	orderHits       atomic.Int32
+	failOrder       atomic.Bool
+	failOrderDetail atomic.Value
+	leafLifetime    atomic.Int64 // nanoseconds; 0 defaults to 72h
+	mu              sync.Mutex
+	orderReplaces   []string
+	firstLeaf       *x509.Certificate
 }
 
 func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
@@ -674,6 +683,7 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(5001),
 		Subject:               pkix.Name{CommonName: "Share Mock CA"},
+		SubjectKeyId:          []byte{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(48 * time.Hour),
 		IsCA:                  true,
@@ -694,6 +704,7 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 	m := &mockLeafACMEServer{caPool: caPool}
 	var issuedMu sync.Mutex
 	var issuedPEM []byte
+	var certSeq atomic.Int64
 	nextNonce := func(w http.ResponseWriter) {
 		w.Header().Set("Replay-Nonce", "mock-nonce")
 	}
@@ -703,9 +714,19 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 		base := "https://" + r.Host
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"newNonce":   base + "/nonce",
-			"newAccount": base + "/acct",
-			"newOrder":   base + "/order",
+			"newNonce":    base + "/nonce",
+			"newAccount":  base + "/acct",
+			"newOrder":    base + "/order",
+			"renewalInfo": base + "/ari",
+		})
+	})
+	mux.HandleFunc("/ari/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"suggestedWindow": map[string]string{
+				"start": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				"end":   time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339),
+			},
 		})
 	})
 	mux.HandleFunc("/nonce", func(w http.ResponseWriter, r *http.Request) {
@@ -733,12 +754,30 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 	mux.HandleFunc("/order", func(w http.ResponseWriter, r *http.Request) {
 		nextNonce(w)
 		m.orderHits.Add(1)
+		var jws struct {
+			Payload string `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&jws); err == nil {
+			if raw, err := base64.RawURLEncoding.DecodeString(jws.Payload); err == nil {
+				var ord struct {
+					Replaces string `json:"replaces"`
+				}
+				_ = json.Unmarshal(raw, &ord)
+				m.mu.Lock()
+				m.orderReplaces = append(m.orderReplaces, ord.Replaces)
+				m.mu.Unlock()
+			}
+		}
 		if m.failOrder.Load() {
+			detail := "temporary CA rate limit"
+			if v, ok := m.failOrderDetail.Load().(string); ok && v != "" {
+				detail = v
+			}
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"type":   "urn:ietf:params:acme:error:rateLimited",
-				"detail": "temporary CA rate limit",
+				"detail": detail,
 				"status": http.StatusTooManyRequests,
 			})
 			return
@@ -768,16 +807,31 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		lifetime := time.Duration(m.leafLifetime.Load())
+		if lifetime <= 0 {
+			lifetime = 72 * time.Hour
+		}
+		notBefore := time.Now().Add(-time.Hour)
+		if lifetime < 2*time.Hour {
+			// Short-lived test cert already inside CertMagic's last-1/3 renewal window.
+			notBefore = time.Now().Add(-lifetime)
+		}
 		leafTmpl := &x509.Certificate{
-			SerialNumber: big.NewInt(888),
-			Subject:      pkix.Name{CommonName: host},
-			DNSNames:     []string{host},
-			NotBefore:    time.Now().Add(-time.Hour),
-			NotAfter:     time.Now().Add(72 * time.Hour),
-			KeyUsage:     x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			SerialNumber:   big.NewInt(887 + certSeq.Add(1)),
+			Subject:        pkix.Name{CommonName: host},
+			DNSNames:       []string{host},
+			AuthorityKeyId: caTmpl.SubjectKeyId,
+			NotBefore:      notBefore,
+			NotAfter:       time.Now().Add(lifetime),
+			KeyUsage:       x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}
 		leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caTmpl, csr.PublicKey, caKey)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		leafParsed, err := x509.ParseCertificate(leafDER)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -785,6 +839,11 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 		issuedMu.Lock()
 		issuedPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 		issuedMu.Unlock()
+		m.mu.Lock()
+		if m.firstLeaf == nil {
+			m.firstLeaf = leafParsed
+		}
+		m.mu.Unlock()
 		nextNonce(w)
 		w.Header().Set("Location", "https://"+r.Host+"/order/1")
 		w.Header().Set("Content-Type", "application/json")
@@ -887,6 +946,36 @@ func TestShareACMENoPromptSubprocess(t *testing.T) {
 	}
 	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 1 {
 		t.Fatalf("restart hit CA unexpectedly: acct=%d order=%d", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+
+	// Verify renewal path with empty email + blocking stdin uses bare
+	// *certmagic.ACMEIssuer and sends ARI "replaces" matching the first leaf.
+	syncCfg := cm2.newSyncConfig(context.Background(), cm2.primaryCfg, cm2.primaryIss)
+	if len(syncCfg.Issuers) != 1 {
+		t.Fatalf("syncCfg issuers = %d, want 1", len(syncCfg.Issuers))
+	}
+	if _, ok := syncCfg.Issuers[0].(*certmagic.ACMEIssuer); !ok {
+		t.Fatalf("renewal syncCfg issuer type = %T, want bare *certmagic.ACMEIssuer for ARI replaces", syncCfg.Issuers[0])
+	}
+	if err := syncCfg.RenewCertSync(context.Background(), shareHost, true); err != nil {
+		t.Fatalf("RenewCertSync with empty email and blocking stdin failed: %v", err)
+	}
+	ca.mu.Lock()
+	gotReplaces := append([]string(nil), ca.orderReplaces...)
+	firstLeaf := ca.firstLeaf
+	ca.mu.Unlock()
+	if len(gotReplaces) != 2 {
+		t.Fatalf("expected 2 orders (initial + renewal), got %d (%v)", len(gotReplaces), gotReplaces)
+	}
+	if gotReplaces[0] != "" {
+		t.Fatalf("initial order unexpectedly sent replaces=%q", gotReplaces[0])
+	}
+	wantCertID, err := acme.ARIUniqueIdentifier(firstLeaf)
+	if err != nil {
+		t.Fatalf("ARIUniqueIdentifier: %v", err)
+	}
+	if gotReplaces[1] != wantCertID {
+		t.Fatalf("renewal order replaces = %q, want ARI CertID %q", gotReplaces[1], wantCertID)
 	}
 }
 
@@ -1368,5 +1457,87 @@ func TestACMEFallbackUsedWhenPrimaryExpired(t *testing.T) {
 	}
 	if !cm.ensureCachedLocked(ctx) {
 		t.Fatal("ensureCachedLocked should load the valid fallback cert even when an expired primary cert exists on disk")
+	}
+}
+
+func TestShareACMEDuplicateCert429NoFallbackAndHonorsRetryAfter(t *testing.T) {
+	const (
+		penZone   = "bobo.pens.example.com"
+		shareHost = "photos.bobo.pens.example.com"
+	)
+	ca := newMockLeafACMEServer(t, shareHost)
+	ca.failOrder.Store(true)
+	ca.failOrderDetail.Store("too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2026-11-29 00:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/")
+
+	var fbHits atomic.Int32
+	fbSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fbHits.Add(1)
+		http.Error(w, "fallback should never be called", http.StatusInternalServerError)
+	}))
+	defer fbSrv.Close()
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	var pemBuf []byte
+	pemBuf = append(pemBuf, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.srv.Certificate().Raw})...)
+	pemBuf = append(pemBuf, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fbSrv.Certificate().Raw})...)
+	if err := os.WriteFile(caFile, pemBuf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	storageDir := filepath.Join(t.TempDir(), "acme")
+	fakeNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+
+	cm, err := NewCertManager(ACMEConfig{
+		Zone:       penZone,
+		Host:       shareHost,
+		StorageDir: storageDir,
+		PrimaryCA:  ca.srv.URL + "/dir",
+		FallbackCA: fbSrv.URL + "/dir",
+		CARootFile: caFile,
+		HTTPClient: &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.now = func() time.Time { return fakeNow }
+	cm.maxInProcessAttempts = 3
+
+	err = cm.EnsureWithBackoff(context.Background())
+	cm.Close()
+	if err == nil {
+		t.Fatal("expected duplicate-cert 429 error")
+	}
+	if !isDuplicateCertRateLimitErr(err) {
+		t.Fatalf("expected isDuplicateCertRateLimitErr(err)=true, got %v", err)
+	}
+	if fbHits.Load() != 0 {
+		t.Fatalf("duplicate-cert 429 triggered %d fallback CA hits, want 0", fbHits.Load())
+	}
+	if got := ca.orderHits.Load(); got != 1 {
+		t.Fatalf("EnsureWithBackoff retried in a loop on duplicate-cert 429: orderHits=%d, want 1", got)
+	}
+	st := cm.loadRetryState()
+	wantNext := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	if !st.ExplicitRetryAfter || !st.NextAttempt.Equal(wantNext) {
+		t.Fatalf("persisted retry state = %+v, want ExplicitRetryAfter=true NextAttempt=%s", st, wantNext)
+	}
+
+	// On restart, cappedWait honors the full 12h Retry-After (not clamped down to 1h).
+	cm2, err := NewCertManager(ACMEConfig{
+		Zone:       penZone,
+		Host:       shareHost,
+		StorageDir: storageDir,
+		PrimaryCA:  ca.srv.URL + "/dir",
+		FallbackCA: fbSrv.URL + "/dir",
+		CARootFile: caFile,
+		HTTPClient: &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cm2.Close()
+	cm2.now = func() time.Time { return fakeNow }
+	if got := cm2.cappedWait(st); got != 12*time.Hour {
+		t.Fatalf("cappedWait on ExplicitRetryAfter = %s, want 12h", got)
 	}
 }

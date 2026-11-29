@@ -1,6 +1,7 @@
 package acme
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -215,14 +216,81 @@ func TestShouldFailoverACME(t *testing.T) {
 	if shouldFailoverACME(acmezacme.Problem{Type: "urn:ietf:params:acme:error:dns", Status: http.StatusBadRequest}) {
 		t.Fatal("dns problem must not failover")
 	}
-	if !shouldFailoverACME(acmezacme.Problem{Type: "urn:ietf:params:acme:error:rateLimited", Status: http.StatusTooManyRequests}) {
-		t.Fatal("rateLimited 429 must failover")
+	if !shouldFailoverACME(acmezacme.Problem{Type: "urn:ietf:params:acme:error:rateLimited", Status: http.StatusTooManyRequests, Detail: "too many certificates (50) already issued for this registered domain"}) {
+		t.Fatal("registered-domain rateLimited 429 must failover")
+	}
+	if shouldFailoverACME(acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Detail: "too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2026-11-30 14:22:15 UTC",
+	}) {
+		t.Fatal("duplicate-certificate (exact set of identifiers) 429 must NOT failover to fallback CA")
+	}
+	if shouldFailoverACME(acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Detail: "too many certificates already issued for this exact set of domains",
+	}) {
+		t.Fatal("legacy duplicate-certificate (exact set of domains) 429 must NOT failover")
+	}
+	if shouldFailoverACME(acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Subproblems: []acmezacme.Subproblem{{
+			Problem: acmezacme.Problem{
+				Type:   "urn:ietf:params:acme:error:rateLimited",
+				Status: http.StatusTooManyRequests,
+				Detail: "too many certificates (5) already issued for this exact set of identifiers",
+			},
+		}},
+	}) {
+		t.Fatal("subproblem duplicate-certificate 429 must NOT failover")
 	}
 	if !shouldFailoverACME(acmezacme.Problem{Type: "urn:ietf:params:acme:error:serverInternal", Status: http.StatusServiceUnavailable}) {
 		t.Fatal("503 server error must failover")
 	}
 	if !shouldFailoverACME(&net.OpError{Op: "dial", Err: errors.New("connection refused")}) {
 		t.Fatal("network outage must failover")
+	}
+}
+
+func TestDuplicateCertRetryDelay(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+
+	pUTC := acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Detail: "too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2026-11-29 00:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/",
+	}
+	if got := duplicateCertRetryDelay(pUTC, now); got != 12*time.Hour {
+		t.Fatalf("UTC retry-after delay = %s, want 12h", got)
+	}
+
+	pRFC := acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Detail: "exact set of identifiers, retry after 2026-11-28T15:30:00Z",
+	}
+	if got := duplicateCertRetryDelay(pRFC, now); got != 3*time.Hour+30*time.Minute {
+		t.Fatalf("RFC3339 retry-after delay = %s, want 3h30m", got)
+	}
+
+	pFar := acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Detail: "exact set of identifiers, retry after 2026-12-05 12:00:00 UTC",
+	}
+	if got := duplicateCertRetryDelay(pFar, now); got != 48*time.Hour {
+		t.Fatalf("far retry-after delay = %s, want 48h cap", got)
+	}
+
+	pNone := acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Detail: "exact set of identifiers",
+	}
+	if got := duplicateCertRetryDelay(pNone, now); got != time.Hour {
+		t.Fatalf("missing retry-after delay = %s, want 1h floor", got)
 	}
 }
 
@@ -677,6 +745,7 @@ func TestRegistrarACMENoPromptSubprocess(t *testing.T) {
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(2),
 		Subject:               pkix.Name{CommonName: "registrar-no-email-ca"},
+		SubjectKeyId:          []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		IsCA:                  true,
@@ -685,7 +754,10 @@ func TestRegistrarACMENoPromptSubprocess(t *testing.T) {
 	}
 	var issuedMu sync.Mutex
 	var issuedPEM []byte
+	var issuedLeaf *x509.Certificate
+	var orderReplaces []string
 	var acctHits atomic.Int32
+	var certSeq atomic.Int64
 	var nonceSeq atomic.Int64
 	nextNonce := func(w http.ResponseWriter) {
 		w.Header().Set("Replay-Nonce", fmt.Sprintf("np-nonce-%d", nonceSeq.Add(1)))
@@ -697,9 +769,19 @@ func TestRegistrarACMENoPromptSubprocess(t *testing.T) {
 		base := "https://" + r.Host
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"newNonce":   base + "/nonce",
-			"newAccount": base + "/acct",
-			"newOrder":   base + "/order",
+			"newNonce":    base + "/nonce",
+			"newAccount":  base + "/acct",
+			"newOrder":    base + "/order",
+			"renewalInfo": base + "/ari",
+		})
+	})
+	mux.HandleFunc("/ari/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"suggestedWindow": map[string]string{
+				"start": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				"end":   time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339),
+			},
 		})
 	})
 	mux.HandleFunc("/nonce", func(w http.ResponseWriter, r *http.Request) {
@@ -740,6 +822,20 @@ func TestRegistrarACMENoPromptSubprocess(t *testing.T) {
 	})
 	mux.HandleFunc("/order", func(w http.ResponseWriter, r *http.Request) {
 		nextNonce(w)
+		var jws struct {
+			Payload string `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&jws); err == nil {
+			if raw, err := base64.RawURLEncoding.DecodeString(jws.Payload); err == nil {
+				var ord struct {
+					Replaces string `json:"replaces"`
+				}
+				_ = json.Unmarshal(raw, &ord)
+				issuedMu.Lock()
+				orderReplaces = append(orderReplaces, ord.Replaces)
+				issuedMu.Unlock()
+			}
+		}
 		w.Header().Set("Location", "https://"+r.Host+"/order/1")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -766,21 +862,30 @@ func TestRegistrarACMENoPromptSubprocess(t *testing.T) {
 			return
 		}
 		leafTmpl := &x509.Certificate{
-			SerialNumber: big.NewInt(101),
-			Subject:      csr.Subject,
-			DNSNames:     csr.DNSNames,
-			NotBefore:    time.Now().Add(-time.Minute),
-			NotAfter:     time.Now().Add(48 * time.Hour),
-			KeyUsage:     x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			SerialNumber:   big.NewInt(100 + certSeq.Add(1)),
+			Subject:        csr.Subject,
+			DNSNames:       csr.DNSNames,
+			AuthorityKeyId: caTmpl.SubjectKeyId,
+			NotBefore:      time.Now().Add(-time.Minute),
+			NotAfter:       time.Now().Add(48 * time.Hour),
+			KeyUsage:       x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}
 		leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caTmpl, csr.PublicKey, caKey)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		leafParsed, err := x509.ParseCertificate(leafDER)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		issuedMu.Lock()
 		issuedPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+		if issuedLeaf == nil {
+			issuedLeaf = leafParsed
+		}
 		issuedMu.Unlock()
 		nextNonce(w)
 		w.Header().Set("Location", "https://"+r.Host+"/order/1")
@@ -849,6 +954,38 @@ func TestRegistrarACMENoPromptSubprocess(t *testing.T) {
 	}
 	if acctHits.Load() != 1 {
 		t.Fatalf("restart hit /acct unexpectedly: %d", acctHits.Load())
+	}
+
+	// Once an ACME account exists in storage, newSyncConfig MUST hold the bare
+	// *certmagic.ACMEIssuer (never wrapped) so CertMagic's concrete type check
+	// attaches ARI "replaces" on synchronous renewals, while STILL never
+	// prompting blocking os.Stdin on empty email.
+	syncCfg := mgr2.newSyncConfig(context.Background(), mgr2.primaryCfg, mgr2.primaryIss)
+	if len(syncCfg.Issuers) != 1 {
+		t.Fatalf("syncCfg issuers = %d, want 1", len(syncCfg.Issuers))
+	}
+	if _, ok := syncCfg.Issuers[0].(*certmagic.ACMEIssuer); !ok {
+		t.Fatalf("renewal syncCfg issuer type = %T, want bare *certmagic.ACMEIssuer for ARI replaces", syncCfg.Issuers[0])
+	}
+	if err := mgr2.ForceRenew(context.Background()); err != nil {
+		t.Fatalf("ForceRenew with empty email and blocking stdin failed: %v", err)
+	}
+	issuedMu.Lock()
+	gotReplaces := append([]string(nil), orderReplaces...)
+	firstLeaf := issuedLeaf
+	issuedMu.Unlock()
+	if len(gotReplaces) != 2 {
+		t.Fatalf("expected 2 orders (initial + renewal), got %d (%v)", len(gotReplaces), gotReplaces)
+	}
+	if gotReplaces[0] != "" {
+		t.Fatalf("initial order unexpectedly sent replaces=%q", gotReplaces[0])
+	}
+	wantCertID, err := acmezacme.ARIUniqueIdentifier(firstLeaf)
+	if err != nil {
+		t.Fatalf("ARIUniqueIdentifier: %v", err)
+	}
+	if gotReplaces[1] != wantCertID {
+		t.Fatalf("renewal order replaces = %q, want ARI CertID %q", gotReplaces[1], wantCertID)
 	}
 }
 
@@ -955,5 +1092,54 @@ func TestHomeCertManagerHandleFailoverRenewOnlyCap(t *testing.T) {
 	case <-m.failoverCh:
 		t.Fatal("synchronous ForceRenew leaked a stale token into failoverCh")
 	default:
+	}
+}
+
+func TestHomeCertManagerDuplicateCert429NoFallback(t *testing.T) {
+	primary, _ := newMockACMECA(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"type":"urn:ietf:params:acme:error:rateLimited","status":429,"detail":"too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2026-12-01 00:00:00 UTC"}`)
+	})
+
+	var fbHits atomic.Int32
+	fbSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fbHits.Add(1)
+		http.Error(w, "fallback should never be called", http.StatusInternalServerError)
+	}))
+	defer fbSrv.Close()
+
+	tmp := t.TempDir()
+	caFile := filepath.Join(tmp, "ca.pem")
+	var pemBuf bytes.Buffer
+	pemBuf.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: primary.Certificate().Raw}))
+	pemBuf.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fbSrv.Certificate().Raw}))
+	if err := os.WriteFile(caFile, pemBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := NewHomeCertManager(HomeConfig{
+		Zone:       "bobo.pens.example.test",
+		HomeTLSDir: filepath.Join(tmp, "tls"),
+		StorageDir: filepath.Join(tmp, "acme"),
+		PrimaryCA:  primary.URL + "/dir",
+		FallbackCA: fbSrv.URL + "/dir",
+		CARootFile: caFile,
+		Backend:    noopACMEBackend{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	err = m.EnsureOnce(context.Background())
+	if err == nil {
+		t.Fatal("expected duplicate-cert 429 error from EnsureOnce")
+	}
+	if !isDuplicateCertRateLimitErr(err) {
+		t.Fatalf("expected isDuplicateCertRateLimitErr(err)=true, got err=%v", err)
+	}
+	if fbHits.Load() != 0 {
+		t.Fatalf("duplicate-cert 429 triggered %d fallback CA hits, want 0", fbHits.Load())
 	}
 }
