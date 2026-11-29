@@ -259,3 +259,145 @@ solo_out="$(
 [ "$solo_out" = "|--build" ] || fail "standalone got '$solo_out', want '|--build'"
 [ -f "$tmp_shared/standalone/data/join-dl/SHA256SUMS" ] || fail "standalone did not copy prebuilt/join to data/join-dl"
 echo "hosted shared-binary mode check: ok"
+
+# Verify optional external DERP map (DERP_MAP_FILE) and embedded DERP toggle (DERP_EMBEDDED):
+# 1) compose.no-embedded-derp.yaml drops all host UDP STUN ports on headscale.
+no_derp_cfg="$(docker compose -p check -f compose.yaml -f compose.front.yaml -f compose.no-embedded-derp.yaml config --format json)"
+jq -e '((.services.headscale.ports // []) | length) == 0' <<<"$no_derp_cfg" >/dev/null \
+  || fail "compose.no-embedded-derp.yaml did not drop headscale ports"
+
+# 2) load_env + render_headscale across embedded, dual, external-only, rollback, and fail-closed errors.
+tmp_derp="$(mktemp -d)"
+trap 'rm -rf "$tmp_mig" "$tmp_shared" "$tmp_derp"' EXIT
+mkdir -p "$tmp_derp/pen/data/headscale/config" "$tmp_derp/pen/templates"
+cp "$REPO/core/templates/headscale.yaml" "$tmp_derp/pen/templates/headscale.yaml"
+cat > "$tmp_derp/derp-map.yaml" <<'YAML'
+regions:
+  900:
+    regionid: 900
+    regioncode: relay1
+    regionname: "Relay 1"
+    nodes:
+      - name: "900a"
+        regionid: 900
+        hostname: "derp1.example.com"
+        ipv4: "198.51.100.10"
+        stunport: 3478
+        derpport: 443
+YAML
+ln -s "$tmp_derp/derp-map.yaml" "$tmp_derp/derp-map-link.yaml"
+: > "$tmp_derp/derp-map-empty.yaml"
+
+derp_fns="$(awk '
+  /^valid_host\(\)/,/^}/ { print }
+  /^valid_ipv4\(\)/,/^}/ { print }
+  /^valid_image_id\(\)/,/^}/ { print }
+  /^load_env\(\)/,/^}/ { print }
+  /^render\(\)/,/^}/ { print }
+  /^render_headscale\(\)/,/^}/ { print }
+' "$REPO/core/hogman")"
+
+run_derp_render() {
+  (
+    cd "$tmp_derp/pen"
+    export DATA="$tmp_derp/pen/data" STATE="$tmp_derp/pen/data/state.env"
+    die() { echo "hogman: $*" >&2; exit 1; }
+    info() { :; }
+    eval "$derp_fns"
+    load_env
+    render_headscale
+    printf '%s\n' "$HEADSCALE_CONFIG_CHANGED"
+  )
+}
+
+# Embedded default
+cat > "$tmp_derp/pen/.env" <<'ENV'
+NETWORK=bobo
+ZONE=bobo.pens.example.com
+PUBLIC_HOST=bobo.gate.example.com
+PUBLIC_IPV4=198.51.100.20
+STUN_PORT=3479
+ENV
+ch="$(run_derp_render)" || fail "embedded render_headscale failed"
+[ "$ch" = "true" ] || fail "initial embedded render should mark HEADSCALE_CONFIG_CHANGED=true"
+grep -q '^    enabled: true$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "embedded missing enabled: true"
+grep -q '^    stun_listen_addr: 0.0.0.0:3479$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "embedded missing stun_listen_addr"
+grep -q '^    ipv4: 198.51.100.20$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "embedded missing ipv4"
+grep -q '^  paths: \[\]$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "embedded should have paths: []"
+[ ! -e "$tmp_derp/pen/data/headscale/config/derp-map.yaml" ] || fail "embedded should not copy derp-map.yaml"
+# Re-render with no changes -> HEADSCALE_CONFIG_CHANGED=false
+ch="$(run_derp_render)" || fail "repeat embedded render failed"
+[ "$ch" = "false" ] || fail "unchanged embedded render should set HEADSCALE_CONFIG_CHANGED=false"
+
+# Dual mode (embedded + external DERP map)
+cat >> "$tmp_derp/pen/.env" <<ENV
+DERP_MAP_FILE=$tmp_derp/derp-map.yaml
+DERP_EMBEDDED=true
+ENV
+ch="$(run_derp_render)" || fail "dual render_headscale failed"
+[ "$ch" = "true" ] || fail "dual transition should set HEADSCALE_CONFIG_CHANGED=true"
+grep -q '^    enabled: true$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "dual missing enabled: true"
+grep -q '^    - /etc/headscale/derp-map.yaml$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "dual missing derp-map path"
+cmp -s "$tmp_derp/derp-map.yaml" "$tmp_derp/pen/data/headscale/config/derp-map.yaml" || fail "dual derp-map.yaml content mismatch"
+
+# External-only mode (embedded disabled, no STUN port)
+cat > "$tmp_derp/pen/.env" <<ENV
+NETWORK=bobo
+ZONE=bobo.pens.example.com
+PUBLIC_HOST=bobo.gate.example.com
+PUBLIC_IPV4=198.51.100.20
+DERP_MAP_FILE=$tmp_derp/derp-map.yaml
+DERP_EMBEDDED=false
+ENV
+ch="$(run_derp_render)" || fail "external-only render_headscale failed"
+[ "$ch" = "true" ] || fail "external-only transition should set HEADSCALE_CONFIG_CHANGED=true"
+grep -q '^    enabled: false$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "external-only missing enabled: false"
+grep -q '^    automatically_add_embedded_derp_region: false$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "external-only missing automatically_add_embedded_derp_region: false"
+! grep -q 'stun_listen_addr:' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "external-only should omit stun_listen_addr"
+! grep -q 'ipv4:' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "external-only should omit embedded ipv4"
+grep -q '^    - /etc/headscale/derp-map.yaml$' "$tmp_derp/pen/data/headscale/config/config.yaml" || fail "external-only missing derp-map path"
+
+# Rollback to embedded removes copied derp-map.yaml
+cat > "$tmp_derp/pen/.env" <<'ENV'
+NETWORK=bobo
+ZONE=bobo.pens.example.com
+PUBLIC_HOST=bobo.gate.example.com
+STUN_PORT=3479
+DERP_EMBEDDED=true
+ENV
+ch="$(run_derp_render)" || fail "rollback render_headscale failed"
+[ "$ch" = "true" ] || fail "rollback should set HEADSCALE_CONFIG_CHANGED=true"
+[ ! -e "$tmp_derp/pen/data/headscale/config/derp-map.yaml" ] || fail "rollback did not remove derp-map.yaml"
+
+# Fail-closed: DERP_EMBEDDED=false without DERP_MAP_FILE
+cat > "$tmp_derp/pen/.env" <<'ENV'
+NETWORK=bobo
+ZONE=bobo.pens.example.com
+PUBLIC_HOST=bobo.gate.example.com
+DERP_EMBEDDED=false
+ENV
+err_nomap="$(run_derp_render 2>&1 || true)"
+grep -q "requires DERP_MAP_FILE" <<<"$err_nomap" || fail "DERP_EMBEDDED=false without DERP_MAP_FILE did not fail closed: $err_nomap"
+
+# Fail-closed: symlink DERP_MAP_FILE rejected
+cat > "$tmp_derp/pen/.env" <<ENV
+NETWORK=bobo
+ZONE=bobo.pens.example.com
+PUBLIC_HOST=bobo.gate.example.com
+DERP_EMBEDDED=false
+DERP_MAP_FILE=$tmp_derp/derp-map-link.yaml
+ENV
+err_symlink="$(run_derp_render 2>&1 || true)"
+grep -q "regular non-symlink file" <<<"$err_symlink" || fail "symlink DERP_MAP_FILE was not rejected: $err_symlink"
+
+# Fail-closed: empty DERP_MAP_FILE rejected
+cat > "$tmp_derp/pen/.env" <<ENV
+NETWORK=bobo
+ZONE=bobo.pens.example.com
+PUBLIC_HOST=bobo.gate.example.com
+DERP_EMBEDDED=false
+DERP_MAP_FILE=$tmp_derp/derp-map-empty.yaml
+ENV
+err_empty="$(run_derp_render 2>&1 || true)"
+grep -q "non-empty regular non-symlink file" <<<"$err_empty" || fail "empty DERP_MAP_FILE was not rejected: $err_empty"
+echo "external DERP map & embedded toggle check: ok"

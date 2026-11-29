@@ -90,7 +90,20 @@ load_env() {
   if [ -n "${PUBLIC_IPV4:-}" ]; then
     valid_ipv4 "$PUBLIC_IPV4" || die "PUBLIC_IPV4 must be a valid IPv4 address"
   fi
+  export DERP_EMBEDDED="${DERP_EMBEDDED:-true}"
+  case "$DERP_EMBEDDED" in
+    true|false) ;;
+    *) die "DERP_EMBEDDED must be true or false" ;;
+  esac
+  export DERP_MAP_FILE="${DERP_MAP_FILE:-}"
+  if [ "$DERP_EMBEDDED" = false ] && [ -z "$DERP_MAP_FILE" ]; then
+    die "DERP_EMBEDDED=false requires DERP_MAP_FILE to be set"
+  fi
   export STUN_PORT="${STUN_PORT:-3478}"
+  if [ "$DERP_EMBEDDED" = true ]; then
+    [[ "$STUN_PORT" =~ ^[0-9]+$ ]] && [ "$STUN_PORT" -ge 1 ] && [ "$STUN_PORT" -le 65535 ] \
+      || die "STUN_PORT must be a port number between 1 and 65535 when DERP_EMBEDDED=true"
+  fi
   # FRONT_DOOR=true: this pen sits behind a shared front door (deploy/hogman-host)
   # that holds ports 80/443 and the public certificate for every pen on the host.
   export FRONT_DOOR="${FRONT_DOOR:-false}"
@@ -107,9 +120,12 @@ dc() {
   [ -f "$STATE" ] && args+=(--env-file "$STATE")
   local files=(-f compose.yaml)
   [ "$FRONT_DOOR" = true ] && files+=(-f compose.front.yaml)
+  [ "$DERP_EMBEDDED" = false ] && files+=(-f compose.no-embedded-derp.yaml)
   [ "$TEST_MODE" = true ] && [ "$FRONT_DOOR" != true ] && [ -f test/compose.test.yaml ] && files+=(-f test/compose.test.yaml)
   [ "$TEST_MODE" = true ] && [ -n "${HOGMAN_TEST_ACME_ROOT:-}" ] && files+=(-f test/compose.acme-root.yaml)
-  ZONE="$ZONE" EDGE_TLS_MODE="$EDGE_TLS_MODE" docker compose -p "${COMPOSE_PROJECT_NAME:-hogman}" \
+  local compose_stun="$STUN_PORT"
+  [ "$DERP_EMBEDDED" = false ] && compose_stun=3478
+  ZONE="$ZONE" EDGE_TLS_MODE="$EDGE_TLS_MODE" STUN_PORT="$compose_stun" docker compose -p "${COMPOSE_PROJECT_NAME:-hogman}" \
     "${args[@]}" "${files[@]}" "$@"
 }
 
@@ -245,19 +261,53 @@ EOF
 # -------------------------------------------------------------------- up ----
 
 render_headscale() {
+  HEADSCALE_CONFIG_CHANGED=false
   if [ -n "${CORE_MESH_IP:-}" ]; then
     SPLIT_DNS="      \"$ZONE\":
         - $CORE_MESH_IP"
   else
     SPLIT_DNS="      {}"
   fi
-  if [ -n "${PUBLIC_IPV4:-}" ]; then
-    DERP_IPV4_LINE="    ipv4: $PUBLIC_IPV4"
+  if [ "$DERP_EMBEDDED" = true ]; then
+    DERP_STUN_LINE="    stun_listen_addr: 0.0.0.0:$STUN_PORT"
+    if [ -n "${PUBLIC_IPV4:-}" ]; then
+      DERP_IPV4_LINE="    ipv4: $PUBLIC_IPV4"
+    else
+      DERP_IPV4_LINE=""
+    fi
   else
+    DERP_STUN_LINE=""
     DERP_IPV4_LINE=""
   fi
-  export SPLIT_DNS DERP_IPV4_LINE
-  render templates/headscale.yaml "$DATA/headscale/config/config.yaml"
+  local map_dest="$DATA/headscale/config/derp-map.yaml"
+  if [ -n "${DERP_MAP_FILE:-}" ]; then
+    [ ! -L "$DERP_MAP_FILE" ] && [ -f "$DERP_MAP_FILE" ] && [ -r "$DERP_MAP_FILE" ] && [ -s "$DERP_MAP_FILE" ] \
+      || die "DERP_MAP_FILE must be a readable, non-empty regular non-symlink file: $DERP_MAP_FILE"
+    if [ ! -f "$map_dest" ] || ! cmp -s "$DERP_MAP_FILE" "$map_dest"; then
+      cp "$DERP_MAP_FILE" "$map_dest.tmp"
+      chmod 644 "$map_dest.tmp"
+      mv "$map_dest.tmp" "$map_dest"
+      HEADSCALE_CONFIG_CHANGED=true
+    fi
+    DERP_PATHS_YAML="
+    - /etc/headscale/derp-map.yaml"
+  else
+    if [ -e "$map_dest" ]; then
+      rm -f "$map_dest"
+      HEADSCALE_CONFIG_CHANGED=true
+    fi
+    DERP_PATHS_YAML=" []"
+  fi
+  export SPLIT_DNS DERP_EMBEDDED DERP_STUN_LINE DERP_IPV4_LINE DERP_PATHS_YAML
+  local cfg_dest="$DATA/headscale/config/config.yaml"
+  render templates/headscale.yaml "$cfg_dest.tmp"
+  chmod 644 "$cfg_dest.tmp"
+  if [ ! -f "$cfg_dest" ] || ! cmp -s "$cfg_dest.tmp" "$cfg_dest"; then
+    mv "$cfg_dest.tmp" "$cfg_dest"
+    HEADSCALE_CONFIG_CHANGED=true
+  else
+    rm -f "$cfg_dest.tmp"
+  fi
 }
 
 infra_key() {
@@ -429,6 +479,7 @@ cmd_up() {
     render_headscale
     dc restart headscale
     wait_for "headscale" 60 hs health
+    HEADSCALE_CONFIG_CHANGED=false
   else
     migrate_legacy_tailscale_state
     render_headscale
@@ -440,7 +491,16 @@ cmd_up() {
     dc --profile standalone rm -sf edge >/dev/null 2>&1 || true
   fi
   stop_legacy_core_mesh
+  local hs_cid_before=""
+  hs_cid_before="$(dc ps -q headscale 2>/dev/null || true)"
   dc up -d "$REGISTRAR_BUILD_FLAG" --remove-orphans
+  local hs_cid_after=""
+  hs_cid_after="$(dc ps -q headscale 2>/dev/null || true)"
+  if [ "${HEADSCALE_CONFIG_CHANGED:-false}" = true ] && [ -n "$hs_cid_before" ] && [ "$hs_cid_before" = "$hs_cid_after" ]; then
+    info "Headscale config changed; restarting headscale"
+    dc restart headscale
+    wait_for "headscale" 60 hs health
+  fi
   local wait_secs="${REGISTRAR_WAIT_SECS:-90}"
   wait_for "registrar" "$wait_secs" reg sync
   wait_for "registrar health" "$wait_secs" reg health
