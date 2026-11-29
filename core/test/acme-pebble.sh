@@ -106,7 +106,10 @@ render_headscale() {
   ZONE="$ACME_ZONE" \
   PUBLIC_HOST="$ACME_PUBLIC_HOST" \
   STUN_PORT="3478" \
+  DERP_EMBEDDED="true" \
+  DERP_STUN_LINE="    stun_listen_addr: 0.0.0.0:3478" \
   DERP_IPV4_LINE="" \
+  DERP_PATHS_YAML=" []" \
   SPLIT_DNS="$SPLIT_DNS" \
     render_template "$ROOT_DIR/core/templates/headscale.yaml" "$WORKDIR/data/headscale/config/config.yaml"
   chmod 644 "$WORKDIR/data/headscale/config/config.yaml"

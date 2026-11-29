@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Core: optional external DERP map (`DERP_MAP_FILE`) and embedded-relay toggle (`DERP_EMBEDDED=true|false`, `compose.no-embedded-derp.yaml`), failing closed if `DERP_EMBEDDED=false` without a readable non-empty regular `DERP_MAP_FILE`, dropping the host UDP STUN port binding when embedded DERP is disabled, and restarting Headscale automatically when rendered config or DERP map changes.
+
 ### Changed
 - Document updated Free plan defaults (**6 members / 12 devices**, counting both personal and share/server devices, keeping the `+2` owner personal-device reserve; Personal `25/50` and Work `500/500` unchanged) in `README.md`, with regression coverage in `core/registrar/caps_test.go`.
 

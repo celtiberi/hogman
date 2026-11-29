@@ -20,17 +20,17 @@ prefixes:
 # Our own relay only. Tailscale Inc's relays are not used.
 derp:
   server:
-    enabled: true
+    enabled: @@DERP_EMBEDDED@@
     region_id: 999
     region_code: hogman
     region_name: "@@NETWORK@@ relay"
     verify_clients: true          # relay serves only this network's devices
-    stun_listen_addr: 0.0.0.0:@@STUN_PORT@@
+@@DERP_STUN_LINE@@
     private_key_path: /var/lib/headscale/derp_server_private.key
-    automatically_add_embedded_derp_region: true
+    automatically_add_embedded_derp_region: @@DERP_EMBEDDED@@
 @@DERP_IPV4_LINE@@
   urls: []
-  paths: []
+  paths:@@DERP_PATHS_YAML@@
   auto_update_enabled: false
 
 disable_check_updates: true
