@@ -1,0 +1,1 @@
+- Moved the hosted multi-tenant `deploy/challenge-dns` server out of the public `hogman` repository into hosted infrastructure ops, keeping `hogman` focused on the client CLI, browser extension, and pen core (with a minimal test-only DNS-01 stub under `core/test/testdns` for offline Pebble E2E tests).

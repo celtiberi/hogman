@@ -251,14 +251,14 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-e2e-v2-ts_omit_peerapiserver-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/registrar/go.mod', 'core/registrar/go.sum', 'deploy/challenge-dns/go.mod', 'deploy/challenge-dns/go.sum') }}
+          key: go-e2e-v2-ts_omit_peerapiserver-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/registrar/go.mod', 'core/registrar/go.sum', 'core/test/testdns/go.mod') }}
           restore-keys: |
             go-e2e-v2-ts_omit_peerapiserver-${{ runner.os }}-
       - name: Compile E2E binaries
         run: |
           set -euo pipefail
           out="$PWD/prebuilt"
-          mkdir -p "$out/join" "$out/registrar" "$out/challenge-dns" "$out/test-bins"
+          mkdir -p "$out/join" "$out/registrar" "$out/test-bins"
           full="$(git rev-parse 'HEAD^{commit}')"
           ver="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d "$full")-${full:0:7}"
           # Phase 1: compile linux/amd64 join first (alongside small non-tailscale
@@ -271,10 +271,11 @@ jobs:
           ) &
           p_join_amd64=$!
           (
-            cd deploy/challenge-dns
+            cd core/test/testdns
             export GOFLAGS=-trimpath
-            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o "$out/challenge-dns/challenge-dns-linux-amd64" .
-            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags=cdnstest -ldflags="-s -w" -o "$out/challenge-dns/challenge-dns-e2e-linux-amd64" .
+            go vet ./...
+            go test -race -count=1 ./...
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o "$out/test-bins/testdns-linux-amd64" .
           ) &
           p_cdns=$!
           wait "$p_join_amd64"
