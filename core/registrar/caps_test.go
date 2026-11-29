@@ -600,3 +600,72 @@ func TestRedTeamRegressionsCapsSyncAndSelfDelete(t *testing.T) {
 		t.Fatalf("private name must be unpointed and retired (held_until != nil), got device_id=%v held_until=%v", devID, heldUntil)
 	}
 }
+
+func TestD60FreePlanCapsSixMembersTwelveDevicesAndOwnerReserve(t *testing.T) {
+	e := newTestEnvWithConfig(t, func(c *registrar.Config) {
+		c.MaxMembers = 6
+		c.MaxDevices = 12
+	})
+	ctx := context.Background()
+	cli := registrar.Actor{CLI: true}
+
+	owner, err := e.svc.AddMember(ctx, cli, "owner1", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aOwner := registrar.Actor{Member: owner}
+
+	// Add 5 more members (total 6/6) -> all succeed.
+	members := make([]*store.Member, 0, 5)
+	for i := 1; i <= 5; i++ {
+		m, err := e.svc.AddMember(ctx, aOwner, fmt.Sprintf("member%d", i), "member")
+		if err != nil {
+			t.Fatalf("AddMember member%d (slot %d/6) failed: %v", i, i+1, err)
+		}
+		members = append(members, m)
+	}
+
+	// 7th member MUST be refused via portal AddMember and MintInvite.
+	if _, err := e.svc.AddMember(ctx, aOwner, "member6", "member"); err == nil {
+		t.Fatal("7th member must be refused at MaxMembers=6")
+	}
+	if _, err := e.svc.MintInvite(aOwner, "member", "7th member invite", time.Hour); err == nil {
+		t.Fatal("MintInvite for 7th member must be refused at MaxMembers=6")
+	}
+
+	// Fill all 12 device slots with a mix of personal and share/server devices
+	// across non-owner members (10 personal + 2 share/server = 12/12).
+	ipIdx := 10
+	for i, m := range members {
+		e.addDevice(t, m.Handle, "personal", fmt.Sprintf("%s-laptop", m.Handle), fmt.Sprintf("100.64.0.%d", ipIdx), "")
+		ipIdx++
+		e.addDevice(t, m.Handle, "personal", fmt.Sprintf("%s-phone", m.Handle), fmt.Sprintf("100.64.0.%d", ipIdx), "")
+		ipIdx++
+		if i < 2 {
+			e.addDevice(t, m.Handle, "server", fmt.Sprintf("%s-share", m.Handle), fmt.Sprintf("100.64.0.%d", ipIdx), "")
+			ipIdx++
+		}
+	}
+
+	// 13th device MUST be refused for non-owner (personal or server) AND for owner server device.
+	aMem := registrar.Actor{Member: members[0]}
+	if _, _, err := e.svc.IssueDeviceKey(ctx, aMem, members[0].Handle, "personal"); err == nil {
+		t.Fatal("13th device (non-owner personal) must be refused at MaxDevices=12")
+	}
+	if _, _, err := e.svc.IssueDeviceKey(ctx, aMem, members[0].Handle, "server"); err == nil {
+		t.Fatal("13th device (non-owner server) must be refused at MaxDevices=12")
+	}
+	if _, _, err := e.svc.IssueDeviceKey(ctx, aOwner, "owner1", "server"); err == nil {
+		t.Fatal("13th device (owner server) must be refused at MaxDevices=12")
+	}
+
+	// Owner keeps the +2 personal-device reserve (slots 13 and 14 allowed; 15th refused).
+	for i := 1; i <= registrar.OwnerDeviceReserve; i++ {
+		if _, _, err := e.svc.IssueDeviceKey(ctx, aOwner, "owner1", "personal"); err != nil {
+			t.Fatalf("owner personal reserve #%d at MaxDevices=12 failed: %v", i, err)
+		}
+	}
+	if _, _, err := e.svc.IssueDeviceKey(ctx, aOwner, "owner1", "personal"); err == nil {
+		t.Fatal("owner 3rd personal device beyond +2 reserve must be refused")
+	}
+}

@@ -211,9 +211,10 @@ Read the step-by-step map in [How Hogman works](docs/how-hogman-works.md) or the
   Suffix List, use a separate browser profile for any pen you don't fully trust so cookies stay
   isolated.
 - **Current limits & platforms:** macOS, Linux, and Windows (AMD64 and ARM64) work today; a
-  mobile app is in the works. Free and Personal pens default to **25 members** and **50 devices**,
+  mobile app is in the works. Free pens default to **6 members** and **12 devices** (counting both
+  personal and share/server devices), Personal pens default to **25 members** and **50 devices**,
   and Work pens default to **500 members** and **500 devices** (configurable by the host operator;
-  active owners retain personal-device lockout headroom so a full pen cannot lock out an owner).
+  active owners retain `+2` personal-device lockout headroom so a full pen cannot lock out an owner).
   Regular members may hold at most **3 unused device keys** at a time (**10** for admins and
   owners). Each pen may get certificates for a limited number of distinct new
   names: 5 per rolling hour and 20 per rolling 7 days on Free and Personal pens, 40 and 120 on Work

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Document updated Free plan defaults (**6 members / 12 devices**, counting both personal and share/server devices, keeping the `+2` owner personal-device reserve; Personal `25/50` and Work `500/500` unchanged) in `README.md`, with regression coverage in `core/registrar/caps_test.go`.
+
 ## [2026.11.27-eacf7d9] - 2026-11-27
 
 ### Security
