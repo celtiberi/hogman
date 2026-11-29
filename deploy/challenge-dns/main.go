@@ -57,10 +57,14 @@ Settings (environment):
   CDNS_FREE_HOURLY_CAP       distinct new certificate names per free pen per rolling hour, default 2
   CDNS_FREE_WEEKLY_CAP       distinct new certificate names per free pen per 7 days, default 4
   CDNS_FREE_FQDN_WEEKLY_CAP  max issuance bursts per exact hostname per 7 days on free, default 2
+  CDNS_FREE_RENEWAL_HOURLY_CAP  per-pen hourly cap on renewal-classified writes for free pens, default 6
   CDNS_HOURLY_CAP       distinct new certificate names per personal pen per rolling hour, default 5
   CDNS_WEEKLY_CAP       distinct new certificate names per personal pen per 7 days, default 20
+  CDNS_RENEWAL_HOURLY_CAP  per-pen hourly cap on renewal-classified writes for personal pens, default 15
   CDNS_WORK_HOURLY_CAP  distinct new certificate names per work pen per rolling hour, default 40
   CDNS_WORK_WEEKLY_CAP  distinct new certificate names per work pen per 7 days, default 120
+  CDNS_WORK_RENEWAL_HOURLY_CAP  per-pen hourly cap on renewal-classified writes for work pens, default 60
+  CDNS_ISSUER_ROOTS_FILE       optional PEM root bundle overriding embedded LE/GTS roots for POST /v1/issued
   CDNS_GLOBAL_HOURLY_CAP       soft global cap across all pens per rolling hour, default 80
   CDNS_GLOBAL_HARD_HOURLY_CAP  hard global cap across all pens per rolling hour (headroom above soft
                                is reserved for quiet/new pens with <2 names this hour), default 120
@@ -206,6 +210,13 @@ func serve() error {
 	store, err := OpenStore(statePath, zones)
 	if err != nil {
 		return err
+	}
+	if rootsFile := strings.TrimSpace(os.Getenv("CDNS_ISSUER_ROOTS_FILE")); rootsFile != "" {
+		roots, err := loadIssuerRootsFile(rootsFile)
+		if err != nil {
+			return err
+		}
+		store.allowedRoots = roots
 	}
 	store.caps = caps
 	store.onWeeklyAlert = newNtfyAlerter(ntfyURL, nil, logger)

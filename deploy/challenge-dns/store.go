@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,17 +32,20 @@ const (
 	defaultFreeHourlyCap          = 2                    // distinct new names per free pen per rolling hour (CDNS_FREE_HOURLY_CAP)
 	defaultFreeWeeklyCap          = 4                    // distinct new names per free pen per 7 days (CDNS_FREE_WEEKLY_CAP)
 	defaultFreeFQDNWeeklyCap      = 2                    // max issuance bursts per exact FQDN per 7 days on free (CDNS_FREE_FQDN_WEEKLY_CAP)
+	defaultFreeRenewalHourlyCap   = 6                    // looser per-pen hourly cap on renewal-classified writes for free pens (CDNS_FREE_RENEWAL_HOURLY_CAP)
 	defaultHourlyCap              = 5                    // distinct new names per personal pen per rolling hour (CDNS_HOURLY_CAP)
 	defaultCapNames               = 20                   // distinct new names per personal pen per 7 days (CDNS_WEEKLY_CAP)
+	defaultRenewalHourlyCap       = 15                   // looser per-pen hourly cap on renewal-classified writes for personal pens (CDNS_RENEWAL_HOURLY_CAP)
 	defaultWorkHourlyCap          = 40                   // distinct new names per work pen per rolling hour (CDNS_WORK_HOURLY_CAP)
-	defaultWorkWeeklyCap          = 120                  // distinct new names per work pen per 7 days (CDNS_WORK_WEEKLY_CAP)
-	defaultGlobalHourlyCap        = 80                   // soft global hourly cap across all pens (CDNS_GLOBAL_HOURLY_CAP)
-	defaultGlobalHardHourlyCap    = 120                  // hard global hourly ceiling with reserved quiet-pen floor (CDNS_GLOBAL_HARD_HOURLY_CAP)
-	defaultLEWeeklyAllowance      = 300                  // Let's Encrypt 7-day registered-domain allowance (CDNS_LE_WEEKLY_ALLOWANCE)
-	defaultPaidWeeklyReserveFloor = 140                  // minimum weekly new-cert headroom reserved for paid pens (CDNS_PAID_WEEKLY_RESERVE_FLOOR)
-	weeklyAlertPct                = 80                   // alert threshold percentage of LE weekly allowance (240 of 300)
-	globalBreakerPct              = 75                   // D-59 waitlist admission pause threshold (225 of 300)
-	freeBreakerPct                = 85                   // D-59 free-pool waitlist admission pause threshold (85 of 100)
+	defaultWorkWeeklyCap          = 120
+	defaultWorkRenewalHourlyCap   = 60  // looser per-pen hourly cap on renewal-classified writes for work pens (CDNS_WORK_RENEWAL_HOURLY_CAP)
+	defaultGlobalHourlyCap        = 80  // soft global hourly cap across all pens (CDNS_GLOBAL_HOURLY_CAP)
+	defaultGlobalHardHourlyCap    = 120 // hard global hourly ceiling with reserved quiet-pen floor (CDNS_GLOBAL_HARD_HOURLY_CAP)
+	defaultLEWeeklyAllowance      = 300 // Let's Encrypt 7-day registered-domain allowance (CDNS_LE_WEEKLY_ALLOWANCE)
+	defaultPaidWeeklyReserveFloor = 140 // minimum weekly new-cert headroom reserved for paid pens (CDNS_PAID_WEEKLY_RESERVE_FLOOR)
+	weeklyAlertPct                = 80  // alert threshold percentage of LE weekly allowance (240 of 300)
+	globalBreakerPct              = 75  // D-59 waitlist admission pause threshold (225 of 300)
+	freeBreakerPct                = 85  // D-59 free-pool waitlist admission pause threshold (85 of 100)
 	weeklyAlertCooldown           = 24 * time.Hour
 	quietPenHourlyFloor           = 2 // pens with <2 new names in the last hour may use soft..hard headroom
 	planFree                      = "free"
@@ -66,22 +70,23 @@ func normalizePlan(raw string) (string, error) {
 }
 
 var (
-	penRE              = regexp.MustCompile(`^[a-z][a-z0-9-]{1,28}[a-z0-9]$`)
-	labelRE            = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	valueRE            = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
-	errScope           = errors.New("not allowed for this credential")
-	errCap             = errors.New("this pen's weekly limit on new certificate names is reached")
-	errHourlyCap       = errors.New("too many new certificate names for this pen in the last hour")
-	errGlobalHourlyCap = errors.New("the network is busy; too many new certificate names in the last hour")
-	errFreeWeeklyCap   = errors.New("the free-tier weekly certificate pool is full; paid capacity is reserved")
-	errFQDNRepeatCap   = errors.New("too many certificate re-issuance attempts for this hostname in the last 7 days")
-	errEABHourlyCap    = errors.New("too many fallback account keys for this credential in the last hour")
-	errEABWeeklyCap    = errors.New("this credential's weekly allowance of fallback account keys is used")
-	errFull            = errors.New("too many live challenge values for this name")
-	errValue           = errors.New("challenge value must be 16-128 characters of A-Z a-z 0-9 _ -")
-	errRevoked         = errors.New("credential revoked")
-	errNotFound        = errors.New("not found")
-	errInvalidInput    = errors.New("invalid input")
+	penRE               = regexp.MustCompile(`^[a-z][a-z0-9-]{1,28}[a-z0-9]$`)
+	labelRE             = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	valueRE             = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+	errScope            = errors.New("not allowed for this credential")
+	errCap              = errors.New("this pen's weekly limit on new certificate names is reached")
+	errHourlyCap        = errors.New("too many new certificate names for this pen in the last hour")
+	errGlobalHourlyCap  = errors.New("the network is busy; too many new certificate names in the last hour")
+	errFreeWeeklyCap    = errors.New("the free-tier weekly certificate pool is full; paid capacity is reserved")
+	errFQDNRepeatCap    = errors.New("too many certificate re-issuance attempts for this hostname in the last 7 days")
+	errRenewalHourlyCap = errors.New("too many certificate renewals for this pen in the last hour")
+	errEABHourlyCap     = errors.New("too many fallback account keys for this credential in the last hour")
+	errEABWeeklyCap     = errors.New("this credential's weekly allowance of fallback account keys is used")
+	errFull             = errors.New("too many live challenge values for this name")
+	errValue            = errors.New("challenge value must be 16-128 characters of A-Z a-z 0-9 _ -")
+	errRevoked          = errors.New("credential revoked")
+	errNotFound         = errors.New("not found")
+	errInvalidInput     = errors.New("invalid input")
 )
 
 // rateLimitError pairs a rate-limit sentinel with a Retry-After duration.
@@ -129,9 +134,10 @@ type Cred struct {
 // Challenge values are never written to disk.
 type state struct {
 	Creds           []Cred                            `json:"creds"`
-	Seen            map[string]map[string]time.Time   `json:"seen"`                        // cred ID -> fqdn -> first write in 7d new-cert window
-	Known           map[string]map[string]time.Time   `json:"known,omitempty"`             // cred ID -> canonical single-name identifier set -> last issue (pruned at 100d, deleted on purge)
+	Seen            map[string]map[string]time.Time   `json:"seen"`                        // cred ID -> fqdn -> first write in 7d new-cert window (conservatively counts attempts)
+	Known           map[string]map[string]time.Time   `json:"known,omitempty"`             // cred ID -> canonical single-name identifier set -> last proven issuance via POST /v1/issued (pruned at 100d, deleted on purge)
 	Repeats         map[string]map[string][]time.Time `json:"repeats,omitempty"`           // cred ID -> fqdn -> distinct issuance burst timestamps in 7d window
+	RenewalHourly   map[string][]time.Time            `json:"renewal_hourly,omitempty"`    // cred ID -> renewal-classified burst timestamps in rolling 1h window
 	EAB             map[string][]time.Time            `json:"eab"`                         // cred ID -> recent EAB mints
 	Used            []string                          `json:"used"`                        // pen names ever credentialed, kept after removal
 	LastWeeklyAlert time.Time                         `json:"last_weekly_alert,omitempty"` // last 80% global 7-day LE-budget alert
@@ -143,6 +149,7 @@ func cloneState(st state) state {
 		Seen:            make(map[string]map[string]time.Time, len(st.Seen)),
 		Known:           make(map[string]map[string]time.Time, len(st.Known)),
 		Repeats:         make(map[string]map[string][]time.Time, len(st.Repeats)),
+		RenewalHourly:   make(map[string][]time.Time, len(st.RenewalHourly)),
 		EAB:             make(map[string][]time.Time, len(st.EAB)),
 		Used:            append([]string(nil), st.Used...),
 		LastWeeklyAlert: st.LastWeeklyAlert,
@@ -168,6 +175,9 @@ func cloneState(st state) state {
 		}
 		out.Repeats[id] = cp
 	}
+	for id, times := range st.RenewalHourly {
+		out.RenewalHourly[id] = append([]time.Time(nil), times...)
+	}
 	for id, times := range st.EAB {
 		out.EAB[id] = append([]time.Time(nil), times...)
 	}
@@ -192,6 +202,7 @@ type Store struct {
 	inFlightEAB   map[string]int        // cred ID -> in-flight upstream EAB mints
 	now           func() time.Time
 	saveFile      func(path string, data []byte, mode os.FileMode) error // test hook; nil uses writeFileAtomic
+	allowedRoots  *x509.CertPool                                         // pinned CA roots for POST /v1/issued; nil uses defaultIssuerRoots()
 	caps          CapsConfig
 	onWeeklyAlert func(used, allowance, threshold int) // invoked outside s.mu when 7-day global usage >= 80% of LE allowance
 }
@@ -212,10 +223,11 @@ func OpenStore(path string, z Zones) (*Store, error) {
 		inFlightEAB: map[string]int{},
 		now:         time.Now,
 		st: state{
-			Seen:    map[string]map[string]time.Time{},
-			Known:   map[string]map[string]time.Time{},
-			Repeats: map[string]map[string][]time.Time{},
-			EAB:     map[string][]time.Time{},
+			Seen:          map[string]map[string]time.Time{},
+			Known:         map[string]map[string]time.Time{},
+			Repeats:       map[string]map[string][]time.Time{},
+			RenewalHourly: map[string][]time.Time{},
+			EAB:           map[string][]time.Time{},
 		},
 	}
 	b, err := os.ReadFile(path)
@@ -235,6 +247,9 @@ func OpenStore(path string, z Zones) (*Store, error) {
 	}
 	if s.st.Repeats == nil {
 		s.st.Repeats = map[string]map[string][]time.Time{}
+	}
+	if s.st.RenewalHourly == nil {
+		s.st.RenewalHourly = map[string][]time.Time{}
 	}
 	if s.st.EAB == nil {
 		s.st.EAB = map[string][]time.Time{}
@@ -452,6 +467,7 @@ func (s *Store) RemoveCredWithOptions(id string, releaseIfUnused bool) (bool, er
 		delete(s.st.Seen, id)
 		delete(s.st.Known, id)
 		delete(s.st.Repeats, id)
+		delete(s.st.RenewalHourly, id)
 		delete(s.st.EAB, id)
 		if canRelease {
 			kept := make([]string, 0, len(s.st.Used))
@@ -759,6 +775,21 @@ func (s *Store) countLocked(c Cred, fqdn string, now time.Time) (alertNeeded boo
 		}
 	}
 
+	// Prune expired 1-hour renewal burst timestamps.
+	for id, times := range s.st.RenewalHourly {
+		kept := times[:0]
+		for _, t := range times {
+			if now.Sub(t) < hourlyWindow {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 && id != c.ID {
+			delete(s.st.RenewalHourly, id)
+		} else {
+			s.st.RenewalHourly[id] = kept
+		}
+	}
+
 	seen := s.st.Seen[c.ID]
 	if seen == nil {
 		seen = map[string]time.Time{}
@@ -773,8 +804,12 @@ func (s *Store) countLocked(c Cred, fqdn string, now time.Time) (alertNeeded boo
 	}
 
 	_, alreadySeen := seen[fqdn]
+	// Known is populated ONLY after verified cryptographic proof of issuance
+	// via POST /v1/issued (never on a TXT write attempt), preventing attackers
+	// from farming attempt-only names into renewal-exempt slots.
 	_, isKnown := known[identKey]
 	isNewIdentifier := !alreadySeen && !isKnown
+	isRenewal := !alreadySeen && isKnown
 
 	bursts := repeats[fqdn]
 	sameBurst := len(bursts) > 0 && now.Sub(bursts[len(bursts)-1]) < validationRetryWindow
@@ -787,6 +822,19 @@ func (s *Store) countLocked(c Cred, fqdn string, now time.Time) (alertNeeded boo
 			return false, globalWeekly, &rateLimitError{
 				cause:      errFQDNRepeatCap,
 				retryAfter: retryAfterFromOldest(bursts[0], now, capWindow),
+			}
+		}
+	}
+
+	if isRenewal && !sameBurst {
+		// Renewal-classified writes are exempt from weekly/F_cap/new-name hourly
+		// caps, but still carry a looser per-pen hourly cap so a renewal storm
+		// cannot burst unboundedly.
+		renTimes := s.st.RenewalHourly[c.ID]
+		if len(renTimes) >= s.caps.RenewalHourlyFor(c) {
+			return false, globalWeekly, &rateLimitError{
+				cause:      errRenewalHourlyCap,
+				retryAfter: retryAfterFromOldest(renTimes[0], now, hourlyWindow),
 			}
 		}
 	}
@@ -833,7 +881,7 @@ func (s *Store) countLocked(c Cred, fqdn string, now time.Time) (alertNeeded boo
 
 	shouldAlert := globalWeekly >= s.caps.WeeklyAlertThreshold() &&
 		(s.st.LastWeeklyAlert.IsZero() || now.Sub(s.st.LastWeeklyAlert) >= weeklyAlertCooldown)
-	needPersist := isNewIdentifier || !sameBurst || !c.EverChallenged || shouldAlert || !isKnown
+	needPersist := isNewIdentifier || !sameBurst || !c.EverChallenged || shouldAlert
 	if !needPersist {
 		return false, globalWeekly, nil
 	}
@@ -841,18 +889,17 @@ func (s *Store) countLocked(c Cred, fqdn string, now time.Time) (alertNeeded boo
 		if s.st.Seen[c.ID] == nil {
 			s.st.Seen[c.ID] = seen
 		}
-		if s.st.Known[c.ID] == nil {
-			s.st.Known[c.ID] = known
-		}
 		if s.st.Repeats[c.ID] == nil {
 			s.st.Repeats[c.ID] = repeats
 		}
 		if isNewIdentifier {
 			s.st.Seen[c.ID][fqdn] = now
 		}
-		s.st.Known[c.ID][identKey] = now
 		if !sameBurst {
 			s.st.Repeats[c.ID][fqdn] = append(s.st.Repeats[c.ID][fqdn], now)
+			if isRenewal {
+				s.st.RenewalHourly[c.ID] = append(s.st.RenewalHourly[c.ID], now)
+			}
 		}
 		if shouldAlert {
 			s.st.LastWeeklyAlert = now
@@ -867,6 +914,10 @@ func (s *Store) countLocked(c Cred, fqdn string, now time.Time) (alertNeeded boo
 
 // BudgetSnapshot holds live non-renewal 7-day certificate counts and D-59
 // admission/breaker thresholds exposed on admin.sock (GET /admin/budget).
+//
+// Note: PaidNew7d, FreeNew7d, and TotalNew7d are derived from Seen, which
+// conservatively counts non-renewal TXT validation attempts (failed validations
+// over-count). Only names proven via POST /v1/issued are exempt as renewals.
 type BudgetSnapshot struct {
 	LEWeeklyAllowance      int `json:"le_weekly_allowance"`
 	UsableWeeklyBudget     int `json:"usable_weekly_budget"`

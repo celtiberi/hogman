@@ -53,6 +53,9 @@ challenge-dns name used <penname>        # sign-up asks before raising a pen
 
 | API (Unix socket `/run/hogman-acme/api.sock`, bearer token) | |
 |---|---|
-| `POST /v1/txt {fqdn, value}` | 201 (also on repeat) · 400 bad value · 403 out of scope · 409 two live already · 429 hourly/weekly/global cap (`Retry-After`) |
+| `POST /v1/txt {fqdn, value}` | 201 (also on repeat) · 400 bad value · 403 out of scope · 409 two live already · 429 hourly/weekly/renewal/global cap (`Retry-After`) |
 | `DELETE /v1/txt {fqdn, value}` | 204 (also when absent) · 403 out of scope |
+| `POST /v1/issued {fqdn, chain_pem}` | 200 `{ok: true}` after verifying leaf + chain against pinned LE/GTS roots, exact single SAN, lifetime, and `<= 24h` recency (marks the name renewal-exempt for 100 days) · 400 invalid proof · 403 out of scope · 413 body > 64 KiB |
 | `POST /v1/eab` | 201 `{kid, hmac_b64url, contact}` · 429 allowance or Google quota · 503 not configured or no contact |
+
+Note on `GET /admin/budget`: 7-day new-certificate counters (`paid_new_7d`, `free_new_7d`, `total_new_7d`) derive from `Seen`, which conservatively counts non-renewal TXT validation attempts (failed validations over-count). Only identifier sets proven via `POST /v1/issued` are exempted as renewals (and renewals still carry a looser per-pen hourly cap).

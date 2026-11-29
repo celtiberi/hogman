@@ -1,11 +1,12 @@
 package main
 
 // Two HTTP surfaces, each on its own Unix socket:
-//   API (registrars):  POST/DELETE /v1/txt, POST /v1/eab. Bearer token.
-//   admin (root CLI):  credentials. The socket itself is the authentication:
+//   API (registrars):  POST/DELETE /v1/txt, POST /v1/issued, POST /v1/eab. Bearer token.
+//   admin (root CLI):  credentials and budget. The socket itself is the authentication:
 //                      mode 0600, root only, never mounted anywhere.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,8 +22,9 @@ import (
 )
 
 const (
-	maxHTTPBodyBytes  = 4 << 10
-	maxAdminRespBytes = 1 << 20
+	maxHTTPBodyBytes   = 4 << 10
+	maxIssuedBodyBytes = 64 << 10 // leaf + intermediates PEM JSON; oversized rejected with 413 (D-56)
+	maxAdminRespBytes  = 1 << 20
 )
 
 func defaultLogger(l *slog.Logger) *slog.Logger {
@@ -118,6 +120,11 @@ type txtReq struct {
 	Value string `json:"value"`
 }
 
+type issuedReq struct {
+	FQDN     string `json:"fqdn"`
+	ChainPEM string `json:"chain_pem"`
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -173,11 +180,13 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/txt", a.handlePutTXT)
 	mux.HandleFunc("DELETE /v1/txt", a.handleDeleteTXT)
+	mux.HandleFunc("POST /v1/issued", a.handlePostIssued)
 	mux.HandleFunc("POST /v1/eab", a.handlePostEAB)
-	return wrapHTTP(a.logger, maxHTTPBodyBytes, mux)
+	return wrapHTTP(a.logger, maxIssuedBodyBytes, mux)
 }
 
 func (a *API) handlePutTXT(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBodyBytes)
 	c, ok := a.auth(w, r)
 	if !ok {
 		return
@@ -208,6 +217,7 @@ func (a *API) handlePutTXT(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteTXT(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBodyBytes)
 	c, ok := a.auth(w, r)
 	if !ok {
 		return
@@ -229,7 +239,51 @@ func (a *API) handleDeleteTXT(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (a *API) handlePostIssued(w http.ResponseWriter, r *http.Request) {
+	c, ok := a.auth(w, r)
+	if !ok {
+		return
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			fail(w, http.StatusRequestEntityTooLarge, "request body exceeds maximum allowed size")
+			return
+		}
+		fail(w, http.StatusBadRequest, "bad request body")
+		return
+	}
+	var in issuedReq
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request body")
+		return
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, "bad request body")
+		return
+	}
+	switch err := a.store.RecordIssued(c, in.FQDN, []byte(in.ChainPEM)); {
+	case err == nil:
+		a.log().Info("issued cert recorded", "fqdn", normalize(in.FQDN), "cred_id", c.ID)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	case errors.Is(err, errRevoked):
+		fail(w, http.StatusUnauthorized, "unauthorized")
+	case errors.Is(err, errScope):
+		fail(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, errInvalidProof):
+		fail(w, http.StatusBadRequest, err.Error())
+	default:
+		a.log().Error("record issued failed", "cred_id", c.ID, "err", err)
+		fail(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
 func (a *API) handlePostEAB(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBodyBytes)
 	c, ok := a.auth(w, r)
 	if !ok {
 		return

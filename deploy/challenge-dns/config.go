@@ -16,10 +16,13 @@ type CapsConfig struct {
 	FreeHourlyCap          int // distinct new names per free pen per rolling hour
 	FreeWeeklyCap          int // distinct new names per free pen per rolling 7 days
 	FreeFQDNWeeklyCap      int // max issuance bursts per exact FQDN per rolling 7 days on free
+	FreeRenewalHourlyCap   int // looser per-pen hourly cap on renewal-classified writes for free pens
 	HourlyCap              int // distinct new names per personal pen per rolling hour
 	WeeklyCap              int // distinct new names per personal pen per rolling 7 days
+	RenewalHourlyCap       int // looser per-pen hourly cap on renewal-classified writes for personal pens
 	WorkHourlyCap          int // distinct new names per work pen per rolling hour
 	WorkWeeklyCap          int // distinct new names per work pen per rolling 7 days
+	WorkRenewalHourlyCap   int // looser per-pen hourly cap on renewal-classified writes for work pens
 	GlobalHourlyCap        int // soft global hourly cap across all pens
 	GlobalHardHourlyCap    int // hard global hourly ceiling (headroom above soft is reserved for quiet pens)
 	LEWeeklyAllowance      int // Let's Encrypt 7-day registered-domain allowance for 80% alerting & D-59
@@ -32,10 +35,13 @@ func DefaultCapsConfig() CapsConfig {
 		FreeHourlyCap:          defaultFreeHourlyCap,
 		FreeWeeklyCap:          defaultFreeWeeklyCap,
 		FreeFQDNWeeklyCap:      defaultFreeFQDNWeeklyCap,
+		FreeRenewalHourlyCap:   defaultFreeRenewalHourlyCap,
 		HourlyCap:              defaultHourlyCap,
 		WeeklyCap:              defaultCapNames,
+		RenewalHourlyCap:       defaultRenewalHourlyCap,
 		WorkHourlyCap:          defaultWorkHourlyCap,
 		WorkWeeklyCap:          defaultWorkWeeklyCap,
+		WorkRenewalHourlyCap:   defaultWorkRenewalHourlyCap,
 		GlobalHourlyCap:        defaultGlobalHourlyCap,
 		GlobalHardHourlyCap:    defaultGlobalHardHourlyCap,
 		LEWeeklyAllowance:      defaultLEWeeklyAllowance,
@@ -57,12 +63,15 @@ func (c CapsConfig) resolved() CapsConfig {
 	defaultPositive(&out.FreeHourlyCap, defaultFreeHourlyCap)
 	out.FreeHourlyCap = min(out.FreeHourlyCap, out.FreeWeeklyCap)
 	defaultPositive(&out.FreeFQDNWeeklyCap, defaultFreeFQDNWeeklyCap)
+	defaultPositive(&out.FreeRenewalHourlyCap, defaultFreeRenewalHourlyCap)
 	defaultPositive(&out.WeeklyCap, defaultCapNames)
 	defaultPositive(&out.HourlyCap, defaultHourlyCap)
 	out.HourlyCap = min(out.HourlyCap, out.WeeklyCap)
+	defaultPositive(&out.RenewalHourlyCap, defaultRenewalHourlyCap)
 	defaultPositive(&out.WorkWeeklyCap, defaultWorkWeeklyCap)
 	defaultPositive(&out.WorkHourlyCap, defaultWorkHourlyCap)
 	out.WorkHourlyCap = min(out.WorkHourlyCap, out.WorkWeeklyCap)
+	defaultPositive(&out.WorkRenewalHourlyCap, defaultWorkRenewalHourlyCap)
 	softWasSet := out.GlobalHourlyCap > 0
 	defaultPositive(&out.GlobalHourlyCap, defaultGlobalHourlyCap)
 	if out.GlobalHardHourlyCap <= 0 {
@@ -99,10 +108,16 @@ func (c CapsConfig) Validate() error {
 	if err := checkRange("CDNS_FREE_FQDN_WEEKLY_CAP", c.FreeFQDNWeeklyCap, 20); err != nil {
 		return err
 	}
+	if err := checkRange("CDNS_FREE_RENEWAL_HOURLY_CAP", c.FreeRenewalHourlyCap, 1000); err != nil {
+		return err
+	}
 	if err := checkRange("CDNS_WEEKLY_CAP", c.WeeklyCap, 1000); err != nil {
 		return err
 	}
 	if err := checkRange("CDNS_HOURLY_CAP", c.HourlyCap, 1000); err != nil {
+		return err
+	}
+	if err := checkRange("CDNS_RENEWAL_HOURLY_CAP", c.RenewalHourlyCap, 1000); err != nil {
 		return err
 	}
 	if c.HourlyCap > c.WeeklyCap {
@@ -126,6 +141,9 @@ func (c CapsConfig) Validate() error {
 	if err := checkRange("CDNS_WORK_HOURLY_CAP", c.WorkHourlyCap, 1000); err != nil {
 		return err
 	}
+	if err := checkRange("CDNS_WORK_RENEWAL_HOURLY_CAP", c.WorkRenewalHourlyCap, 1000); err != nil {
+		return err
+	}
 	if c.WorkHourlyCap > c.WorkWeeklyCap {
 		return fmt.Errorf("CDNS_WORK_HOURLY_CAP (%d) must not exceed CDNS_WORK_WEEKLY_CAP (%d)", c.WorkHourlyCap, c.WorkWeeklyCap)
 	}
@@ -147,10 +165,13 @@ func (c CapsConfig) Validate() error {
 func (c CapsConfig) FreeHourly() int                { return c.resolved().FreeHourlyCap }
 func (c CapsConfig) FreeWeekly() int                { return c.resolved().FreeWeeklyCap }
 func (c CapsConfig) FreeFQDNWeekly() int            { return c.resolved().FreeFQDNWeeklyCap }
+func (c CapsConfig) FreeRenewalHourly() int         { return c.resolved().FreeRenewalHourlyCap }
 func (c CapsConfig) Hourly() int                    { return c.resolved().HourlyCap }
 func (c CapsConfig) Weekly() int                    { return c.resolved().WeeklyCap }
+func (c CapsConfig) RenewalHourly() int             { return c.resolved().RenewalHourlyCap }
 func (c CapsConfig) WorkHourly() int                { return c.resolved().WorkHourlyCap }
 func (c CapsConfig) WorkWeekly() int                { return c.resolved().WorkWeeklyCap }
+func (c CapsConfig) WorkRenewalHourly() int         { return c.resolved().WorkRenewalHourlyCap }
 func (c CapsConfig) GlobalHourly() int              { return c.resolved().GlobalHourlyCap }
 func (c CapsConfig) GlobalHardHourly() int          { return c.resolved().GlobalHardHourlyCap }
 func (c CapsConfig) LEWeekly() int                  { return c.resolved().LEWeeklyAllowance }
@@ -202,6 +223,17 @@ func (c CapsConfig) HourlyFor(cred Cred) int {
 	}
 }
 
+func (c CapsConfig) RenewalHourlyFor(cred Cred) int {
+	switch cred.Plan {
+	case planFree:
+		return c.FreeRenewalHourly()
+	case planWork:
+		return c.WorkRenewalHourly()
+	default:
+		return c.RenewalHourly()
+	}
+}
+
 func (c CapsConfig) WeeklyAlertThreshold() int {
 	allowance := c.LEWeekly()
 	t := (allowance*weeklyAlertPct + 99) / 100
@@ -246,6 +278,10 @@ func CapsConfigFromEnv(lookup func(string) string) (CapsConfig, error) {
 	if err != nil {
 		return CapsConfig{}, err
 	}
+	freeRenewalHourly, err := parseCap("CDNS_FREE_RENEWAL_HOURLY_CAP", lookup("CDNS_FREE_RENEWAL_HOURLY_CAP"), defaultFreeRenewalHourlyCap, 1000)
+	if err != nil {
+		return CapsConfig{}, err
+	}
 	weekly, err := parseCap("CDNS_WEEKLY_CAP", lookup("CDNS_WEEKLY_CAP"), defaultCapNames, 1000)
 	if err != nil {
 		return CapsConfig{}, err
@@ -256,6 +292,10 @@ func CapsConfigFromEnv(lookup func(string) string) (CapsConfig, error) {
 		hourlyDef = weekly
 	}
 	hourly, err := parseCap("CDNS_HOURLY_CAP", hourlyRaw, hourlyDef, 1000)
+	if err != nil {
+		return CapsConfig{}, err
+	}
+	renewalHourly, err := parseCap("CDNS_RENEWAL_HOURLY_CAP", lookup("CDNS_RENEWAL_HOURLY_CAP"), defaultRenewalHourlyCap, 1000)
 	if err != nil {
 		return CapsConfig{}, err
 	}
@@ -290,6 +330,10 @@ func CapsConfigFromEnv(lookup func(string) string) (CapsConfig, error) {
 	if err != nil {
 		return CapsConfig{}, err
 	}
+	workRenewalHourly, err := parseCap("CDNS_WORK_RENEWAL_HOURLY_CAP", lookup("CDNS_WORK_RENEWAL_HOURLY_CAP"), defaultWorkRenewalHourlyCap, 1000)
+	if err != nil {
+		return CapsConfig{}, err
+	}
 	leWeekly, err := parseCap("CDNS_LE_WEEKLY_ALLOWANCE", lookup("CDNS_LE_WEEKLY_ALLOWANCE"), defaultLEWeeklyAllowance, 100000)
 	if err != nil {
 		return CapsConfig{}, err
@@ -307,10 +351,13 @@ func CapsConfigFromEnv(lookup func(string) string) (CapsConfig, error) {
 		FreeHourlyCap:          freeHourly,
 		FreeWeeklyCap:          freeWeekly,
 		FreeFQDNWeeklyCap:      freeFQDNWeekly,
+		FreeRenewalHourlyCap:   freeRenewalHourly,
 		HourlyCap:              hourly,
 		WeeklyCap:              weekly,
+		RenewalHourlyCap:       renewalHourly,
 		WorkHourlyCap:          workHourly,
 		WorkWeeklyCap:          workWeekly,
+		WorkRenewalHourlyCap:   workRenewalHourly,
 		GlobalHourlyCap:        globalHourly,
 		GlobalHardHourlyCap:    globalHardHourly,
 		LEWeeklyAllowance:      leWeekly,

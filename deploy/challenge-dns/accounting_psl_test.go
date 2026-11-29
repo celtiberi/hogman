@@ -1,9 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +24,119 @@ import (
 
 	"github.com/miekg/dns"
 )
+
+type testIssuerPKI struct {
+	rootCert *x509.Certificate
+	rootKey  *ecdsa.PrivateKey
+	intCert  *x509.Certificate
+	intKey   *ecdsa.PrivateKey
+	intPEM   []byte
+	roots    *x509.CertPool
+}
+
+func newTestIssuerPKI(t *testing.T, baseTime time.Time) *testIssuerPKI {
+	t.Helper()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test Pinned Root CA"},
+		NotBefore:             baseTime.Add(-24 * time.Hour),
+		NotAfter:              baseTime.Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	intKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "Test Intermediate CA"},
+		NotBefore:             baseTime.Add(-24 * time.Hour),
+		NotAfter:              baseTime.Add(5 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	intDER, err := x509.CreateCertificate(rand.Reader, intTmpl, rootCert, &intKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intCert, err := x509.ParseCertificate(intDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intDER})
+
+	pool := x509.NewCertPool()
+	pool.AddCert(rootCert)
+	return &testIssuerPKI{
+		rootCert: rootCert,
+		rootKey:  rootKey,
+		intCert:  intCert,
+		intKey:   intKey,
+		intPEM:   intPEM,
+		roots:    pool,
+	}
+}
+
+func (p *testIssuerPKI) issueChain(t *testing.T, dnsNames []string, notBefore, notAfter time.Time, isCA bool) []byte {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: dnsNames[0]},
+		DNSNames:              dnsNames,
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+	}
+	if isCA {
+		tmpl.KeyUsage |= x509.KeyUsageCertSign
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, p.intCert, &leafKey.PublicKey, p.intKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	return append(leafPEM, p.intPEM...)
+}
+
+func hostFor(sub, pen string) string {
+	return sub + "." + pen + "." + testZones.Pens
+}
+
+func TestEmbeddedIssuerRootsLoadCleanly(t *testing.T) {
+	certs, err := parsePEMCertChain(embeddedIssuerRootsPEM)
+	if err != nil {
+		t.Fatalf("parse embedded roots.pem: %v", err)
+	}
+	if len(certs) != 6 {
+		t.Fatalf("embedded roots count = %d, want 6 (ISRG X1/X2 + GTS R1..R4)", len(certs))
+	}
+	if defaultIssuerRoots() == nil {
+		t.Fatal("defaultIssuerRoots returned nil")
+	}
+}
 
 func TestIdentifierSetKeySingleNameAssertion(t *testing.T) {
 	got, err := identifierSetKey("_acme-challenge.Home.Alice.pens.hogman.network.")
@@ -37,16 +158,84 @@ func TestIdentifierSetKeySingleNameAssertion(t *testing.T) {
 	}
 }
 
-func TestRenewalExemptionRetentionAndPurgeDeletion(t *testing.T) {
+// TestAttemptOnlyNamesNeverBecomeRenewals verifies that TXT-only attempts over
+// weeks 1-3 (without cryptographic proof via POST /v1/issued) NEVER populate
+// Known, so a week-4 burst is counted 100% as new certificates against all
+// hourly, weekly, and F_cap limits.
+func TestAttemptOnlyNamesNeverBecomeRenewals(t *testing.T) {
 	s, now := newTestStore(t)
 	s.caps.LEWeeklyAllowance = 300
 	s.caps.PaidWeeklyReserveFloor = 140
+	s.caps.FreeHourlyCap = 2
+	s.caps.FreeWeeklyCap = 4
+
 	freeCred, _, err := s.AddCredWithPlan("pen", penA, "free")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Issue 4 distinct names on a Free pen across 2 hours (hits 2/hr, 4/7d).
+	// Weeks 1-3: write TXT-only for 4 distinct names per week (12 total), never
+	// submitting a proven certificate to POST /v1/issued.
+	var farmed []string
+	for week := 0; week < 3; week++ {
+		if week > 0 {
+			*now = now.Add(8 * 24 * time.Hour)
+		}
+		for i := 0; i < 4; i++ {
+			if i == 2 {
+				*now = now.Add(hourlyWindow)
+			}
+			sub := fmt.Sprintf("farm-w%d-n%d", week, i)
+			farmed = append(farmed, sub)
+			if err := s.PutTXT(freeCred, ch(sub, penA), val1); err != nil {
+				t.Fatalf("week %d name %d: %v", week, i, err)
+			}
+		}
+	}
+
+	// Week 4: Seen has pruned all 12 previous attempts. Attempting to burst the
+	// 12 farmed names MUST treat every single one as NEW (blocked by 2/hr and 4/7d).
+	*now = now.Add(8 * 24 * time.Hour)
+	for i := 0; i < 2; i++ {
+		if err := s.PutTXT(freeCred, ch(farmed[i], penA), val2); err != nil {
+			t.Fatalf("week 4 first 2 names (%s): %v", farmed[i], err)
+		}
+	}
+	if err := s.PutTXT(freeCred, ch(farmed[2], penA), val2); !errors.Is(err, errHourlyCap) {
+		t.Fatalf("week 4 3rd farmed name in same hour = %v, want errHourlyCap (must not be renewal-exempt)", err)
+	}
+
+	*now = now.Add(hourlyWindow)
+	for i := 2; i < 4; i++ {
+		if err := s.PutTXT(freeCred, ch(farmed[i], penA), val2); err != nil {
+			t.Fatalf("week 4 next 2 names (%s): %v", farmed[i], err)
+		}
+	}
+	if err := s.PutTXT(freeCred, ch(farmed[4], penA), val2); !errors.Is(err, errCap) {
+		t.Fatalf("week 4 5th farmed name = %v, want errCap (must count against FreeWeeklyCap)", err)
+	}
+
+	if b := s.Budget(); b.FreeNew7d != 4 || b.TotalNew7d != 4 {
+		t.Fatalf("week 4 budget = %+v, want FreeNew7d=4 TotalNew7d=4 (all farmed names counted as new)", b)
+	}
+}
+
+func TestRenewalExemptionRetentionRenewalCapAndPurgeDeletion(t *testing.T) {
+	s, now := newTestStore(t)
+	pki := newTestIssuerPKI(t, *now)
+	s.allowedRoots = pki.roots
+	s.caps.LEWeeklyAllowance = 300
+	s.caps.PaidWeeklyReserveFloor = 140
+	s.caps.FreeRenewalHourlyCap = 4
+
+	freeCred, freeTok, err := s.AddCredWithPlan("pen", penA, "free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&API{store: s}).Handler()
+
+	// Issue 4 distinct names on a Free pen across 2 hours and prove issuance
+	// for each via POST /v1/issued.
 	names := []string{"home", "photos", "notes", "wiki"}
 	for i, sub := range names {
 		if i == 2 {
@@ -55,14 +244,20 @@ func TestRenewalExemptionRetentionAndPurgeDeletion(t *testing.T) {
 		if err := s.PutTXT(freeCred, ch(sub, penA), val1); err != nil {
 			t.Fatalf("initial %s: %v", sub, err)
 		}
+		host := hostFor(sub, penA)
+		chain := pki.issueChain(t, []string{host}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false)
+		rec := doAPI(t, h, http.MethodPost, "/v1/issued", freeTok, issuedReq{FQDN: host, ChainPEM: string(chain)})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /v1/issued %s = %d (%s), want 200", sub, rec.Code, rec.Body.String())
+		}
 	}
 	b := s.Budget()
 	if b.FreeNew7d != 4 || b.TotalNew7d != 4 {
 		t.Fatalf("initial budget = %+v, want FreeNew7d=4 TotalNew7d=4", b)
 	}
 
-	// Day 14 (inside day 8..20 early ARI renewal window): renewing all 4 names
-	// in the SAME hour must succeed (exempt from Free 2/hr cap & 7d new budget).
+	// Day 14 (inside day 8..20 early ARI renewal window): renewing all 4 proven
+	// names in the SAME hour succeeds (exempt from Free 2/hr new cap & 7d budget).
 	*now = now.Add(14 * 24 * time.Hour)
 	for _, sub := range names {
 		if err := s.PutTXT(freeCred, ch(sub, penA), val2); err != nil {
@@ -74,6 +269,19 @@ func TestRenewalExemptionRetentionAndPurgeDeletion(t *testing.T) {
 		t.Fatalf("day-14 renewals counted as new certs: %+v", b)
 	}
 
+	// Looser per-pen hourly cap on renewals prevents unbounded renewal storms:
+	// with FreeRenewalHourlyCap=4, a 5th distinct renewal burst in the same hour
+	// (outside validationRetryWindow) MUST hit errRenewalHourlyCap.
+	*now = now.Add(validationRetryWindow + time.Minute)
+	err = s.PutTXT(freeCred, ch("home", penA), val3)
+	if !errors.Is(err, errRenewalHourlyCap) {
+		t.Fatalf("5th renewal burst in same hour = %v, want errRenewalHourlyCap", err)
+	}
+	var rle *rateLimitError
+	if !errors.As(err, &rle) || rle.retryAfter < time.Second {
+		t.Fatalf("errRenewalHourlyCap missing Retry-After: %v", err)
+	}
+
 	// Reload from disk and verify Known survives restart for Day-60 renewals.
 	s2, err := OpenStore(s.path, testZones)
 	if err != nil {
@@ -81,7 +289,8 @@ func TestRenewalExemptionRetentionAndPurgeDeletion(t *testing.T) {
 	}
 	s2.caps = s.caps
 	s2.now = s.now
-	*now = now.Add(46 * 24 * time.Hour) // day 60 total (46d after day-14 refresh)
+	s2.allowedRoots = pki.roots
+	*now = now.Add(46 * 24 * time.Hour) // day 60 total
 	for _, sub := range names {
 		if err := s2.PutTXT(freeCred, ch(sub, penA), val1); err != nil {
 			t.Fatalf("day-60 renewal after reload %s: %v", sub, err)
@@ -91,8 +300,8 @@ func TestRenewalExemptionRetentionAndPurgeDeletion(t *testing.T) {
 		t.Fatalf("day-60 renewals counted as new certs: %+v", b)
 	}
 
-	// Advance past knownRetention (100d): known entries prune on next write so
-	// state does not grow unboundedly.
+	// Advance past knownRetention (100d): Known entries prune on next write so
+	// stale names do not stay exempt forever.
 	*now = now.Add(knownRetention + time.Hour)
 	if err := s2.PutTXT(freeCred, ch("home", penA), val2); err != nil {
 		t.Fatalf("post-retention write: %v", err)
@@ -100,20 +309,131 @@ func TestRenewalExemptionRetentionAndPurgeDeletion(t *testing.T) {
 	s2.mu.Lock()
 	knownCount := len(s2.st.Known[freeCred.ID])
 	s2.mu.Unlock()
-	if knownCount != 1 {
-		t.Fatalf("Known entries after 100d prune = %d, want 1 (only refreshed home)", knownCount)
+	if knownCount != 0 {
+		t.Fatalf("Known entries after 100d prune without new /v1/issued = %d, want 0", knownCount)
 	}
 
-	// Purging the pen credential immediately deletes Known and Repeats entries.
+	// Re-prove one cert, then purge credential and verify Known, Repeats, and
+	// RenewalHourly are deleted immediately.
+	freshChain := pki.issueChain(t, []string{hostFor("home", penA)}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false)
+	if err := s2.RecordIssued(freeCred, hostFor("home", penA), freshChain); err != nil {
+		t.Fatal(err)
+	}
 	if err := s2.RemoveCred(freeCred.ID); err != nil {
 		t.Fatal(err)
 	}
 	s2.mu.Lock()
 	_, hasKnown := s2.st.Known[freeCred.ID]
 	_, hasRepeats := s2.st.Repeats[freeCred.ID]
+	_, hasRenHourly := s2.st.RenewalHourly[freeCred.ID]
 	s2.mu.Unlock()
-	if hasKnown || hasRepeats {
-		t.Fatalf("RemoveCred left stale entries: hasKnown=%v hasRepeats=%v", hasKnown, hasRepeats)
+	if hasKnown || hasRepeats || hasRenHourly {
+		t.Fatalf("RemoveCred left stale entries: hasKnown=%v hasRepeats=%v hasRenHourly=%v", hasKnown, hasRepeats, hasRenHourly)
+	}
+}
+
+// TestPostIssuedVerificationAndD56Limits checks every rejection case on
+// POST /v1/issued: forged/self-signed/untrusted leaves, multi-SAN, wildcard,
+// out-of-scope pen, host credential, stale NotBefore, expired cert, CA leaf,
+// unknown JSON fields, and oversized body (> 64 KiB -> 413, never truncated).
+func TestPostIssuedVerificationAndD56Limits(t *testing.T) {
+	s, now := newTestStore(t)
+	pki := newTestIssuerPKI(t, *now)
+	roguePKI := newTestIssuerPKI(t, *now)
+	s.allowedRoots = pki.roots
+
+	credA, tokA, err := s.AddCredWithPlan("pen", penA, "free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tokHost, err := s.AddCred("host", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&API{store: s}).Handler()
+
+	hostA := hostFor("home", penA)
+	hostB := hostFor("home", penB)
+
+	// Self-signed leaf cert for hostA.
+	selfKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(99),
+		Subject:      pkix.Name{CommonName: hostA},
+		DNSNames:     []string{hostA},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(90 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	selfDER, err := x509.CreateCertificate(rand.Reader, selfTmpl, selfTmpl, &selfKey.PublicKey, selfKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfDER})
+
+	cases := []struct {
+		name     string
+		tok      string
+		fqdn     string
+		chainPEM []byte
+		wantCode int
+	}{
+		{"self-signed leaf", tokA, hostA, selfPEM, http.StatusBadRequest},
+		{"untrusted rogue CA", tokA, hostA, roguePKI.issueChain(t, []string{hostA}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false), http.StatusBadRequest},
+		{"multi-SAN cert", tokA, hostA, pki.issueChain(t, []string{hostA, hostFor("extra", penA)}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false), http.StatusBadRequest},
+		{"wildcard SAN", tokA, hostA, pki.issueChain(t, []string{"*." + penA + "." + testZones.Pens}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false), http.StatusBadRequest},
+		{"SAN mismatch", tokA, hostA, pki.issueChain(t, []string{hostFor("other", penA)}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false), http.StatusBadRequest},
+		{"stale NotBefore (>24h)", tokA, hostA, pki.issueChain(t, []string{hostA}, now.Add(-25*time.Hour), now.Add(90*24*time.Hour), false), http.StatusBadRequest},
+		{"expired leaf", tokA, hostA, pki.issueChain(t, []string{hostA}, now.Add(-12*time.Hour), now.Add(-time.Minute), false), http.StatusBadRequest},
+		{"future NotBefore", tokA, hostA, pki.issueChain(t, []string{hostA}, now.Add(time.Hour), now.Add(90*24*time.Hour), false), http.StatusBadRequest},
+		{"CA leaf rejected", tokA, hostA, pki.issueChain(t, []string{hostA}, now.Add(-time.Hour), now.Add(90*24*time.Hour), true), http.StatusBadRequest},
+		{"other pen out of scope", tokA, hostB, pki.issueChain(t, []string{hostB}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false), http.StatusForbidden},
+		{"host cred forbidden", tokHost, hostA, pki.issueChain(t, []string{hostA}, now.Add(-time.Hour), now.Add(90*24*time.Hour), false), http.StatusForbidden},
+		{"no bearer token", "", hostA, selfPEM, http.StatusUnauthorized},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doAPI(t, h, http.MethodPost, "/v1/issued", tc.tok, issuedReq{
+				FQDN:     tc.fqdn,
+				ChainPEM: string(tc.chainPEM),
+			})
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d (%s), want %d", rec.Code, rec.Body.String(), tc.wantCode)
+			}
+		})
+	}
+
+	// Oversized body (> 64 KiB) MUST be rejected with 413 (D-56: never truncate).
+	bigBody := `{"fqdn":"` + hostA + `","chain_pem":"` + strings.Repeat("A", maxIssuedBodyBytes+1024) + `"}`
+	reqBig := httptest.NewRequest(http.MethodPost, "/v1/issued", bytes.NewBufferString(bigBody))
+	reqBig.Header.Set("Authorization", "Bearer "+tokA)
+	recBig := httptest.NewRecorder()
+	h.ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized /v1/issued status = %d, want 413", recBig.Code)
+	}
+
+	// Unknown JSON field MUST be rejected with 400.
+	recUnknown := doAPI(t, h, http.MethodPost, "/v1/issued", tokA, map[string]string{
+		"fqdn":      hostA,
+		"chain_pem": string(selfPEM),
+		"extra":     "nope",
+	})
+	if recUnknown.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field /v1/issued status = %d, want 400", recUnknown.Code)
+	}
+
+	// Confirm none of the rejected calls polluted Known.
+	s.mu.Lock()
+	gotKnown := len(s.st.Known[credA.ID])
+	s.mu.Unlock()
+	if gotKnown != 0 {
+		t.Fatalf("rejected proofs polluted Known: got %d entries, want 0", gotKnown)
 	}
 }
 
