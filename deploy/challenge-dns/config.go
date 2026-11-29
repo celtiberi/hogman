@@ -144,16 +144,16 @@ func (c CapsConfig) Validate() error {
 	return nil
 }
 
-func (c CapsConfig) FreeHourly() int             { return c.resolved().FreeHourlyCap }
-func (c CapsConfig) FreeWeekly() int             { return c.resolved().FreeWeeklyCap }
-func (c CapsConfig) FreeFQDNWeekly() int         { return c.resolved().FreeFQDNWeeklyCap }
-func (c CapsConfig) Hourly() int                 { return c.resolved().HourlyCap }
-func (c CapsConfig) Weekly() int                 { return c.resolved().WeeklyCap }
-func (c CapsConfig) WorkHourly() int             { return c.resolved().WorkHourlyCap }
-func (c CapsConfig) WorkWeekly() int             { return c.resolved().WorkWeeklyCap }
-func (c CapsConfig) GlobalHourly() int           { return c.resolved().GlobalHourlyCap }
-func (c CapsConfig) GlobalHardHourly() int       { return c.resolved().GlobalHardHourlyCap }
-func (c CapsConfig) LEWeekly() int               { return c.resolved().LEWeeklyAllowance }
+func (c CapsConfig) FreeHourly() int                { return c.resolved().FreeHourlyCap }
+func (c CapsConfig) FreeWeekly() int                { return c.resolved().FreeWeeklyCap }
+func (c CapsConfig) FreeFQDNWeekly() int            { return c.resolved().FreeFQDNWeeklyCap }
+func (c CapsConfig) Hourly() int                    { return c.resolved().HourlyCap }
+func (c CapsConfig) Weekly() int                    { return c.resolved().WeeklyCap }
+func (c CapsConfig) WorkHourly() int                { return c.resolved().WorkHourlyCap }
+func (c CapsConfig) WorkWeekly() int                { return c.resolved().WorkWeeklyCap }
+func (c CapsConfig) GlobalHourly() int              { return c.resolved().GlobalHourlyCap }
+func (c CapsConfig) GlobalHardHourly() int          { return c.resolved().GlobalHardHourlyCap }
+func (c CapsConfig) LEWeekly() int                  { return c.resolved().LEWeeklyAllowance }
 func (c CapsConfig) PaidWeeklyReserveFloorVal() int { return c.resolved().PaidWeeklyReserveFloor }
 
 func (c CapsConfig) UsableWeeklyBudget() int {

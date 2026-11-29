@@ -23,12 +23,12 @@ func TestIdentifierSetKeySingleNameAssertion(t *testing.T) {
 		t.Fatalf("identifierSetKey valid = (%q, %v), want dns:home.alice.pens.hogman.network", got, err)
 	}
 	bad := []string{
-		"home.alice.pens.hogman.network",                        // missing _acme-challenge.
-		"_acme-challenge.a.example.com,b.example.com",           // multi-SAN comma
-		"_acme-challenge.*.alice.pens.hogman.network",           // wildcard
-		"_acme-challenge.a.example.com b.example.com",           // whitespace
-		"_acme-challenge.singlelabel",                           // not FQDN
-		"_acme-challenge.bad_label.alice.pens.hogman.network",   // invalid label
+		"home.alice.pens.hogman.network",                      // missing _acme-challenge.
+		"_acme-challenge.a.example.com,b.example.com",         // multi-SAN comma
+		"_acme-challenge.*.alice.pens.hogman.network",         // wildcard
+		"_acme-challenge.a.example.com b.example.com",         // whitespace
+		"_acme-challenge.singlelabel",                         // not FQDN
+		"_acme-challenge.bad_label.alice.pens.hogman.network", // invalid label
 	}
 	for _, in := range bad {
 		if got, err := identifierSetKey(in); err == nil {
@@ -119,7 +119,7 @@ func TestRenewalExemptionRetentionAndPurgeDeletion(t *testing.T) {
 
 func TestFreePlanCapsRepeatGuardAndHardFCapProtectsPaid(t *testing.T) {
 	s, now := newTestStore(t)
-	s.caps.LEWeeklyAllowance = 20     // B_usable = 16
+	s.caps.LEWeeklyAllowance = 20      // B_usable = 16
 	s.caps.PaidWeeklyReserveFloor = 14 // F_cap = 16 - 14 = 2
 	s.caps.FreeHourlyCap = 2
 	s.caps.FreeWeeklyCap = 4
@@ -221,8 +221,12 @@ type noopDNSWriter struct {
 	msg *dns.Msg
 }
 
-func (w *noopDNSWriter) LocalAddr() net.Addr         { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53} }
-func (w *noopDNSWriter) RemoteAddr() net.Addr        { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53000} }
+func (w *noopDNSWriter) LocalAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53}
+}
+func (w *noopDNSWriter) RemoteAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53000}
+}
 func (w *noopDNSWriter) WriteMsg(m *dns.Msg) error   { w.msg = m; return nil }
 func (w *noopDNSWriter) Write(b []byte) (int, error) { return len(b), nil }
 func (w *noopDNSWriter) Close() error                { return nil }
