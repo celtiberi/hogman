@@ -475,6 +475,10 @@ func runBackground(dir string, c *state.ShareConfig, o StartOptions, u *ui.UI, e
 	})
 }
 
+// ErrWaitTimeout reports that a background share did not reach "up" before the
+// caller's deadline elapsed.
+var ErrWaitTimeout = errors.New("the share did not come up in time")
+
 func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, timeout time.Duration, u *ui.UI, stopFn func()) error {
 	logPath := filepath.Join(dir, "share.log")
 	poll := time.Second
@@ -524,7 +528,7 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 	if stopFn != nil {
 		stopFn()
 	}
-	return link.Errorf("the share did not come up in time. Log: %s", logPath)
+	return fmt.Errorf("%w. Log: %s", ErrWaitTimeout, logPath)
 }
 
 func Stop(dir string, c *state.ShareConfig) {
@@ -756,6 +760,17 @@ func StopCmd(name, pen string, force bool, u *ui.UI) error {
 		u.Say("\n✓ %s is down, and the name is free again.", c.URL())
 	}
 	return nil
+}
+
+// RemoveLocalOnly stops a share's process and login service and deletes its
+// local state without contacting the pen server (used when the pen has been
+// confirmed deleted via 410 Gone).
+func RemoveLocalOnly(dir string, c *state.ShareConfig) error {
+	Stop(dir, c)
+	if c != nil && c.Name != "" && c.Zone != "" {
+		purgeShareCertWarn(dir, c.FQDN())
+	}
+	return os.RemoveAll(dir)
 }
 
 // RemoveForLeave tears down a share during `hogman leave`, bounding network

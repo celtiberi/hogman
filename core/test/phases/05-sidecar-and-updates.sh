@@ -170,7 +170,7 @@ DEAD_OLD_PID="$(run dave-laptop cat /root/.config/hogman/aaa-dead.example.test/a
 t0="$(date +%s)"
 out="$(run dave-laptop sh -c 'HOGMAN_RELEASE_BASE="https://dave-server:8443" "/dl/hogman-$(uname -s)-$(uname -m)" --no-open update' 2>&1)"; rc=$?
 t_multi=$(( $(date +%s) - t0 ))
-check "hogman update with one dead pen + one live pen reports failure (exit $rc, ${t_multi}s)" bash -c 'test "$1" != 0 && grep -q "hogman leave aaa-dead.example.test" <<<"$2"' _ "$rc" "$out"
+check "hogman update with one dead pen + one live pen reports failure (exit $rc, ${t_multi}s)" bash -c 'test "$1" != 0 && grep -q "hogman leave --force aaa-dead.example.test" <<<"$2"' _ "$rc" "$out"
 check "... skipped the 60s wait on the unreachable pen (${t_multi}s < 45s)" test "$t_multi" -lt 45
 check "... replaced dead pen old agent ($DEAD_OLD_PID) with live canonical hogman agent without waiting (B1)" retry 10 run dave-laptop sh -c 'pid="$(cat /root/.config/hogman/aaa-dead.example.test/agent.pid 2>/dev/null || true)"; test -n "$pid" && test "$pid" != "$1" && kill -0 "$pid" 2>/dev/null && test "$(readlink -f "/proc/$pid/exe" 2>/dev/null)" = "/root/.config/hogman/bin/hogman"' _ "$DEAD_OLD_PID"
 AFTER_MULTI_PID="$(run dave-laptop cat "/root/.config/hogman/$ZONE/agent.pid" 2>/dev/null | tr -d '\r')"
