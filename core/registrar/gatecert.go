@@ -46,9 +46,14 @@ func gateCertCmd(args []string, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	keyMode, err := parseGateKeyMode(os.Getenv("GATE_KEY_MODE"))
+	if err != nil {
+		return err
+	}
 	mgr, err := acme.NewHomeCertManager(acme.HomeConfig{
 		Host:               env("GATE_HOST", "*.gate.hogman.network"),
 		FileBase:           "gate",
+		KeyMode:            keyMode,
 		HomeTLSDir:         dir,
 		StorageDir:         env("ACME_STORAGE_DIR", "/var/lib/hogman-gate/acme"),
 		PrimaryCA:          strings.TrimSpace(os.Getenv("ACME_CA_URL")),
@@ -70,4 +75,15 @@ func gateCertCmd(args []string, logger *slog.Logger) error {
 	logger.Info("gate-cert keeping certificate", "host", mgr.Host(), "dir", dir)
 	mgr.Run(ctx)
 	return nil
+}
+
+func parseGateKeyMode(raw string) (os.FileMode, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "0600", "600":
+		return 0o600, nil
+	case "0640", "640":
+		return 0o640, nil
+	default:
+		return 0, fmt.Errorf("invalid GATE_KEY_MODE %q (want 0600 or 0640)", raw)
+	}
 }
