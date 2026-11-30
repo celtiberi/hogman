@@ -336,7 +336,7 @@ func TestD61ReplaceOpenCatchesJoinRacingWithExpireKey(t *testing.T) {
 			User:        &headscale.User{ID: owner.HSUserID, Name: "alice"},
 			PreAuthKey:  &headscale.PreAuthKey{ID: id},
 		})
-		http.Error(w, "AuthKey has already been used", http.StatusInternalServerError)
+		http.Error(w, `{"code":2,"message":"auth-key has already been used","details":[]}`, http.StatusInternalServerError)
 		return true
 	}
 	e.hs.mu.Unlock()
@@ -391,11 +391,25 @@ func TestD61ReplaceOpenFailsClosedOnExpireErrorAndToleratesAlreadyExpired(t *tes
 	}); err == nil {
 		t.Fatal("expected error when Headscale ExpireKey returns 503")
 	}
+	// Next, simulate an unrelated "api key expired" 401 — must still fail closed.
+	e.hs.mu.Lock()
+	e.hs.onExpireKey = func(w http.ResponseWriter, _ string) bool {
+		http.Error(w, "api key expired", http.StatusUnauthorized)
+		return true
+	}
+	e.hs.mu.Unlock()
+	if _, _, err := e.svc.IssueDeviceKeyWithOptions(ctx, cliActor, "alice", "personal", registrar.DeviceKeyOptions{
+		TTL:         7 * 24 * time.Hour,
+		ReplaceOpen: true,
+	}); err == nil {
+		t.Fatal("expected error when Headscale returns 401 api key expired")
+	}
+
+	// Next, simulate Headscale 0.29.7 ErrPreAuthKeyExpired ("auth-key expired").
 	e.hs.mu.Lock()
 	keysAfterErr := len(e.hs.keys)
-	// Next, simulate Headscale reporting the key already expired (e.g. slight clock skew).
 	e.hs.onExpireKey = func(w http.ResponseWriter, _ string) bool {
-		http.Error(w, "AuthKey expired", http.StatusInternalServerError)
+		http.Error(w, `{"code":2,"message":"auth-key expired","details":[]}`, http.StatusInternalServerError)
 		return true
 	}
 	e.hs.mu.Unlock()
