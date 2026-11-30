@@ -80,6 +80,7 @@ func (c *AgentConfig) Save(dir string) error {
 
 func (c *AgentConfig) ProxyURL() string { return "http://" + c.ProxyAddr }
 func (c *AgentConfig) PACURL() string   { return "http://" + c.ProxyAddr + "/proxy.pac" }
+func (c *AgentConfig) OpenURL() string  { return "http://" + c.ProxyAddr + "/open" }
 func (c *AgentConfig) PAC() string      { return RenderPAC([]*AgentConfig{c}) }
 
 func (c *AgentConfig) InZone(host string) bool {
