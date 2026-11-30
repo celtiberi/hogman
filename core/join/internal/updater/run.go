@@ -363,28 +363,7 @@ func migrateTargets(plan *Plan, st *updateAssessment, configBase, selfPath, want
 	ops.RunningStale = func(p *PenTarget) bool { return AgentRunningStaleBinary(p, wantHex) }
 	shareOps := DefaultShareOps(u)
 	forceAll := st.selfNeedsUpdate || st.canonicalNeedsUpdate || st.hasOldBinCanonical
-	penResults := MigratePens(plan.Pens, serviceBin, selfPath, st.legacyCopyIn, forceAll, o, ops, u)
-	var failedZones []string
-	var failedShares []string
-	for _, res := range penResults {
-		if res.Err != nil {
-			failedZones = append(failedZones, res.Zone)
-		}
-	}
-	for i := range plan.Shares {
-		s := &plan.Shares[i]
-		legacy := st.legacyCopyIn(s.Dir)
-		interrupted, _ := state.ReadUpdatingMarker(s.Dir)
-		if !forceAll && legacy == "" && !interrupted {
-			continue
-		}
-		if err := MigrateAndRestartShare(s, serviceBin, legacy, selfPath, o, shareOps, u); err != nil {
-			u.Note("✗ share %s: %v", s.Cfg.FQDN(), err)
-			failedShares = append(failedShares, s.Cfg.FQDN())
-		} else {
-			u.Note("✓ share %s migrated to %s", s.Cfg.FQDN(), serviceBin)
-		}
-	}
+	failedZones, failedShares := MigrateAll(plan, serviceBin, selfPath, st.legacyCopyIn, forceAll, o, ops, shareOps, u)
 	if st.hasOldBinCanonical && len(failedZones) == 0 && len(failedShares) == 0 {
 		if err := os.Remove(st.oldBinCanonical); err == nil {
 			u.Note("consolidated %s -> %s", st.oldBinCanonical, st.canonicalBin)
@@ -399,7 +378,7 @@ func migrateTargets(plan *Plan, st *updateAssessment, configBase, selfPath, want
 	if len(failedZones) > 0 || len(failedShares) > 0 {
 		var parts []string
 		if len(failedZones) > 0 {
-			parts = append(parts, fmt.Sprintf("pen(s): %s (if gone, run 'hogman leave <pen>')", strings.Join(failedZones, ", ")))
+			parts = append(parts, fmt.Sprintf("pen(s): %s (if gone, run '%s leave --force <pen>')", strings.Join(failedZones, ", "), o.binaryName()))
 		}
 		if len(failedShares) > 0 {
 			parts = append(parts, fmt.Sprintf("share(s): %s", strings.Join(failedShares, ", ")))

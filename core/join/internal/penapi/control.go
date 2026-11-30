@@ -40,20 +40,34 @@ type RedeemError struct {
 func (e *RedeemError) Error() string { return e.Msg }
 
 func ControlClient(caFile string) (*http.Client, error) {
+	return controlHTTPClient(caFile, "", 20*time.Second)
+}
+
+func controlHTTPClient(caFile, caPEM string, timeout time.Duration) (*http.Client, error) {
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if caFile != "" {
+	if caFile != "" || caPEM != "" {
 		pool, err := x509.SystemCertPool()
 		if err != nil || pool == nil {
 			pool = x509.NewCertPool()
 		}
-		b, err := os.ReadFile(caFile)
-		if err != nil || !pool.AppendCertsFromPEM(b) {
-			return nil, link.Errorf("--control-ca: cannot read a certificate from %s", caFile)
+		if caFile != "" {
+			b, err := os.ReadFile(caFile)
+			if err != nil || !pool.AppendCertsFromPEM(b) {
+				return nil, link.Errorf("--control-ca: cannot read a certificate from %s", caFile)
+			}
+		}
+		if caPEM != "" {
+			if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+				return nil, link.Errorf("saved control CA certificate is unreadable")
+			}
 		}
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
 	}
 	return &http.Client{
-		Timeout:   20 * time.Second,
+		Timeout:   timeout,
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
@@ -69,6 +83,124 @@ func ControlClient(caFile string) (*http.Client, error) {
 			return nil
 		},
 	}, nil
+}
+
+// PenStatusKind classifies a pen's public /hogman/v1/network status response.
+type PenStatusKind int
+
+const (
+	PenStatusActive PenStatusKind = iota
+	PenStatusDeleted
+	PenStatusSleeping
+	PenStatusUnreachable
+)
+
+// PenStatus describes the gate-reported lifecycle state of a pen over pinned TLS.
+type PenStatus struct {
+	Kind       PenStatusKind
+	Since      int64 // optional Unix seconds (0 when omitted)
+	StatusCode int   // HTTP status code received (0 on transport/DNS/TLS error)
+	Err        error // non-nil unless Kind == PenStatusActive
+}
+
+// SinceDate returns Since formatted as UTC YYYY-MM-DD, or "" when absent.
+func (s PenStatus) SinceDate() string {
+	if s.Since <= 0 {
+		return ""
+	}
+	return time.Unix(s.Since, 0).UTC().Format("2006-01-02")
+}
+
+// ProbePenStatus checks GET https://<loginHost>/hogman/v1/network over pinned
+// TLS (failing closed: 410 is treated as permanently deleted ONLY when the
+// response carries valid JSON {"state":"deleted"}).
+func ProbePenStatus(loginServer, caFile, caPEM string, timeout time.Duration) PenStatus {
+	raw := strings.TrimSpace(loginServer)
+	if raw == "" {
+		return PenStatus{Kind: PenStatusUnreachable, Err: errors.New("missing server address")}
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return PenStatus{Kind: PenStatusUnreachable, Err: fmt.Errorf("invalid server address %q", loginServer)}
+	}
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	c, err := controlHTTPClient(caFile, caPEM, timeout)
+	if err != nil {
+		return PenStatus{Kind: PenStatusUnreachable, Err: err}
+	}
+	resp, err := c.Get("https://" + strings.ToLower(u.Host) + "/hogman/v1/network")
+	if err != nil {
+		return PenStatus{Kind: PenStatusUnreachable, Err: err}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+
+	var payload struct {
+		State string `json:"state"`
+		Since int64  `json:"since"`
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return PenStatus{Kind: PenStatusActive, StatusCode: http.StatusOK}
+	case http.StatusGone:
+		if err := json.Unmarshal(body, &payload); err == nil && payload.State == "deleted" {
+			since := payload.Since
+			if since < 0 {
+				since = 0
+			}
+			return PenStatus{
+				Kind:       PenStatusDeleted,
+				Since:      since,
+				StatusCode: http.StatusGone,
+				Err:        errors.New("pen was deleted"),
+			}
+		}
+		// Fail closed: a bare/non-JSON 410 (for example from a proxy) must never
+		// trigger owner-check bypass or deletion prompts.
+		return PenStatus{
+			Kind:       PenStatusUnreachable,
+			StatusCode: http.StatusGone,
+			Err:        fmt.Errorf("pen server returned HTTP %d", resp.StatusCode),
+		}
+	case http.StatusServiceUnavailable:
+		if err := json.Unmarshal(body, &payload); err == nil && payload.State == "sleeping" {
+			since := payload.Since
+			if since < 0 {
+				since = 0
+			}
+			return PenStatus{
+				Kind:       PenStatusSleeping,
+				Since:      since,
+				StatusCode: http.StatusServiceUnavailable,
+				Err:        errors.New("pen is asleep"),
+			}
+		}
+		// Fallback for older D-35 hosts returning HTML 503 on /hogman/v1/network.
+		if strings.Contains(string(body), "This pen is asleep") {
+			return PenStatus{
+				Kind:       PenStatusSleeping,
+				StatusCode: http.StatusServiceUnavailable,
+				Err:        errors.New("pen is asleep"),
+			}
+		}
+		return PenStatus{
+			Kind:       PenStatusUnreachable,
+			StatusCode: http.StatusServiceUnavailable,
+			Err:        fmt.Errorf("pen server returned HTTP %d", resp.StatusCode),
+		}
+	default:
+		return PenStatus{
+			Kind:       PenStatusUnreachable,
+			StatusCode: resp.StatusCode,
+			Err:        fmt.Errorf("pen server returned HTTP %d", resp.StatusCode),
+		}
+	}
 }
 
 func TestACMECAPool() (*x509.CertPool, error) {

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"hogman/join/internal/agent"
 	"hogman/join/internal/fsutil"
@@ -25,6 +26,8 @@ type leaveRisk int
 const (
 	leaveRiskNone leaveRisk = iota
 	leaveRiskSoleOwnerLastDevice
+	leaveRiskDeleted
+	leaveRiskSleeping
 	leaveRiskUnknown
 )
 
@@ -36,6 +39,7 @@ type leaveRunner struct {
 	configBase      func() string
 	sharesBase      func() string
 	leaveRisk       func(*state.AgentConfig) leaveRisk
+	probePenStatus  func(loginServer, caFile, caPEM string) penapi.PenStatus
 	leaveOne        func(leaveTarget) error
 	sweepStaleProxy func()
 	onTailscaleApp  func(string) bool
@@ -49,7 +53,9 @@ func defaultLeaveRunner(u *ui.UI) *leaveRunner {
 		ui:         u,
 		configBase: state.ConfigBase,
 		sharesBase: state.SharesBase,
-		leaveRisk:  assessLeaveRisk,
+		probePenStatus: func(loginServer, caFile, caPEM string) penapi.PenStatus {
+			return penapi.ProbePenStatus(loginServer, caFile, caPEM, 4*time.Second)
+		},
 		sweepStaleProxy: func() {
 			if runtime.GOOS != "darwin" {
 				return
@@ -80,6 +86,11 @@ type leaveTarget struct {
 	// legacyTS: joined through this computer's Tailscale app (the old way),
 	// so its ownership can't be checked through Hogman's own connection.
 	legacyTS bool
+	// deleted: confirmed permanently deleted via 410 {"state":"deleted"} over
+	// pinned TLS; removes local connection, shares, and services without
+	// contacting the gone server.
+	deleted   bool
+	quietDone bool
 }
 
 func (r *leaveRunner) cfgBase() string {
@@ -188,12 +199,37 @@ func (r *leaveRunner) leaveCmd(args []string, o options) error {
 		}
 	}
 	for _, t := range targets {
-		if err := r.checkCanLeave(t, o); err != nil {
+		risk, err := r.checkCanLeaveWithRisk(t, o)
+		if err != nil {
 			return err
+		}
+		if risk == leaveRiskDeleted {
+			t.deleted = true
 		}
 		if err := r.leaveOne(t); err != nil {
 			return err
 		}
+	}
+	r.cleanupOrphanCanonicalBinary()
+	return nil
+}
+
+// removeConfirmedDeletedPen cleans up a pen already verified as permanently
+// deleted (410 {"state":"deleted"}) during `hogman update`.
+func (r *leaveRunner) removeConfirmedDeletedPen(zone string) error {
+	targets := matchLeaveTargets(r.localLeaveTargets(), leaveKey(zone))
+	if len(targets) == 0 {
+		return nil
+	}
+	for _, t := range targets {
+		t.deleted = true
+		t.quietDone = true
+		if err := r.leaveOne(t); err != nil {
+			return err
+		}
+	}
+	if r.sweepStaleProxy != nil {
+		r.sweepStaleProxy()
 	}
 	r.cleanupOrphanCanonicalBinary()
 	return nil
@@ -257,9 +293,13 @@ type keptPen struct {
 
 func (r *leaveRunner) planLeave(local []leaveTarget, o options) (go_ []leaveTarget, stay []keptPen) {
 	for _, t := range local {
-		if err := r.checkCanLeave(t, o); err != nil {
+		risk, err := r.checkCanLeaveWithRisk(t, o)
+		if err != nil {
 			stay = append(stay, keptPen{t, err.Error()})
 			continue
+		}
+		if risk == leaveRiskDeleted {
+			t.deleted = true
 		}
 		go_ = append(go_, t)
 	}
@@ -296,19 +336,33 @@ func firstZoneOr(ts []leaveTarget, def string) string {
 }
 
 func (r *leaveRunner) checkCanLeave(t leaveTarget, o options) error {
+	_, err := r.checkCanLeaveWithRisk(t, o)
+	return err
+}
+
+func (r *leaveRunner) checkCanLeaveWithRisk(t leaveTarget, o options) (leaveRisk, error) {
 	var risk leaveRisk
 	switch {
 	case t.legacyTS:
 		risk = leaveRiskUnknown
 	case t.cfg == nil:
-		return nil
+		if r.leaveRisk == nil && t.host != "" && r.probePenStatus != nil {
+			if st := r.probePenStatus("https://"+t.host, o.controlCA, ""); st.Kind == penapi.PenStatusDeleted {
+				return leaveRiskDeleted, nil
+			}
+		}
+		return leaveRiskNone, nil
 	default:
-		risk = r.leaveRisk(t.cfg)
+		if r.leaveRisk != nil {
+			risk = r.leaveRisk(t.cfg)
+		} else {
+			risk = r.defaultAssessLeaveRisk(t.cfg, o.controlCA)
+		}
 	}
 	var warning string
 	switch risk {
-	case leaveRiskNone:
-		return nil
+	case leaveRiskNone, leaveRiskDeleted:
+		return risk, nil
 	case leaveRiskSoleOwnerLastDevice:
 		warning = fmt.Sprintf(
 			"This is your last device on %s and you're its only owner; nobody could manage it after this.\n"+
@@ -316,48 +370,75 @@ func (r *leaveRunner) checkCanLeave(t leaveTarget, o options) error {
 			t.zone, t.zone)
 		if !r.ui.IsTerminal() {
 			if !o.force {
-				return errorf("this is your last device on %s and you're its only owner; nobody could manage it after this.\n"+
+				return risk, errorf("this is your last device on %s and you're its only owner; nobody could manage it after this.\n"+
 					"  Make someone else an owner under Members on home.%s, run interactively to confirm, or pass --force.", t.zone, t.zone)
 			}
 			r.ui.Say("\n⚠ %s", warning)
-			return nil
+			return risk, nil
 		}
 		if !r.ui.TypedConfirm(t.zone, warning) {
-			return errorf("the name didn't match, so %s was not left", t.zone)
+			return risk, errorf("the name didn't match, so %s was not left", t.zone)
 		}
-		return nil
+		return risk, nil
+	case leaveRiskSleeping:
+		warning = fmt.Sprintf(
+			"%s is asleep (an owner can still wake or renew it).\n"+
+				"  Because Hogman can't check whether another owner exists while it's asleep, leaving removes this computer's access if you're the only owner.",
+			t.zone)
+		if !r.ui.IsTerminal() {
+			if !o.force {
+				return risk, errorf("%s is asleep (an owner can still wake or renew it). Re-run with '%s leave --force %s' to remove it from this computer anyway.",
+					t.zone, cliBinaryName(), t.zone)
+			}
+			r.ui.Say("\n⚠ %s", warning)
+			return risk, nil
+		}
+		if !r.ui.TypedConfirm(t.zone, warning) {
+			return risk, errorf("the name didn't match, so %s was not left", t.zone)
+		}
+		return risk, nil
 	case leaveRiskUnknown:
 		if !o.force {
-			return errorf("couldn't reach %s to check whether you're its only owner, so this computer won't leave it yet.\n"+
-				"  Try again when it's reachable. If the pen is gone for good, run it with --force.", t.zone)
+			return risk, errorf("Couldn't reach %s right now (the server may be temporarily offline). If you're sure you want to remove it from this computer anyway, run: %s leave --force %s",
+				t.zone, cliBinaryName(), t.zone)
 		}
 		warning = "Couldn't reach " + t.zone + " to check whether you're its only owner.\n" +
 			"  If you are and this is your last device, you may have lost your last way to manage it."
 		if !r.ui.IsTerminal() {
 			r.ui.Say("\n⚠ %s", warning)
-			return nil
+			return risk, nil
 		}
 		if !r.ui.TypedConfirm(t.zone, warning) {
-			return errorf("the name didn't match, so %s was not left", t.zone)
+			return risk, errorf("the name didn't match, so %s was not left", t.zone)
 		}
-		return nil
+		return risk, nil
 	}
-	return nil
+	return risk, nil
 }
 
-func assessLeaveRisk(cfg *state.AgentConfig) leaveRisk {
+func (r *leaveRunner) defaultAssessLeaveRisk(cfg *state.AgentConfig, controlCA string) leaveRisk {
 	if st, d := agent.VerifyEndpointDetail(state.StateDir(cfg.Zone), cfg); st == agent.EndpointDown && d.Verified && d.NeedsLogin {
 		return leaveRiskNone
 	}
-	c, err := penapi.PenClient(cfg)
-	if err != nil {
-		return leaveRiskUnknown
+	if c, err := penapi.PenClient(cfg); err == nil {
+		var me penapi.MeView
+		if _, err := penapi.HomeAPI(c, cfg.Zone, "GET", "/me", nil, &me); err == nil && me.Member.Handle != "" {
+			return leaveRiskFromMe(me)
+		}
 	}
-	var me penapi.MeView
-	if _, err := penapi.HomeAPI(c, cfg.Zone, "GET", "/me", nil, &me); err != nil || me.Member.Handle == "" {
-		return leaveRiskUnknown
+	if cfg.LoginServer != "" && r.probePenStatus != nil {
+		switch r.probePenStatus(cfg.LoginServer, controlCA, cfg.ControlCA).Kind {
+		case penapi.PenStatusDeleted:
+			return leaveRiskDeleted
+		case penapi.PenStatusSleeping:
+			return leaveRiskSleeping
+		}
 	}
-	return leaveRiskFromMe(me)
+	return leaveRiskUnknown
+}
+
+func assessLeaveRisk(cfg *state.AgentConfig) leaveRisk {
+	return defaultLeaveRunner(nil).defaultAssessLeaveRisk(cfg, "")
 }
 
 // leaveRiskFromMe decides from /api/me whether leaving this device would leave
@@ -392,10 +473,20 @@ func zoneList(ts []leaveTarget) string {
 }
 
 func (r *leaveRunner) leaveOneTarget(t leaveTarget) error {
-	r.ui.Step("Leaving %s", t.zone)
+	if t.deleted {
+		r.ui.Step("%s was deleted — removing its local connection, shares, and login services…", t.zone)
+	} else {
+		r.ui.Step("Leaving %s", t.zone)
+	}
 	for _, dir := range state.AllSharesIn(r.shBase(), t.zone) {
 		if c, err := state.LoadShare(dir); err == nil {
-			if err := share.RemoveForLeave(dir, c, r.ui); err != nil {
+			var err error
+			if t.deleted {
+				err = share.RemoveLocalOnly(dir, c)
+			} else {
+				err = share.RemoveForLeave(dir, c, r.ui)
+			}
+			if err != nil {
 				r.ui.Note("could not take down %s: %v", c.URL(), link.SingleLine(err.Error()))
 			} else {
 				r.ui.Note("took down %s", c.URL())
@@ -403,7 +494,10 @@ func (r *leaveRunner) leaveOneTarget(t leaveTarget) error {
 		}
 	}
 	if t.cfg != nil {
-		gone := removeOwnDevice(t.zone, r.ui)
+		gone := t.deleted
+		if !gone {
+			gone = removeOwnDevice(t.zone, r.ui)
+		}
 		leaveAlongside(t.zone, gone, r.ui)
 	}
 	if ts, err := platform.FindTailscale(); err == nil {
@@ -424,7 +518,13 @@ func (r *leaveRunner) leaveOneTarget(t leaveTarget) error {
 		}
 	}
 	_ = os.Remove(filepath.Join(r.shBase(), t.zone))
-	r.ui.Say("\n✓ Left %s.", t.zone)
+	if !t.quietDone {
+		if t.deleted {
+			r.ui.Say("\n✓ Removed %s from this computer.", t.zone)
+		} else {
+			r.ui.Say("\n✓ Left %s.", t.zone)
+		}
+	}
 	return nil
 }
 

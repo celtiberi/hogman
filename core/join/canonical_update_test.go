@@ -595,8 +595,8 @@ func TestUpdateContinuesPastUnreachablePenAndLegacySHA256Message(t *testing.T) {
 	if len(results) != 2 {
 		t.Fatalf("got %d results, want 2", len(results))
 	}
-	if results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "hogman leave aaa-dead.example.test") {
-		t.Fatalf("dead pen result = %v, want unreachable error with hogman leave hint", results[0].Err)
+	if results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "hogman leave --force aaa-dead.example.test") {
+		t.Fatalf("dead pen result = %v, want unreachable error with hogman leave --force hint", results[0].Err)
 	}
 	if results[1].Err != nil {
 		t.Fatalf("healthy pen should still migrate cleanly, got err=%v", results[1].Err)

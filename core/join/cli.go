@@ -141,6 +141,9 @@ func defaultCLIHandlers() cliHandlers {
 				DryRun:     o.dryRun,
 				NoService:  o.noService,
 				BinaryName: cliBinaryName(),
+				RemoveDeletedPen: func(zone string) error {
+					return defaultLeaveRunner(u).removeConfirmedDeletedPen(zone)
+				},
 			}, u)
 		},
 		leave:        func(args []string, o options) error { return defaultLeaveRunner(u).leaveCmd(args, o) },

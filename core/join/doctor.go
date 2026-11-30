@@ -12,6 +12,7 @@ import (
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
 	"hogman/join/internal/nativehost"
+	"hogman/join/internal/penapi"
 	"hogman/join/internal/platform"
 	"hogman/join/internal/share"
 	"hogman/join/internal/state"
@@ -47,6 +48,10 @@ func (r *doctorReport) addAll(checks ...doctorCheck) {
 }
 
 func runDoctor(configBase, sharesDir, exePath string) doctorReport {
+	return runDoctorWithProbe(configBase, sharesDir, exePath, nil)
+}
+
+func runDoctorWithProbe(configBase, sharesDir, exePath string, probe func(*state.AgentConfig) penapi.PenStatus) doctorReport {
 	rep := doctorReport{
 		Version:  version,
 		Platform: runtime.GOOS + "/" + runtime.GOARCH,
@@ -67,7 +72,13 @@ func runDoctor(configBase, sharesDir, exePath string) doctorReport {
 	}
 
 	pens, configs := nativehost.CollectPens(configBase)
-	rep.addAll(doctorCheckPens(configBase, pens)...)
+	cfgByZone := make(map[string]*state.AgentConfig, len(configs))
+	for _, cfg := range configs {
+		if cfg != nil && cfg.Zone != "" {
+			cfgByZone[cfg.Zone] = cfg
+		}
+	}
+	rep.addAll(doctorCheckPens(configBase, pens, cfgByZone, probe)...)
 	rep.addAll(doctorCheckShares(sharesDir)...)
 
 	sys := platform.DetectSystemProxyState(configs)
@@ -134,7 +145,7 @@ func doctorCheckBinaryLayout(configBase, sharesDir, exePath string) doctorCheck 
 	}
 }
 
-func doctorCheckPens(configBase string, pens []nativehost.PenEntry) []doctorCheck {
+func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone map[string]*state.AgentConfig, probe func(*state.AgentConfig) penapi.PenStatus) []doctorCheck {
 	if len(pens) == 0 {
 		return []doctorCheck{{
 			Name:   "pens",
@@ -163,6 +174,35 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry) []doctorChec
 				Detail: fmt.Sprintf("up on 127.0.0.1:%d", p.Port),
 			})
 		default:
+			if probe != nil {
+				if cfg := cfgByZone[p.Zone]; cfg != nil && strings.TrimSpace(cfg.LoginServer) != "" {
+					switch probe(cfg).Kind {
+					case penapi.PenStatusDeleted:
+						checks = append(checks, doctorCheck{
+							Name:   "pen:" + p.Zone,
+							Status: "warn",
+							Detail: fmt.Sprintf("deleted — run '%s leave %s' to remove from this computer", cliBinaryName(), p.Zone),
+							Fix:    cliBinaryName() + " leave " + p.Zone,
+						})
+						continue
+					case penapi.PenStatusSleeping:
+						checks = append(checks, doctorCheck{
+							Name:   "pen:" + p.Zone,
+							Status: "warn",
+							Detail: "asleep — an owner can wake or renew this pen",
+						})
+						continue
+					case penapi.PenStatusUnreachable:
+						checks = append(checks, doctorCheck{
+							Name:   "pen:" + p.Zone,
+							Status: "fail",
+							Detail: fmt.Sprintf("unreachable — if gone, run '%s leave --force %s'", cliBinaryName(), p.Zone),
+							Fix:    cliBinaryName() + " leave --force " + p.Zone,
+						})
+						continue
+					}
+				}
+			}
 			reason := p.StatusReason()
 			penDir := filepath.Join(configBase, p.Zone)
 			if interrupted, _ := state.ReadUpdatingMarker(penDir); interrupted {
@@ -296,7 +336,9 @@ func doctorCheckExtension(configBase string, sys platform.SystemProxyState) (doc
 
 func doctorCmd(o options, u *ui.UI) error {
 	exePath, _ := fsutil.ResolvedExePath()
-	rep := runDoctor(state.ConfigBase(), state.SharesBase(), exePath)
+	rep := runDoctorWithProbe(state.ConfigBase(), state.SharesBase(), exePath, func(cfg *state.AgentConfig) penapi.PenStatus {
+		return penapi.ProbePenStatus(cfg.LoginServer, o.controlCA, cfg.ControlCA, 3*time.Second)
+	})
 	if o.jsonOut {
 		return u.WriteJSON(rep)
 	}
