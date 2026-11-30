@@ -336,8 +336,14 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
 
     $global:LASTEXITCODE = 0
     if ($LinkStdinArg) {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         $prevOutputEncoding = $OutputEncoding
-        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $prevConsoleInputEncoding = $null
+        $OutputEncoding = $utf8NoBom
+        try {
+            $prevConsoleInputEncoding = [Console]::InputEncoding
+            [Console]::InputEncoding = $utf8NoBom
+        } catch {}
         try {
             if ($ExtraArgs.Count -gt 0) {
                 $link | & $destPath @ExtraArgs "--link-stdin"
@@ -346,6 +352,9 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
             }
         } finally {
             $OutputEncoding = $prevOutputEncoding
+            if ($null -ne $prevConsoleInputEncoding) {
+                try { [Console]::InputEncoding = $prevConsoleInputEncoding } catch {}
+            }
         }
     } elseif ($ExtraArgs.Count -gt 0) {
         & $destPath @ExtraArgs $link
