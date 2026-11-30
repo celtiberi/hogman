@@ -1615,11 +1615,45 @@ func TestShareACMESharedAccountAndCertReuse(t *testing.T) {
 		t.Fatalf("I-60 regression: second share registered new account: acct=%d order=%d, want 1/2", ca.acctHits.Load(), ca.orderHits.Load())
 	}
 
-	// 3. Simulate `hogman share stop alpha` (deletes per-share dir) followed by re-sharing alpha:
-	// MUST reuse BOTH the shared ACME account AND cached cert (zero new orders!).
+	// 3a. Daemon restart of still-active alpha reuses BOTH the shared ACME account and cached cert.
+	cmARestart := newCM(hostA, retryDirA)
+	if err := cmARestart.Ensure(context.Background()); err != nil {
+		cmARestart.Close()
+		t.Fatalf("restarted alpha Ensure failed: %v", err)
+	}
+	serialARestart := verifyCertManagerHandshake(t, cmARestart, hostA, ca.caPool)
+	cmARestart.Close()
+	if serialA1.Cmp(serialARestart) != 0 {
+		t.Fatalf("restarted alpha changed cert serial: %v -> %v", serialA1, serialARestart)
+	}
+	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 2 {
+		t.Fatalf("restart hit CA unexpectedly: acct=%d order=%d, want 1/2", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+
+	// 3b. Stop/give-back of alpha purges alpha's cert+key from shared storage while
+	// keeping BOTH the shared ACME account and beta's cached cert intact.
+	if err := PurgeCachedShareCert(sharedDir, hostA); err != nil {
+		t.Fatalf("PurgeCachedShareCert(alpha) failed: %v", err)
+	}
 	if err := os.RemoveAll(shareDirA); err != nil {
 		t.Fatal(err)
 	}
+	issuerKey := cmB.primaryIss.IssuerKey()
+	if cmB.storage.Exists(context.Background(), certmagic.StorageKeys.SitePrivateKey(issuerKey, hostA)) {
+		t.Fatalf("alpha private key still present in shared storage after PurgeCachedShareCert")
+	}
+	if cmB.storage.Exists(context.Background(), certmagic.StorageKeys.SiteCert(issuerKey, hostA)) {
+		t.Fatalf("alpha cert still present in shared storage after PurgeCachedShareCert")
+	}
+	if !cmB.storage.Exists(context.Background(), certmagic.StorageKeys.SitePrivateKey(issuerKey, hostB)) {
+		t.Fatalf("PurgeCachedShareCert(alpha) unexpectedly removed beta's private key")
+	}
+	if !hasStoredACMEAccount(context.Background(), cmB.storage, issuerKey) {
+		t.Fatalf("PurgeCachedShareCert(alpha) unexpectedly removed shared ACME account")
+	}
+
+	// Re-sharing alpha after give-back MUST reuse the shared ACME account (acctHits stays 1)
+	// and issue a fresh certificate (orderHits becomes 3, new serial).
 	cmA2 := newCM(hostA, retryDirA)
 	if err := cmA2.Ensure(context.Background()); err != nil {
 		cmA2.Close()
@@ -1627,11 +1661,11 @@ func TestShareACMESharedAccountAndCertReuse(t *testing.T) {
 	}
 	serialA2 := verifyCertManagerHandshake(t, cmA2, hostA, ca.caPool)
 	cmA2.Close()
-	if serialA1.Cmp(serialA2) != 0 {
-		t.Fatalf("re-shared alpha changed cert serial: %v -> %v", serialA1, serialA2)
+	if serialA1.Cmp(serialA2) == 0 {
+		t.Fatalf("expected fresh cert serial after PurgeCachedShareCert, still got %v", serialA2)
 	}
-	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 2 {
-		t.Fatalf("I-60 regression: stop+re-share hit CA: acct=%d order=%d, want 1/2", ca.acctHits.Load(), ca.orderHits.Load())
+	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 3 {
+		t.Fatalf("I-60 regression: stop+re-share registered new account or wrong orders: acct=%d order=%d, want 1/3", ca.acctHits.Load(), ca.orderHits.Load())
 	}
 
 	// 4. Per-share retry state stays isolated in RetryStateDir, never in shared StorageDir.

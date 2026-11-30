@@ -745,6 +745,60 @@ func (m *CertManager) saveRetryState(st acmeRetryState) {
 	}
 }
 
+// PurgeCachedShareCert deletes any cached certificate and private key for fqdn
+// from every issuer directory under sharedDir/certificates while leaving the
+// shared ACME account under sharedDir/acme and all other FQDNs' certificates
+// untouched. Called when a share's name is given back or rolled back (stop,
+// leave, UndoFresh) so private keys for released names do not linger on disk.
+func PurgeCachedShareCert(sharedDir, fqdn string) error {
+	if sharedDir == "" {
+		return nil
+	}
+	fqdn = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+	if fqdn == "" {
+		return nil
+	}
+	safeHost := certmagic.StorageKeys.Safe(fqdn)
+	if safeHost == "" || safeHost == "." || safeHost == ".." || strings.ContainsAny(safeHost, `/\`) {
+		return nil
+	}
+	certsRoot := filepath.Join(sharedDir, "certificates")
+	fi, err := os.Lstat(certsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	issuers, err := os.ReadDir(certsRoot)
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, iss := range issuers {
+		issName := iss.Name()
+		if issName == "" || issName == "." || issName == ".." {
+			continue
+		}
+		issPath := filepath.Join(certsRoot, issName)
+		issInfo, err := os.Lstat(issPath)
+		if err != nil || !issInfo.IsDir() || issInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		sitePath := filepath.Join(issPath, safeHost)
+		if _, err := os.Lstat(sitePath); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(sitePath); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // MigrateLegacyACMEStorage copies pre-existing per-share ACME account and
 // certificate files from legacyDir into the shared per-computer ACME storage
 // without overwriting any file already present in sharedDir or following

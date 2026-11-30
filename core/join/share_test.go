@@ -642,8 +642,25 @@ func TestUndoFreshShare(t *testing.T) {
 	}))
 	hc := homeMeshTestClient(srv, zone)
 
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("AppData", cfgHome)
+	sharedACME := state.ShareACMEDir()
+	sharedAcct := filepath.Join(sharedACME, "acme", "acme-v02.api.letsencrypt.org-directory", "users", "default", "default.key")
+	helloCert := filepath.Join(sharedACME, "certificates", "acme-v02.api.letsencrypt.org-directory", "hello."+zone, "hello."+zone+".key")
+	otherCert := filepath.Join(sharedACME, "certificates", "acme-v02.api.letsencrypt.org-directory", "other."+zone, "other."+zone+".key")
+	for _, p := range []string{sharedAcct, helloCert, otherCert} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("k"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	dir := t.TempDir()
-	for _, f := range []string{"node/state", "acme/retry.json", "share.json", "authkey"} {
+	for _, f := range []string{"node/state", "acme/retry.json", "share.json", "authkey", ".ready"} {
 		p := filepath.Join(dir, f)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
@@ -671,9 +688,18 @@ func TestUndoFreshShare(t *testing.T) {
 	if node.n == 0 {
 		t.Error("the share's node was not closed")
 	}
-	for _, f := range []string{"node", "acme", "share.json", "authkey"} {
+	for _, f := range []string{"node", "acme", "share.json", "authkey", ".ready"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 			t.Errorf("%s left behind", f)
 		}
+	}
+	if _, err := os.Stat(helloCert); !os.IsNotExist(err) {
+		t.Errorf("UndoFresh left released FQDN private key in shared ACME store: %s", helloCert)
+	}
+	if _, err := os.Stat(sharedAcct); err != nil {
+		t.Errorf("UndoFresh removed shared ACME account key: %v", err)
+	}
+	if _, err := os.Stat(otherCert); err != nil {
+		t.Errorf("UndoFresh removed unrelated share cert key: %v", err)
 	}
 }

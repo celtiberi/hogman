@@ -234,6 +234,9 @@ func prepareNamedShareDir(cfg *state.ShareConfig, key, rawLink, explicitDir stri
 			_ = os.RemoveAll(filepath.Join(dir, "acme"))
 			_ = os.RemoveAll(filepath.Join(dir, "authkey"))
 			_ = os.Remove(filepath.Join(dir, shareReadyMarker))
+			if cfg.Name != "" && cfg.Zone != "" {
+				_ = PurgeCachedShareCert(state.ShareACMEDir(), cfg.FQDN())
+			}
 			if cfg.ControlCA == "" {
 				cfg.ControlCA = old.ControlCA
 			}
@@ -763,10 +766,16 @@ func RemoveForLeave(dir string, c *state.ShareConfig, u *ui.UI) error {
 
 func RemoveWithOptions(dir string, c *state.ShareConfig, timeout time.Duration, cleanupOnUnreachable bool, u *ui.UI) error {
 	Stop(dir, c)
+	purgeCert := func() {
+		if c != nil && c.Name != "" && c.Zone != "" {
+			_ = PurgeCachedShareCert(state.ShareACMEDir(), c.FQDN())
+		}
+	}
 	// Never got as far as joining the pen (its one-time key is still unused,
 	// or has expired): there's nothing on the pen to give back.
 	if _, err := os.Stat(filepath.Join(dir, "authkey")); err == nil {
 		u.Note("%s never came up; removed it from this computer", c.URL())
+		purgeCert()
 		return os.RemoveAll(dir)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -775,10 +784,12 @@ func RemoveWithOptions(dir string, c *state.ShareConfig, timeout time.Duration, 
 	if err != nil {
 		if IsPermanent(err) {
 			u.Note("%s was already removed from the pen; cleaned up local files", c.URL())
+			purgeCert()
 			return os.RemoveAll(dir)
 		}
 		if cleanupOnUnreachable {
 			u.Note("could not reach the pen for %s (%v); cleaned up local files (check your home page to remove the server if it is still listed)", c.URL(), link.SingleLine(err.Error()))
+			purgeCert()
 			return os.RemoveAll(dir)
 		}
 		return link.Errorf("could not reach the pen (%v).\n  Remove the server on your home page instead, then delete %s", err, dir)
@@ -788,9 +799,11 @@ func RemoveWithOptions(dir string, c *state.ShareConfig, timeout time.Duration, 
 	if err != nil {
 		if cleanupOnUnreachable {
 			u.Note("could not give back %s (%v); cleaned up local files", c.URL(), link.SingleLine(err.Error()))
+			purgeCert()
 			return os.RemoveAll(dir)
 		}
 		return link.Errorf("%v\n  Local files remain in %s; run 'hogman share stop %s --force' to remove them.", err, dir, c.Name)
 	}
+	purgeCert()
 	return os.RemoveAll(dir)
 }

@@ -446,6 +446,9 @@ func UndoFresh(hc *http.Client, node io.Closer, dir string, c *state.ShareConfig
 	for _, f := range []string{"node", "acme", "share.json", "authkey", shareReadyMarker} {
 		_ = os.RemoveAll(filepath.Join(dir, f))
 	}
+	if c != nil && c.Name != "" && c.Zone != "" {
+		_ = PurgeCachedShareCert(state.ShareACMEDir(), c.FQDN())
+	}
 	return nameOK && devOK
 }
 
