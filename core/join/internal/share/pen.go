@@ -78,12 +78,78 @@ func EffectivePenQuery(flagVal string) (query string, fromEnv bool, err error) {
 	return "", false, nil
 }
 
+// HostedOnlyPen describes a pen for which this computer hosts one or more
+// server-key shares without being joined as a personal device.
+type HostedOnlyPen struct {
+	Zone        string
+	LoginServer string
+	Sites       []string
+}
+
+// HostedOnlyPens finds pens with local shares under state.SharesBase() that
+// are not in joined.
+func HostedOnlyPens(joined []PenConn) []HostedOnlyPen {
+	return HostedOnlyPensIn(state.SharesBase(), joined)
+}
+
+// HostedOnlyPensIn finds pens with local shares under sharesBase that are not
+// in joined, sorted deterministically by zone and site name.
+func HostedOnlyPensIn(sharesBase string, joined []PenConn) []HostedOnlyPen {
+	joinedSet := make(map[string]bool, len(joined))
+	for _, p := range joined {
+		joinedSet[p.Zone] = true
+	}
+	byZone := map[string]*HostedOnlyPen{}
+	for _, dir := range state.AllSharesIn(sharesBase, "") {
+		c, err := state.LoadShare(dir)
+		if err != nil || c.Zone == "" || joinedSet[c.Zone] {
+			continue
+		}
+		h, ok := byZone[c.Zone]
+		if !ok {
+			h = &HostedOnlyPen{Zone: c.Zone, LoginServer: c.LoginServer}
+			byZone[c.Zone] = h
+		}
+		if h.LoginServer == "" && c.LoginServer != "" {
+			h.LoginServer = c.LoginServer
+		}
+		if c.Name != "" {
+			h.Sites = append(h.Sites, c.Name)
+		}
+	}
+	out := make([]HostedOnlyPen, 0, len(byZone))
+	for _, h := range byZone {
+		sort.Strings(h.Sites)
+		out = append(out, *h)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Zone < out[j].Zone })
+	return out
+}
+
+func formatHostedOnlySummary(h HostedOnlyPen) string {
+	if len(h.Sites) == 0 {
+		return h.Zone
+	}
+	return fmt.Sprintf("%s (hosting: %s)", h.Zone, strings.Join(h.Sites, ", "))
+}
+
 // ResolvePenConn picks a single joined pen using --pen, HOGMAN_PEN, sole pen,
 // or an interactive TTY picker when multiple pens are installed.
 func ResolvePenConn(pens []PenConn, want string, u *ui.UI) (*PenConn, error) {
+	return ResolvePenConnWithHosted(pens, nil, want, u)
+}
+
+// ResolvePenConnWithHosted picks a single joined pen and explains hosted-only
+// pens (pens that only have local server-key shares on this computer) without
+// ever reusing a site's server key for a new site.
+func ResolvePenConnWithHosted(pens []PenConn, hostedOnly []HostedOnlyPen, want string, u *ui.UI) (*PenConn, error) {
 	sorted := make([]PenConn, len(pens))
 	copy(sorted, pens)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Zone < sorted[j].Zone })
+
+	sortedHosted := make([]HostedOnlyPen, len(hostedOnly))
+	copy(sortedHosted, hostedOnly)
+	sort.Slice(sortedHosted, func(i, j int) bool { return sortedHosted[i].Zone < sortedHosted[j].Zone })
 
 	query, fromEnv, err := EffectivePenQuery(want)
 	if err != nil {
@@ -103,14 +169,37 @@ func ResolvePenConn(pens []PenConn, want string, u *ui.UI) (*PenConn, error) {
 			}
 			return &matches[0], nil
 		case 0:
+			var hostedMatches []HostedOnlyPen
+			for _, h := range sortedHosted {
+				if link.PenMatchesQuery(h.Zone, h.LoginServer, query) {
+					hostedMatches = append(hostedMatches, h)
+				}
+			}
+			if len(hostedMatches) == 1 {
+				z := hostedMatches[0].Zone
+				return nil, link.Errorf("this computer only hosts sites for %s (not joined as a personal device).\n"+
+					"  Each hosted site needs its own one-time command: open https://home.%s → Add a site → On another computer, and paste the command it gives you.",
+					z, z)
+			}
+			if len(hostedMatches) > 1 {
+				zs := make([]string, len(hostedMatches))
+				for i, h := range hostedMatches {
+					zs[i] = h.Zone
+				}
+				return nil, link.Errorf("this computer only hosts sites for %s (not joined as a personal device).\n"+
+					"  Each hosted site needs its own one-time command: open that pen's home page → Add a site → On another computer, and paste the command it gives you.",
+					strings.Join(zs, ", "))
+			}
 			if len(sorted) == 0 {
-				return nil, link.Errorf("this computer is not on %s (no pens installed)", query)
+				return nil, link.Errorf("this computer isn't joined to %s (no joined pens).\n"+
+					"  To host a site on another pen without joining this computer, open that pen's home page → Add a site → On another computer.", query)
 			}
 			zs := make([]string, len(sorted))
 			for i, p := range sorted {
 				zs[i] = p.Zone
 			}
-			return nil, link.Errorf("this computer is not on %s (installed pens: %s)", query, strings.Join(zs, ", "))
+			return nil, link.Errorf("this computer isn't joined to %s (joined pens: %s).\n"+
+				"  To host a site on another pen without joining this computer, open that pen's home page → Add a site → On another computer.", query, strings.Join(zs, ", "))
 		default:
 			zs := make([]string, len(matches))
 			for i, p := range matches {
@@ -122,17 +211,38 @@ func ResolvePenConn(pens []PenConn, want string, u *ui.UI) (*PenConn, error) {
 
 	switch len(sorted) {
 	case 0:
-		return nil, link.Errorf("this computer is not on a pen yet. Join first (hogman '<link>'),\n  or share with a server link: hogman share <name> <target> '<server link>'")
+		msg := "this computer isn't joined to a pen as a personal device yet.\n" +
+			"  To host a site on a pen, open that pen's home page → Add a site → On another computer, and paste the command it gives you."
+		if len(sortedHosted) > 0 {
+			parts := make([]string, 0, len(sortedHosted))
+			for _, h := range sortedHosted {
+				parts = append(parts, formatHostedOnlySummary(h))
+			}
+			msg += "\n  Hosted-only pens here: " + strings.Join(parts, "; ") + " — each new site needs its own command from that pen's home page."
+		}
+		return nil, link.Errorf("%s", msg)
 	case 1:
 		return &sorted[0], nil
 	}
 
 	if u.IsTerminal() {
-		u.Say("This computer is on more than one pen:")
+		u.Say("This computer is joined to these pens:")
 		for i, p := range sorted {
 			u.Say("  %d) %s", i+1, p.Zone)
 		}
-		ans := strings.TrimSpace(u.Ask(fmt.Sprintf("  Choose a pen [1-%d]: ", len(sorted))))
+		if len(sortedHosted) > 0 {
+			u.Say("")
+			u.Say("Other pens this computer only hosts sites for (each site needs its own command):")
+			for _, h := range sortedHosted {
+				u.Say("  - %s", formatHostedOnlySummary(h))
+			}
+		}
+		u.Say("")
+		u.Say("Want this site on another pen? Open that pen's home page → Add a site → On another computer, and paste the command it gives you.")
+		ans := strings.TrimSpace(u.Ask(fmt.Sprintf("  Choose a pen [1-%d] (Enter to cancel): ", len(sorted))))
+		if ans == "" {
+			return nil, link.Errorf("cancelled")
+		}
 		idx, err := strconv.Atoi(ans)
 		if err != nil || idx < 1 || idx > len(sorted) {
 			return nil, link.Errorf("cancelled: choose a number between 1 and %d (or pass --pen <name>)", len(sorted))
