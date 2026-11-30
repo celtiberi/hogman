@@ -87,6 +87,15 @@ func TestMeshCSRFProtection(t *testing.T) {
 		{"DELETE", "/api/devices/" + strconv.FormatInt(bobSrv.ID, 10), ``, map[string]string{
 			"Sec-Fetch-Site": "same-site",
 		}},
+		{"DELETE", "/api/device-keys/1", ``, map[string]string{
+			"Sec-Fetch-Site": "same-site",
+		}},
+		{"DELETE", "/api/device-keys/1", ``, map[string]string{
+			"Origin": "https://bob.bobo.hogman",
+		}},
+		{"GET", "/api/device-keys", ``, map[string]string{
+			"Sec-Fetch-Site": "same-site",
+		}},
 	}
 	for _, tc := range cases403 {
 		rec := doMeshReq(h, tc.method, tc.path, "100.64.0.10", tc.body, tc.hdrs)
@@ -232,7 +241,7 @@ func TestMeshServerDeviceRestricted(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
 		t.Fatal(err)
 	}
-	for _, hidden := range []string{"devices", "names", "invites"} {
+	for _, hidden := range []string{"devices", "pending_device_keys", "device_key_ttl_seconds", "names", "invites"} {
 		if _, exists := me[hidden]; exists {
 			t.Fatalf("server GET /api/me should omit %q, got %v", hidden, me)
 		}
@@ -249,8 +258,11 @@ func TestMeshServerDeviceRestricted(t *testing.T) {
 	// Server device owned by owner must be denied all admin and mutating endpoints.
 	denied := []struct{ method, path, body string }{
 		{"GET", "/api/admin/members", ""},
+		{"GET", "/api/admin/device-keys", ""},
 		{"POST", "/api/admin/members/bob/role", `{"role":"owner"}`},
 		{"POST", "/api/devices", `{"kind":"personal"}`},
+		{"GET", "/api/device-keys", ""},
+		{"DELETE", "/api/device-keys/1", ""},
 		{"POST", "/api/names", `{"name":"x","device_id":1}`}, // not itself
 		{"POST", "/api/invites", `{}`},
 		{"DELETE", "/api/devices/1", ""},

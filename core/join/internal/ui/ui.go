@@ -150,7 +150,7 @@ func (u *UI) ReadJoinLink(fromStdin bool, stdin io.Reader) (string, error) {
 		if len(b) > MaxStdinLinkBytes {
 			return "", link.Errorf("join link on stdin exceeds %d KiB limit", MaxStdinLinkBytes>>10)
 		}
-		raw := strings.TrimSpace(string(b))
+		raw := strings.TrimSpace(strings.TrimPrefix(string(b), "\uFEFF"))
 		if raw == "" {
 			return "", link.Errorf("no join link received on stdin")
 		}

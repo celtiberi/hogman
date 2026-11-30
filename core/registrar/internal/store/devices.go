@@ -10,14 +10,17 @@ import (
 // ------------------------------------------------------------ device keys --
 
 type DeviceKey struct {
-	ID        int64
-	MemberID  int64
-	Kind      string
-	HSKeyID   string
-	ExpiresAt int64
-	UsedAt    *int64
-	RevokedAt *int64
-	BypassCap bool
+	ID         int64
+	MemberID   int64
+	Member     string
+	MemberRole string
+	Kind       string
+	HSKeyID    string
+	CreatedAt  int64
+	ExpiresAt  int64
+	UsedAt     *int64
+	RevokedAt  *int64
+	BypassCap  bool
 }
 
 func (s *Store) InsertDeviceKey(k *DeviceKey) error {
@@ -105,6 +108,7 @@ func (s *Store) InsertDeviceKeyCappedAudited(k *DeviceKey, maxDevices, maxOpenFo
 			return err
 		}
 		k.ID, _ = res.LastInsertId()
+		k.CreatedAt = ts
 		if audit != nil {
 			if err := insertAuditTx(ctx, c, ts, *audit); err != nil {
 				return err
@@ -160,33 +164,120 @@ func (s *Store) HasJoined(memberID int64) (bool, error) {
 	return n > 0, err
 }
 
+// MarkDeviceKeyUsed marks a device key used iff it is still neither used nor
+// revoked, preventing a cancelled key from ever transitioning to used.
 func (s *Store) MarkDeviceKeyUsed(id int64) error {
-	_, err := s.db.Exec(`UPDATE device_keys SET used_at = ? WHERE id = ? AND used_at IS NULL`, s.unixNow(), id)
-	return err
+	return withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		res, err := c.ExecContext(ctx, `UPDATE device_keys SET used_at = ?
+			WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL`, s.unixNow(), id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
+			return nil
+		}
+		var usedAt, revokedAt sql.NullInt64
+		if err := c.QueryRowContext(ctx, `SELECT used_at, revoked_at FROM device_keys WHERE id = ?`, id).Scan(&usedAt, &revokedAt); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if revokedAt.Valid {
+			return ErrDeviceKeyAlreadyRevoked
+		}
+		return ErrDeviceKeyAlreadyUsed
+	})
 }
 
-// OpenDeviceKeys returns keys of a member that are unused, unrevoked and unexpired.
-func (s *Store) OpenDeviceKeys(memberID int64) ([]*DeviceKey, error) {
-	rows, err := s.db.Query(`SELECT id, member_id, kind, hs_key_id, expires_at FROM device_keys
-		WHERE member_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`, memberID, s.unixNow())
+const deviceKeyCols = `dk.id, dk.member_id, m.handle, m.role, dk.kind, dk.hs_key_id, dk.created_at, dk.expires_at, dk.used_at, dk.revoked_at, dk.bypass_cap`
+const deviceKeyFrom = ` FROM device_keys dk JOIN members m ON m.id = dk.member_id `
+
+func scanDeviceKey(r interface{ Scan(...any) error }) (*DeviceKey, error) {
+	var k DeviceKey
+	var bypass int
+	err := r.Scan(&k.ID, &k.MemberID, &k.Member, &k.MemberRole, &k.Kind, &k.HSKeyID, &k.CreatedAt, &k.ExpiresAt, &k.UsedAt, &k.RevokedAt, &bypass)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	k.BypassCap = bypass != 0
+	return &k, err
+}
+
+func (s *Store) DeviceKeyByID(id int64) (*DeviceKey, error) {
+	return scanDeviceKey(s.db.QueryRow(`SELECT `+deviceKeyCols+deviceKeyFrom+`WHERE dk.id = ?`, id))
+}
+
+func (s *Store) queryOpenDeviceKeys(where string, args ...any) ([]*DeviceKey, error) {
+	rows, err := s.db.Query(`SELECT `+deviceKeyCols+deviceKeyFrom+where+` ORDER BY dk.id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*DeviceKey
 	for rows.Next() {
-		var k DeviceKey
-		if err := rows.Scan(&k.ID, &k.MemberID, &k.Kind, &k.HSKeyID, &k.ExpiresAt); err != nil {
+		k, err := scanDeviceKey(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, &k)
+		out = append(out, k)
 	}
 	return out, rows.Err()
 }
 
+// OpenDeviceKeys returns keys of a member that are unused, unrevoked and unexpired.
+func (s *Store) OpenDeviceKeys(memberID int64) ([]*DeviceKey, error) {
+	return s.queryOpenDeviceKeys(`WHERE dk.member_id = ? AND dk.used_at IS NULL AND dk.revoked_at IS NULL AND dk.expires_at > ?`, memberID, s.unixNow())
+}
+
+// AllOpenDeviceKeys returns all unused, unrevoked, unexpired device keys across the pen.
+func (s *Store) AllOpenDeviceKeys() ([]*DeviceKey, error) {
+	return s.queryOpenDeviceKeys(`WHERE dk.used_at IS NULL AND dk.revoked_at IS NULL AND dk.expires_at > ?`, s.unixNow())
+}
+
 func (s *Store) RevokeDeviceKey(id int64) error {
-	_, err := s.db.Exec(`UPDATE device_keys SET revoked_at = ? WHERE id = ?`, s.unixNow(), id)
+	_, err := s.db.Exec(`UPDATE device_keys SET revoked_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL`, s.unixNow(), id)
 	return err
+}
+
+// CommitCancelDeviceKey atomically marks an open device key revoked and writes
+// its audit entry inside BEGIN IMMEDIATE. If a concurrent join already marked
+// the key used (or the key was already revoked, expired, or missing), no row or
+// audit entry is written and a typed sentinel error is returned.
+func (s *Store) CommitCancelDeviceKey(id int64, audit AuditRecord) error {
+	return withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		ts := s.unixNow()
+		res, err := c.ExecContext(ctx, `UPDATE device_keys SET revoked_at = ?
+			WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`, ts, id, ts)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
+			return insertAuditTx(ctx, c, ts, audit)
+		}
+		var expiresAt int64
+		var usedAt, revokedAt sql.NullInt64
+		if err := c.QueryRowContext(ctx, `SELECT expires_at, used_at, revoked_at FROM device_keys WHERE id = ?`, id).Scan(&expiresAt, &usedAt, &revokedAt); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		switch {
+		case usedAt.Valid:
+			return ErrDeviceKeyAlreadyUsed
+		case revokedAt.Valid:
+			return ErrDeviceKeyAlreadyRevoked
+		default:
+			return ErrDeviceKeyExpired
+		}
+	})
 }
 
 // ---------------------------------------------------------------- devices --
@@ -310,17 +401,34 @@ func (s *Store) EnrollDeviceCappedAudited(d *Device, keyID int64, maxDevices, ow
 			}
 		}
 		ts := s.unixNow()
+		if keyID > 0 {
+			res, err := c.ExecContext(ctx, `UPDATE device_keys SET used_at = ?
+				WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL`, ts, keyID)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n != 1 {
+				var usedAt, revokedAt sql.NullInt64
+				if qerr := c.QueryRowContext(ctx, `SELECT used_at, revoked_at FROM device_keys WHERE id = ?`, keyID).Scan(&usedAt, &revokedAt); qerr != nil {
+					if errors.Is(qerr, sql.ErrNoRows) {
+						return ErrNotFound
+					}
+					return qerr
+				}
+				if revokedAt.Valid {
+					return ErrDeviceKeyAlreadyRevoked
+				}
+				return ErrDeviceKeyAlreadyUsed
+			}
+		}
 		res, err := c.ExecContext(ctx, `INSERT INTO devices (member_id, kind, hs_node_id, node_key, machine_key, name, ipv4, ipv6, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
 			d.MemberID, d.Kind, d.HSNodeID, d.NodeKey, d.MachineKey, d.Name, d.IPv4, d.IPv6, ts)
 		if err != nil {
 			return err
 		}
 		d.ID, _ = res.LastInsertId()
-		if keyID > 0 {
-			if _, err := c.ExecContext(ctx, `UPDATE device_keys SET used_at = ? WHERE id = ? AND used_at IS NULL`, ts, keyID); err != nil {
-				return err
-			}
-		}
 		if auditFn != nil {
 			if err := insertAuditTx(ctx, c, ts, auditFn(d.ID)); err != nil {
 				return err

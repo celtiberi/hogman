@@ -13,6 +13,9 @@ func TestConfigWithDefaults(t *testing.T) {
 	if got.MaxDevices != DefaultMaxDevices {
 		t.Errorf("MaxDevices = %d, want %d", got.MaxDevices, DefaultMaxDevices)
 	}
+	if got.DeviceKeyTTL != DefaultDeviceKeyTTL {
+		t.Errorf("DeviceKeyTTL = %v, want %v", got.DeviceKeyTTL, DefaultDeviceKeyTTL)
+	}
 	if got.MaxOpenDeviceKeys != defaultMaxOpenDeviceKeys {
 		t.Errorf("MaxOpenDeviceKeys = %d, want %d", got.MaxOpenDeviceKeys, defaultMaxOpenDeviceKeys)
 	}

@@ -38,7 +38,7 @@ func TestStartShAutoUpdateAndJoinBehavior(t *testing.T) {
 	binFile := fmt.Sprintf("hogman-%s-%s", strings.TrimSpace(string(osOut)), strings.TrimSpace(string(archOut)))
 
 	tmp := t.TempDir()
-	fakeBinBody := "#!/bin/sh\necho \"FAKE_HOGMAN_ARGS:$*\"\n"
+	fakeBinBody := "#!/bin/sh\necho \"FAKE_HOGMAN_ARGS:$*\"\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--link-stdin\" ]; then\n    IFS= read -r line || true\n    echo \"FAKE_HOGMAN_STDIN:$line\"\n  fi\ndone\n"
 	sumBytes := sha256.Sum256([]byte(fakeBinBody))
 	sumHex := hex.EncodeToString(sumBytes[:])
 	sumsBody := fmt.Sprintf("%s  %s\n", sumHex, binFile)
@@ -239,6 +239,75 @@ esac
 		out, _, err = runStart(roHome, []string{"HOGMAN_EXPECTED_HOST=pen2.gate.example.com"}, "https://pen2.gate.example.com/join#t=rotest")
 		if err == nil || !strings.Contains(out, "could not write") {
 			t.Fatalf("case 8 (read-only HOME) should fail with write error, err=%v out=%s", err, out)
+		}
+	}
+
+	// 9. --link-stdin on an existing-pen machine must NOT hijack into update; fails cleanly without /dev/tty.
+	out, curlLog, err = runStart(home1, []string{"HOGMAN_EXPECTED_HOST=pen1.gate.example.com"}, "--link-stdin", "share", "media", "8096")
+	if err == nil || !strings.Contains(out, "no terminal to ask for your setup link") || curlLog != "" {
+		t.Fatalf("case 9a (--link-stdin non-tty) should prompt without curling or updating, err=%v curlLog=%q out=%s", err, curlLog, out)
+	}
+
+	// 9b. --link-stdin with a controlling terminal reads link from /dev/tty and passes it via stdin to hogman (never in argv).
+	if py, pyErr := exec.LookPath("python3"); pyErr == nil {
+		ptyHelper := `import os, pty, select, subprocess, sys, time
+master, slave = pty.openpty()
+proc = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, close_fds=True, start_new_session=True)
+os.close(slave)
+buf = bytearray()
+sent = False
+deadline = time.time() + 10.0
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if not sent and b"Paste your setup link" in buf:
+            os.write(master, b"k=ptykey99&for=share\n")
+            sent = True
+    if proc.poll() is not None:
+        while True:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if not r:
+                break
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+        break
+os.close(master)
+sys.stdout.buffer.write(buf)
+sys.exit(proc.wait())
+`
+		curlLog := filepath.Join(home1, "curl-pty.log")
+		_ = os.Remove(curlLog)
+		cmd := exec.Command(py, "-c", ptyHelper, "/bin/sh", scriptPath, "--link-stdin", "share", "media", "8096")
+		cmd.Env = append(os.Environ(),
+			"HOME="+home1,
+			"XDG_CONFIG_HOME="+filepath.Join(home1, ".config"),
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"FAKE_DL_DIR="+dlDir,
+			"FAKE_CURL_LOG="+curlLog,
+			"HOGMAN_EXPECTED_HOST=pen1.gate.example.com",
+		)
+		ptyOut, ptyErr := cmd.CombinedOutput()
+		if ptyErr != nil {
+			t.Fatalf("case 9b (--link-stdin pty) failed: err=%v out=%s", ptyErr, string(ptyOut))
+		}
+		got := string(ptyOut)
+		if !strings.Contains(got, "FAKE_HOGMAN_ARGS:share media 8096 --link-stdin") {
+			t.Fatalf("case 9b expected --link-stdin args without secret in argv, got:\n%s", got)
+		}
+		if !strings.Contains(got, "FAKE_HOGMAN_STDIN:https://pen1.gate.example.com/join#k=ptykey99&for=share") {
+			t.Fatalf("case 9b expected expanded link on stdin, got:\n%s", got)
 		}
 	}
 }

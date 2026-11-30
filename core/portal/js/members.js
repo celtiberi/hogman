@@ -273,6 +273,7 @@ const AUDIT_ACTION_LABELS = {
   'invite.revoke': 'invite revoked',
   'invite.redeem': 'invite redeemed',
   'device.key': 'device link created',
+  'device.key_revoke': 'device link cancelled',
   'device.join': 'device joined',
   'device.remove': 'device removed',
   'device.gone': 'device left',

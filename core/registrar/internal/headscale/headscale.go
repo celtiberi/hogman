@@ -99,6 +99,20 @@ func IsAlreadyExpired(err error) bool {
 	return strings.Contains(lower, "auth-key expired") && !strings.Contains(lower, "used")
 }
 
+// IsAlreadyUsed reports that Headscale refused to expire a single-use pre-auth
+// key specifically because it was already used (Headscale 0.29.7
+// ErrSingleUseAuthKeyHasBeenUsed: "auth-key has already been used").
+func IsAlreadyUsed(err error) bool {
+	var he *Error
+	if !errors.As(err, &he) {
+		return false
+	}
+	if he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden {
+		return false
+	}
+	return strings.Contains(strings.ToLower(he.Body), "auth-key has already been used")
+}
+
 const (
 	// 8 MiB caps memory on malformed responses; GET /api/v1/node averages ~1 KB/node,
 	// so this comfortably covers pens up to several thousand nodes.

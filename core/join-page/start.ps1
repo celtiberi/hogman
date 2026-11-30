@@ -16,6 +16,7 @@
 # cleanly from curl.exe regardless of console codepage.
 param(
     [string]$ExpectedHost = "",
+    [switch]$LinkStdin,
     [Parameter(Position = 0)]
     [string]$Link = "",
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -163,7 +164,7 @@ function Download-AndInstall([string]$CurlExe, [string]$Arch, [string]$FileName,
     }
 }
 
-function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [string]$LinkArg, [string[]]$ExtraArgs) {
+function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$LinkStdinArg, [string]$LinkArg, [string[]]$ExtraArgs) {
     $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
     if (-not $curlCmd) {
         Die "curl.exe is required (included in Windows 10 1803+ and Windows 11)"
@@ -219,11 +220,17 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [string
     }
 
     $link = $LinkArg
+    if ($LinkStdinArg) {
+        if (-not [string]::IsNullOrEmpty($LinkArg)) {
+            $ExtraArgs = @($LinkArg) + @($ExtraArgs)
+        }
+        $link = ""
+    }
 
-    # If run with no link on a machine that already has pens (and not explicitly
-    # pinned to a brand-new pen host via -ExpectedHost / HOGMAN_EXPECTED_HOST),
+    # If run with no link or extra args on a machine that already has pens (and not
+    # explicitly pinned to a brand-new pen host via -ExpectedHost / HOGMAN_EXPECTED_HOST),
     # install hogman.exe and run `hogman.exe update` instead of asking for an invite link (I-9).
-    if ([string]::IsNullOrWhiteSpace($link) -and $hasPens -and ([string]::IsNullOrWhiteSpace($expected) -or $hostInPens)) {
+    if ((-not $LinkStdinArg) -and [string]::IsNullOrWhiteSpace($link) -and ($ExtraArgs.Count -eq 0) -and $hasPens -and ([string]::IsNullOrWhiteSpace($expected) -or $hostInPens)) {
         Say "* Existing Hogman pen(s) found on this computer -- installing $destPath and running update"
         $installed = $false
         if (-not [string]::IsNullOrWhiteSpace($expected)) {
@@ -267,10 +274,20 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [string
     }
 
     if ([string]::IsNullOrWhiteSpace($link)) {
-        if (-not (Have-InteractiveConsole)) {
-            Die "no terminal to ask for your invite link on; pass the link on the command line"
+        if ($LinkStdinArg) {
+            if ([Console]::IsInputRedirected) {
+                $link = [Console]::In.ReadToEnd()
+            } elseif (Have-InteractiveConsole) {
+                $link = Read-Host "Paste your setup link (the full link, including everything after the #)"
+            } else {
+                Die "no terminal to ask for your setup link on; run hogman.exe share ... --link-stdin with the link on stdin"
+            }
+        } else {
+            if (-not (Have-InteractiveConsole)) {
+                Die "no terminal to ask for your invite link on; pass the link on the command line"
+            }
+            $link = Read-Host "Paste your invite link (the full link you were sent, including everything after the #)"
         }
-        $link = Read-Host "Paste your invite link (the full link you were sent, including everything after the #)"
         if ([string]::IsNullOrWhiteSpace($link)) {
             Die "no link given"
         }
@@ -318,7 +335,28 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [string
     }
 
     $global:LASTEXITCODE = 0
-    if ($ExtraArgs.Count -gt 0) {
+    if ($LinkStdinArg) {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $prevOutputEncoding = $OutputEncoding
+        $prevConsoleInputEncoding = $null
+        $OutputEncoding = $utf8NoBom
+        try {
+            $prevConsoleInputEncoding = [Console]::InputEncoding
+            [Console]::InputEncoding = $utf8NoBom
+        } catch {}
+        try {
+            if ($ExtraArgs.Count -gt 0) {
+                $link | & $destPath @ExtraArgs "--link-stdin"
+            } else {
+                $link | & $destPath "--link-stdin"
+            }
+        } finally {
+            $OutputEncoding = $prevOutputEncoding
+            if ($null -ne $prevConsoleInputEncoding) {
+                try { [Console]::InputEncoding = $prevConsoleInputEncoding } catch {}
+            }
+        }
+    } elseif ($ExtraArgs.Count -gt 0) {
         & $destPath @ExtraArgs $link
     } else {
         & $destPath $link
@@ -328,7 +366,7 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [string
 
 $runState = @{ ExitCode = 0 }
 try {
-    Invoke-HogmanStart -State $runState -ExpectedHostArg $ExpectedHost -LinkArg $Link -ExtraArgs $HogmanArgs
+    Invoke-HogmanStart -State $runState -ExpectedHostArg $ExpectedHost -LinkStdinArg ([bool]$LinkStdin) -LinkArg $Link -ExtraArgs $HogmanArgs
 } catch [System.OperationCanceledException] {
     [Console]::Error.WriteLine("")
     [Console]::Error.WriteLine("ERROR: $($_.Exception.Message)")

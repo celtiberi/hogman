@@ -26,6 +26,9 @@ func (s *Service) SetCoreIP(ip string) { s.cfg.CoreIP = ip }
 // MembersCanInvite reports whether plain members are allowed to mint member invites.
 func (s *Service) MembersCanInvite() bool { return s.cfg.MembersCanInvite }
 
+// DeviceKeyTTL returns the configured default lifetime for single-use device keys.
+func (s *Service) DeviceKeyTTL() time.Duration { return s.cfg.DeviceKeyTTL }
+
 // Config returns a copy of the service's normalized configuration.
 func (s *Service) Config() Config { return s.cfg }
 

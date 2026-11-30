@@ -140,7 +140,7 @@ func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 		CoreIP:            coreIP,
 		Theme:             env("THEME", ""),
 		InviteTTL:         durEnv("INVITE_TTL", 7*24*time.Hour),
-		DeviceKeyTTL:      durEnv("DEVICE_KEY_TTL", time.Hour),
+		DeviceKeyTTL:      durEnv("DEVICE_KEY_TTL", registrar.DefaultDeviceKeyTTL),
 		MembersCanInvite:  env("MEMBERS_CAN_INVITE", "false") == "true",
 		MaxMembers:        positiveIntEnv("MAX_MEMBERS", registrar.DefaultMaxMembers),
 		MaxDevices:        positiveIntEnv("MAX_DEVICES", registrar.DefaultMaxDevices),

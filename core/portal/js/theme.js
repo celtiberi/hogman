@@ -19,34 +19,34 @@ export function applyWorkTheme(doc) {
   $('audit-intro').textContent = 'Audit log of member onboarding, offboarding, role changes, device enrollments, and bridged services in this pen.';
   $('status-pill-text').textContent = 'Connected to private network \u00b7 HTTPS only';
 
-  $('sites-host-link').textContent = 'Bridge a device or app \u2193';
-  $('sites-empty').replaceChildren(
-    doc.createTextNode('No bridged devices or apps yet. Follow the '),
-    Object.assign(doc.createElement('a'), {
-      href: 'https://work.hogman.network/docs/share.html',
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      textContent: 'Bridging guide',
-    }),
-    doc.createTextNode(' to bridge an existing LAN controller or internal web app into this pen.')
-  );
+  $('sites-host-link').textContent = '+ Add a bridge or app \u2193';
+  $('sites-empty').textContent = 'No bridged devices or apps yet. Use Add a site or bridge below to put a LAN controller or internal web app into this pen.';
 
-  $('device-card-hint').textContent = 'Generate a one-time link for another workstation (works once, expires in 1 hour). Use Get a share link for an always-on on-site bridge computer such as a Raspberry Pi or mini PC.';
-  $('phone-line').hidden = true;
+  if ($('device-card-title')) {
+    $('device-card-title').textContent = 'Add another workstation';
+  }
+  if ($('device-card-host-tip')) {
+    $('device-card-host-tip').replaceChildren(
+      doc.createTextNode('Want to bridge equipment from a Raspberry Pi or mini PC instead? Use '),
+      Object.assign(doc.createElement('a'), {
+        href: '#host',
+        textContent: 'Add a site or bridge',
+      }),
+      doc.createTextNode(' above.'),
+    );
+  }
   $('invite-note').placeholder = 'Who is it for? (e.g. Jordan \u2014 HVAC contractor, Store North)';
 
   $('herd-title').textContent = 'Members';
   $('herd-intro').textContent = 'Everyone with access to this pen. Suspending cuts off all their devices in ~2 seconds and is reversible. Removing ends membership permanently and retires their handle and site names.';
   $('herd-recovery').textContent = 'Someone lost every enrolled device? There is no account recovery: issue a new invite, restore their role, then remove the old account (demote an old owner to admin first).';
 
-  $('host-title').textContent = 'Bridge equipment or host an app';
-  $('host-guide-link').textContent = 'Read the bridging guide \u2192';
+  $('host-title').textContent = 'Add a site or bridge';
+  $('host-guide-link').textContent = 'Bridging guide \u2192';
   $('host-guide-link').href = 'https://work.hogman.network/docs/share.html';
-  $('host-intro').textContent = 'Bridge an existing LAN controller (plain HTTP is fine on the LAN) or an internal web app into this pen over standard HTTPS (port 443). Read the bridging guide for step-by-step instructions on workstations, dedicated on-site bridge machines, and private site names.';
+  $('host-intro').textContent = 'Bridge an existing LAN controller (plain HTTP is fine on the LAN) or an internal web app into this pen over standard HTTPS (port 443).';
   $('host-hint-ctlog').replaceChildren(
-    doc.createTextNode('Bridged site names appear in public certificate logs (traffic stays private) — see the guide for '),
-    Object.assign(doc.createElement('code'), { textContent: '--private-name' }),
-    doc.createTextNode('. A pen hides devices from the internet; it does not patch firmware.')
+    doc.createTextNode('Bridged site names appear in public certificate logs (traffic stays private) \u2014 check "Use a private random name" above if you want a random hostname. A pen hides devices from the internet; it does not patch firmware.'),
   );
 
   $('foot-tagline').textContent = 'Hogman for Work \u00b7 Open source (AGPL-3.0)';

@@ -332,6 +332,10 @@ export function buildStartCommand(host, cleanLink, args = '') {
   return `curl -fsSL --proto '=https' --proto-redir '=https' https://${host}/start | HOGMAN_EXPECTED_HOST='${host}' sh -s -- ${quoted}${args ? ' ' + args : ''}`;
 }
 
+export function buildStartStdinCommand(host, args = '') {
+  return `curl -fsSL --proto '=https' --proto-redir '=https' https://${host}/start | HOGMAN_EXPECTED_HOST='${host}' sh -s -- --link-stdin${args ? ' ' + args : ''}`;
+}
+
 export function buildManualCommand(host, cleanLink, verb = '') {
   const quoted = quotePosixLiteral(cleanLink);
   return `curl -fsSL --proto '=https' --proto-redir '=https' -o hogman "https://${host}/join/dl/hogman-$(uname -s)-$(uname -m)" && chmod +x hogman && ./hogman ${verb}${quoted}`;
@@ -348,6 +352,11 @@ export function buildWindowsStartCommand(host, cleanLink, args = []) {
   const linkArg = compactLinkArg(host, cleanLink);
   const extra = args.length ? ' ' + args.map(formatWinArgToken).join(' ') : '';
   return `$s = curl.exe -fsSL --proto '=https' --proto-redir '=https' 'https://${host}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -ExpectedHost '${host}' ${quotePowerShellArg(linkArg)}${extra} }`;
+}
+
+export function buildWindowsStartStdinCommand(host, args = []) {
+  const extra = args.length ? ' ' + args.map(formatWinArgToken).join(' ') : '';
+  return `$s = curl.exe -fsSL --proto '=https' --proto-redir '=https' 'https://${host}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -ExpectedHost '${host}' -LinkStdin${extra} }`;
 }
 
 export function buildWindowsManualCommand(host, cleanLink, verb = '') {
@@ -379,8 +388,10 @@ export function buildJoinCommands({ host, cleanLink, forShare = false, isWork = 
       ok: true,
       errors: {},
       startCmd: buildStartCommand(host, cleanLink, ''),
+      startStdinCmd: buildStartStdinCommand(host, ''),
       manualCmd: buildManualCommand(host, cleanLink, ''),
       winStartCmd: buildWindowsStartCommand(host, cleanLink, []),
+      winStartStdinCmd: buildWindowsStartStdinCommand(host, []),
       winManualCmd: buildWindowsManualCommand(host, cleanLink, ''),
     };
   }
@@ -393,8 +404,10 @@ export function buildJoinCommands({ host, cleanLink, forShare = false, isWork = 
       ok: false,
       errors: built.errors,
       startCmd: '',
+      startStdinCmd: '',
       manualCmd: '',
       winStartCmd: '',
+      winStartStdinCmd: '',
       winManualCmd: '',
     };
   }
@@ -405,8 +418,10 @@ export function buildJoinCommands({ host, cleanLink, forShare = false, isWork = 
     errors: {},
     normalized: built.normalized,
     startCmd: buildStartCommand(host, cleanLink, built.unixArgs),
+    startStdinCmd: buildStartStdinCommand(host, built.unixArgs),
     manualCmd: buildManualCommand(host, cleanLink, `${built.unixArgs} `),
     winStartCmd: buildWindowsStartCommand(host, cleanLink, psArgs),
+    winStartStdinCmd: buildWindowsStartStdinCommand(host, psArgs),
     winManualCmd: buildWindowsManualCommand(host, cleanLink, winVerb),
   };
 }
