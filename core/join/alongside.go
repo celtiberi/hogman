@@ -299,7 +299,7 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 	if !o.noSystemProxy && !nativehost.ExtensionRecentlySeen(state.ConfigBase(), 7*24*time.Hour) {
 		if sys := platform.DetectSystemProxyState(pens); sys.VPNOverride {
 			u.Say("  ! VPN active (%s): macOS hides automatic proxy settings while a VPN is connected.", sys.VPNInterface)
-			u.Say("    Install the Hogman browser extension (%s; Firefox: coming soon), then open its popup and turn on %s to browse pen sites with your VPN on (Safari requires pausing the VPN).", platform.ChromeExtensionStoreURL, n.Zone)
+			u.Say("    Install the Hogman browser extension (Chrome: %s | Firefox: %s), then open its popup and turn on %s to browse pen sites with your VPN on (Safari requires pausing the VPN).", platform.ChromeExtensionStoreURL, platform.FirefoxExtensionStoreURL, n.Zone)
 		}
 	}
 	for _, line := range joinSummaryCLILines(runtime.GOOS, cfg.ProxyURL(), n.Zone) {

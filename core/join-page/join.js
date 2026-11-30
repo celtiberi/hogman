@@ -1,6 +1,7 @@
 import { buildJoinCommands, parseJoinHash } from './commands.js';
 
 const CHROME_EXTENSION_URL = 'https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk';
+const FIREFOX_EXTENSION_URL = 'https://addons.mozilla.org/firefox/addon/hogman/';
 
 function replaceLinks(doc, container, items, sep) {
   if (!container) return;
@@ -37,35 +38,45 @@ function applyWorkTheme(doc, zone, forShare) {
   ]);
 
   $('vpn-note').replaceChildren(
-    Object.assign(doc.createElement('strong'), { textContent: 'Using a corporate VPN (or WireGuard, ProtonVPN, Mullvad)? ' }),
-    doc.createTextNode('macOS VPN apps override the system automatic proxy while connected. Use the '),
+    Object.assign(doc.createElement('strong'), { textContent: 'Using a corporate VPN (or ProtonVPN, WireGuard)? ' }),
+    doc.createTextNode('macOS VPN apps override the system automatic proxy while connected. Use the Hogman browser extension ('),
     Object.assign(doc.createElement('a'), {
       href: CHROME_EXTENSION_URL,
       target: '_blank',
       rel: 'noopener noreferrer',
-      textContent: 'Hogman browser extension',
+      textContent: 'Chrome Web Store',
     }),
-    doc.createTextNode(' (open its popup and turn on '),
+    doc.createTextNode(' or '),
+    Object.assign(doc.createElement('a'), {
+      href: FIREFOX_EXTENSION_URL,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      textContent: 'Firefox Add-ons',
+    }),
+    doc.createTextNode(' \u2014 open its popup and turn on '),
     Object.assign(doc.createElement('code'), { textContent: zone }),
-    doc.createTextNode('; Firefox: coming soon), set Firefox\u2019s built-in '),
-    Object.assign(doc.createElement('em'), { textContent: 'Automatic proxy configuration URL' }),
-    doc.createTextNode(' to the address printed by '),
-    Object.assign(doc.createElement('code'), { textContent: 'hogman' }),
-    doc.createTextNode(', or pause the VPN while visiting pen dashboards in Safari.')
+    doc.createTextNode('), or pause the VPN while visiting pen dashboards in Safari.')
   );
   if ($('win-vpn-note')) {
     $('win-vpn-note').replaceChildren(
-      Object.assign(doc.createElement('strong'), { textContent: 'Using a corporate VPN (or WireGuard, ProtonVPN, Mullvad)? ' }),
-      doc.createTextNode('Use the '),
+      Object.assign(doc.createElement('strong'), { textContent: 'Using a corporate VPN (or ProtonVPN, WireGuard)? ' }),
+      doc.createTextNode('Use the Hogman browser extension ('),
       Object.assign(doc.createElement('a'), {
         href: CHROME_EXTENSION_URL,
         target: '_blank',
         rel: 'noopener noreferrer',
-        textContent: 'Hogman browser extension',
+        textContent: 'Chrome Web Store',
       }),
-      doc.createTextNode(' (open its popup and turn on '),
+      doc.createTextNode(' or '),
+      Object.assign(doc.createElement('a'), {
+        href: FIREFOX_EXTENSION_URL,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        textContent: 'Firefox Add-ons',
+      }),
+      doc.createTextNode(' \u2014 open its popup and turn on '),
       Object.assign(doc.createElement('code'), { textContent: zone }),
-      doc.createTextNode('; Firefox: coming soon), or set Firefox\u2019s built-in '),
+      doc.createTextNode('), or set Firefox\u2019s built-in '),
       Object.assign(doc.createElement('em'), { textContent: 'Automatic proxy configuration URL' }),
       doc.createTextNode(' to the address printed by '),
       Object.assign(doc.createElement('code'), { textContent: 'hogman' }),

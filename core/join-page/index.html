@@ -103,28 +103,38 @@
       </details>
 
       <div class="expect-box">
-        <p class="note-head" id="expect-head">One-time browser setup (Hogman never asks for your Mac or computer password)</p>
+        <p class="note-head" id="expect-head">One-time browser setup (required)</p>
+        <p class="note">Your browser can't open pen sites until you either install the Hogman browser extension (easiest) or set the automatic proxy URL by hand. Hogman never asks for your Mac or computer password.</p>
         <ul class="note">
-          <li id="proxy-note"><strong>Using Chrome, Brave, Edge, Arc, or Vivaldi?</strong>
+          <li id="proxy-note"><strong>Using Chrome, Brave, Edge, Arc, Vivaldi, or Firefox?</strong>
             <div class="ext-btn-row">
               <a class="ext-btn" href="https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk" target="_blank" rel="noopener noreferrer">
                 <img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">
                 <span class="ext-btn-copy">
-                  <span class="ext-btn-title">Install Hogman Extension</span>
+                  <span class="ext-btn-title">Add to Chrome</span>
                   <span class="ext-btn-sub">Chrome Web Store &middot; Chrome, Brave, Edge, Arc, Vivaldi</span>
                 </span>
                 <span class="ext-btn-arrow" aria-hidden="true">&#8599;</span>
               </a>
+              <a class="ext-btn" href="https://addons.mozilla.org/firefox/addon/hogman/" target="_blank" rel="noopener noreferrer">
+                <img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">
+                <span class="ext-btn-copy">
+                  <span class="ext-btn-title">Add to Firefox</span>
+                  <span class="ext-btn-sub">Firefox Add-ons (AMO) &middot; Firefox desktop</span>
+                </span>
+                <span class="ext-btn-arrow" aria-hidden="true">&#8599;</span>
+              </a>
             </div>
-            Then open its popup and turn on <code id="proxy-zone">this pen</code>. No proxy settings needed (works alongside VPNs; store extension covers hosted <code>*.pens.hogman.network</code> pens; Firefox: coming soon). <strong>Other browsers (Safari, custom domains, or no extension):</strong> set your automatic proxy URL once using the <code>http://127.0.0.1:&lt;port&gt;/proxy.pac</code> address printed by <code>hogman</code> (only pen sites use it; normal browsing goes direct):
+            <p class="ext-amo-note">Firefox v0.1.1 passed Mozilla's automated screening; a human review on AMO may still happen.</p>
+            Then open its popup and turn on <code id="proxy-zone">this pen</code>. No proxy settings needed (works alongside VPNs; store extensions cover hosted <code>*.pens.hogman.network</code> pens). <strong>Other browsers (Safari, custom domains, or no extension):</strong> set your automatic proxy URL once using the <code>http://127.0.0.1:&lt;port&gt;/proxy.pac</code> address printed by <code>hogman</code> (only pen sites use it; normal browsing goes direct):
             <br><strong>macOS:</strong> <em>System Settings &rarr; Network &rarr; Wi-Fi (or Ethernet) &rarr; Details&hellip; &rarr; Proxies &rarr; Automatic proxy configuration</em> &rarr; paste the URL &rarr; OK.
-            <br><strong>Linux / Firefox:</strong> Firefox <em>Settings &rarr; Network Settings &rarr; Automatic proxy configuration URL</em> (or GNOME <em>Settings &rarr; Network &rarr; Network Proxy &rarr; Automatic</em>).</li>
+            <br><strong>Linux / Firefox (no extension):</strong> Firefox <em>Settings &rarr; Network Settings &rarr; Automatic proxy configuration URL</em> (or GNOME <em>Settings &rarr; Network &rarr; Network Proxy &rarr; Automatic</em>).</li>
           <li><strong>On a Mac: &ldquo;Allow hogman to find devices on local networks?&rdquo;</strong> Either answer works.
             <strong>Allow</strong> lets your devices in the same home or office talk to each other directly, which is faster.
             <strong>Don't Allow</strong> sends that traffic the long way, over the internet. Nothing on your network is shared with the pen either way.</li>
         </ul>
-        <p class="note vpn-callout" id="vpn-note"><strong>Using a VPN (ProtonVPN, Mullvad, or a work VPN)?</strong> macOS VPN apps override the system proxy while connected.
-          Use the <a href="https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk" target="_blank" rel="noopener noreferrer">Hogman browser extension</a> (open its popup and turn on <code id="vpn-zone">this pen</code>; Firefox: coming soon), set Firefox's built-in <em>Automatic proxy configuration URL</em>, or pause your VPN while visiting pen sites in Safari.</p>
+        <p class="note vpn-callout" id="vpn-note"><strong>Using a VPN (ProtonVPN, WireGuard, or a work VPN)?</strong> macOS VPN apps override the system proxy while connected.
+          Use the Hogman browser extension (<a href="https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk" target="_blank" rel="noopener noreferrer">Chrome Web Store</a> or <a href="https://addons.mozilla.org/firefox/addon/hogman/" target="_blank" rel="noopener noreferrer">Firefox Add-ons</a> — open its popup and turn on <code id="vpn-zone">this pen</code>), or pause your VPN while visiting pen sites in Safari.</p>
       </div>
     </div>
 
@@ -151,26 +161,36 @@
       </details>
 
       <div class="expect-box">
-        <p class="note-head" id="win-expect-head">One-time browser setup (Hogman never asks for Administrator permission)</p>
+        <p class="note-head" id="win-expect-head">One-time browser setup (required)</p>
+        <p class="note">Your browser can't open pen sites until you either install the Hogman browser extension (easiest) or set the automatic proxy URL by hand. Hogman never asks for Administrator permission.</p>
         <ul class="note">
-          <li id="win-proxy-note"><strong>Using Chrome, Edge, Brave, or Vivaldi?</strong>
+          <li id="win-proxy-note"><strong>Using Chrome, Edge, Brave, Vivaldi, or Firefox?</strong>
             <div class="ext-btn-row">
               <a class="ext-btn" href="https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk" target="_blank" rel="noopener noreferrer">
                 <img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">
                 <span class="ext-btn-copy">
-                  <span class="ext-btn-title">Install Hogman Extension</span>
-                  <span class="ext-btn-sub">Chrome Web Store &middot; Chrome, Edge, Brave, Vivaldi</span>
+                  <span class="ext-btn-title">Add to Chrome</span>
+                  <span class="ext-btn-sub">Chrome Web Store &middot; Chrome, Brave, Edge, Arc, Vivaldi</span>
+                </span>
+                <span class="ext-btn-arrow" aria-hidden="true">&#8599;</span>
+              </a>
+              <a class="ext-btn" href="https://addons.mozilla.org/firefox/addon/hogman/" target="_blank" rel="noopener noreferrer">
+                <img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">
+                <span class="ext-btn-copy">
+                  <span class="ext-btn-title">Add to Firefox</span>
+                  <span class="ext-btn-sub">Firefox Add-ons (AMO) &middot; Firefox desktop</span>
                 </span>
                 <span class="ext-btn-arrow" aria-hidden="true">&#8599;</span>
               </a>
             </div>
-            Then open its popup and turn on <code id="win-proxy-zone">this pen</code>. No proxy settings needed (works alongside VPNs; store extension covers hosted <code>*.pens.hogman.network</code> pens; Firefox: coming soon). <strong>Other browsers (Firefox, custom domains, or no extension):</strong> set your automatic proxy URL once using the <code>http://127.0.0.1:&lt;port&gt;/proxy.pac</code> address printed by <code>hogman</code> (only pen sites use it; normal browsing goes direct):
+            <p class="ext-amo-note">Firefox v0.1.1 passed Mozilla's automated screening; a human review on AMO may still happen.</p>
+            Then open its popup and turn on <code id="win-proxy-zone">this pen</code>. No proxy settings needed (works alongside VPNs; store extensions cover hosted <code>*.pens.hogman.network</code> pens). <strong>Other browsers (custom domains, or no extension):</strong> set your automatic proxy URL once using the <code>http://127.0.0.1:&lt;port&gt;/proxy.pac</code> address printed by <code>hogman</code> (only pen sites use it; normal browsing goes direct):
             <br><strong>Windows:</strong> <em>Settings &rarr; Network &amp; internet &rarr; Proxy &rarr; Use setup script &rarr; Set up</em> &rarr; turn on <em>Use setup script</em> &rarr; paste the URL &rarr; Save.
-            <br><strong>Firefox:</strong> <em>Settings &rarr; Network Settings &rarr; Automatic proxy configuration URL</em>.</li>
+            <br><strong>Firefox (no extension):</strong> <em>Settings &rarr; Network Settings &rarr; Automatic proxy configuration URL</em>.</li>
           <li><strong>Windows Firewall &amp; SmartScreen:</strong> If Windows Firewall prompts for <code>hogman.exe</code>, allow it on private networks (or click Cancel — your pen still works through the relay). Because the open-source binary is unsigned today, SmartScreen may ask before running it; you can verify the download against the <a href="/join/dl/SHA256SUMS" target="_blank" rel="noopener noreferrer">SHA-256 checksums</a> first.</li>
         </ul>
-        <p class="note vpn-callout" id="win-vpn-note"><strong>Using a VPN (ProtonVPN, Mullvad, WireGuard, or a work VPN)?</strong>
-          Use the <a href="https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk" target="_blank" rel="noopener noreferrer">Hogman browser extension</a> (open its popup and turn on <code id="win-vpn-zone">this pen</code>; Firefox: coming soon), or set Firefox's built-in <em>Automatic proxy configuration URL</em> to the address printed by <code>hogman</code>.</p>
+        <p class="note vpn-callout" id="win-vpn-note"><strong>Using a VPN (ProtonVPN, WireGuard, or a work VPN)?</strong>
+          Use the Hogman browser extension (<a href="https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk" target="_blank" rel="noopener noreferrer">Chrome Web Store</a> or <a href="https://addons.mozilla.org/firefox/addon/hogman/" target="_blank" rel="noopener noreferrer">Firefox Add-ons</a> — open its popup and turn on <code id="win-vpn-zone">this pen</code>), or set Firefox's built-in <em>Automatic proxy configuration URL</em> to the address printed by <code>hogman</code>.</p>
       </div>
     </div>
 
