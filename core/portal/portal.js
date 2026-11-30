@@ -44,9 +44,25 @@ export function initPortal({
       doc,
       api,
       pressTwice,
+      isWork,
       onAfterDelete: () => load(),
+      onAfterCancelKey: id => handleKeyCancelled(id),
     }, me);
     hostBuilderSection.refresh();
+  };
+
+  const refreshPendingViews = async () => {
+    const tasks = [refreshMeAndDelete()];
+    if (me && me.is_admin) {
+      tasks.push(adminDevicesSection.loadPendingKeys(), auditSection.load());
+    }
+    await Promise.allSettled(tasks);
+  };
+
+  const handleKeyCancelled = async id => {
+    deviceAdder.notifyKeyCancelled(id);
+    hostBuilderSection.notifyKeyCancelled(id);
+    await refreshPendingViews();
   };
 
   const loadDirectory = async () => {
@@ -74,11 +90,11 @@ export function initPortal({
     renderPenDelete({ doc, api, navigate }, me);
   });
 
-  createDeviceLinkAdder({
+  const deviceAdder = createDeviceLinkAdder({
     doc,
     api,
     clipboard,
-    getIsWork: () => isWork,
+    onKeyCreated: () => refreshPendingViews(),
   });
 
   const hostBuilderSection = createHostBuilderSection({
@@ -88,6 +104,7 @@ export function initPortal({
     getMe: () => me,
     getIsWork: () => isWork,
     getCachedSites: () => cachedSites,
+    onKeysChanged: () => refreshPendingViews(),
   });
 
   const invitesSection = createInvitesSection({
@@ -106,6 +123,7 @@ export function initPortal({
     pressTwice,
     getMe: () => me,
     onLoaded: () => refreshOverview(),
+    onAfterCancelKey: id => handleKeyCancelled(id),
     onAfterDelete: async () => {
       await Promise.allSettled([
         refreshMeAndDelete(),

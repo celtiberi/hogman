@@ -167,6 +167,8 @@ func (a *meshAPI) routes() http.Handler {
 	reg("POST /api/pen/delete-token", routePolicy{Role: roleAdmin, AllowRenewOnly: true}, a.handlePenDeleteToken)
 	reg("POST /api/devices", routePolicy{}, a.handleCreateDevice)
 	reg("DELETE /api/devices/{id}", routePolicy{Device: deviceAny}, a.handleDeleteDevice)
+	reg("GET /api/device-keys", routePolicy{}, a.handleListDeviceKeys)
+	reg("DELETE /api/device-keys/{id}", routePolicy{}, a.handleCancelDeviceKey)
 	reg("POST /api/names", routePolicy{Device: deviceAny}, a.handleClaimName)
 	reg("PATCH /api/names/{name}", routePolicy{}, a.handleUpdateNameNote)
 	reg("DELETE /api/names/{name}", routePolicy{Device: deviceAny}, a.handleReleaseName)
@@ -182,6 +184,7 @@ func (a *meshAPI) routes() http.Handler {
 	reg("GET /api/admin/herd", routePolicy{Role: roleAdmin}, a.handleAdminHerd)
 	reg("POST /api/admin/members/{handle}/{action}", routePolicy{Role: roleAdmin}, a.handleAdminMemberAction)
 	reg("GET /api/admin/devices", routePolicy{Role: roleAdmin}, a.handleAdminDevices)
+	reg("GET /api/admin/device-keys", routePolicy{Role: roleAdmin}, a.handleAdminDeviceKeys)
 	reg("GET /api/admin/invites", routePolicy{Role: roleAdmin}, a.handleAdminInvites)
 	reg("GET /api/admin/audit", routePolicy{Role: roleAdmin}, a.handleAdminAudit)
 
@@ -219,9 +222,17 @@ func (a *meshAPI) handleMe(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	act := c.actor()
+	pendingKeys, err := s.ListOpenDeviceKeys(act)
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
 	resp := map[string]any{
-		"member": c.member, "this_device": c.device, "devices": devs, "names": mine,
-		"invites": inviteViews(invs), "zone": s.Zone(),
+		"member": c.member, "this_device": c.device, "devices": devs,
+		"pending_device_keys":    pendingKeys,
+		"device_key_ttl_seconds": int64(s.DeviceKeyTTL().Seconds()),
+		"names":                  mine,
+		"invites":                inviteViews(invs), "zone": s.Zone(),
 		"can_invite": act.IsAdmin() || s.MembersCanInvite(),
 		"is_admin":   act.IsAdmin(), "is_owner": act.IsOwner(),
 		"network": s.NetworkInfo(),
@@ -288,15 +299,17 @@ func (a *meshAPI) handleCreateDevice(w http.ResponseWriter, r *http.Request, c c
 	if !readJSON(w, r, &in) {
 		return
 	}
-	key, exp, err := s.IssueDeviceKey(r.Context(), c.actor(), c.member.Handle, in.Kind)
+	issued, err := s.IssueDeviceKeyRecord(r.Context(), c.actor(), c.member.Handle, in.Kind, registrar.DeviceKeyOptions{})
 	if err != nil {
 		writeError(a.logger, w, err)
 		return
 	}
-	link := s.DeviceLink(key, in.Kind)
+	link := s.DeviceLink(issued.Key, in.Kind)
 	out := map[string]any{
-		"auth_key": key, "expires_at": exp, "login_server": s.LoginServer(),
-		"kind": in.Kind, "join_link": link,
+		"id": issued.ID, "auth_key": issued.Key,
+		"created_at": issued.CreatedAt, "expires_at": issued.ExpiresAt,
+		"login_server": s.LoginServer(),
+		"kind":         in.Kind, "join_link": link,
 	}
 	if svg, err := qrSVG(link); err == nil {
 		out["join_qr_svg"] = svg
@@ -304,6 +317,23 @@ func (a *meshAPI) handleCreateDevice(w http.ResponseWriter, r *http.Request, c c
 		a.logger.Warn("device link QR generation failed", "err", err)
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+func (a *meshAPI) handleListDeviceKeys(w http.ResponseWriter, r *http.Request, c caller) {
+	keys, err := a.svc.ListOpenDeviceKeys(c.actor())
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, keys)
+}
+
+func (a *meshAPI) handleCancelDeviceKey(w http.ResponseWriter, r *http.Request, c caller) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	writeOK(a.logger, w, a.svc.CancelDeviceKey(r.Context(), c.actor(), id))
 }
 
 func (a *meshAPI) handleDeleteDevice(w http.ResponseWriter, r *http.Request, c caller) {
@@ -596,6 +626,15 @@ func (a *meshAPI) handleAdminDevices(w http.ResponseWriter, r *http.Request, c c
 		out = append(out, DeviceView{Device: d, Online: online, LastSeen: lastSeen})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *meshAPI) handleAdminDeviceKeys(w http.ResponseWriter, r *http.Request, c caller) {
+	keys, err := a.svc.ListAdminOpenDeviceKeys(c.actor())
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, keys)
 }
 
 func (a *meshAPI) handleAdminInvites(w http.ResponseWriter, r *http.Request, c caller) {

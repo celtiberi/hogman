@@ -53,8 +53,9 @@ for (const opts of [
     share: { name: "", target: "8080", privateName: true, note: "Private app label" },
   },
 ]) {
-  const { startCmd, manualCmd } = buildJoinCommands(opts);
+  const { startCmd, startStdinCmd, manualCmd } = buildJoinCommands(opts);
   console.log(startCmd);
+  console.log(startStdinCmd);
   console.log(manualCmd);
 }
 ' "$host" "$link")

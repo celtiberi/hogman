@@ -439,6 +439,10 @@ func (s *Service) enrollNewNode(
 			// Another concurrent sync process already enrolled this live node.
 			return nil
 		}
+		if errors.Is(err, store.ErrDeviceKeyAlreadyRevoked) || errors.Is(err, store.ErrDeviceKeyAlreadyUsed) {
+			s.deleteStray(ctx, n, nil, "key revoked or already used")
+			return nil
+		}
 		if errors.Is(err, store.ErrDeviceCapReached) {
 			s.deleteStray(ctx, n, nil, "device limit reached")
 			// Revoke (not MarkUsed) so HasJoined stays false and a transient

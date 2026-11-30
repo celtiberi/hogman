@@ -31,6 +31,45 @@ export function formatTimestamp(unixSec) {
   });
 }
 
+export function formatDuration(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s <= 0) return '';
+  if (s % 86400 === 0) {
+    const d = s / 86400;
+    return d === 1 ? '1 day' : `${d} days`;
+  }
+  if (s % 3600 === 0) {
+    const h = s / 3600;
+    return h === 1 ? '1 hour' : `${h} hours`;
+  }
+  if (s >= 86400) {
+    const d = Math.round(s / 86400);
+    return d === 1 ? '1 day' : `${d} days`;
+  }
+  if (s >= 3600) {
+    const h = Math.round(s / 3600);
+    return h === 1 ? '1 hour' : `${h} hours`;
+  }
+  const m = Math.max(1, Math.round(s / 60));
+  return m === 1 ? '1 minute' : `${m} minutes`;
+}
+
+export function formatTimeLeft(expiresAtUnix, nowMs = Date.now()) {
+  const left = Number(expiresAtUnix) - nowMs / 1000;
+  if (!Number.isFinite(left) || left <= 0) return '';
+  if (left >= 48 * 3600) {
+    return `${Math.ceil(left / 86400)} days`;
+  }
+  if (left >= 90 * 60) {
+    const h = Math.ceil(left / 3600);
+    return h === 1 ? '1 hour' : `${h} hours`;
+  }
+  if (left >= 60) {
+    return `${Math.ceil(left / 60)} min`;
+  }
+  return 'under 1 min';
+}
+
 function pad2(n) {
   return String(n).padStart(2, '0');
 }

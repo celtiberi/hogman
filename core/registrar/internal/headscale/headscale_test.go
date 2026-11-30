@@ -168,3 +168,42 @@ func TestIsAlreadyExpiredPinnedToHeadscale0297(t *testing.T) {
 		}
 	}
 }
+
+func TestIsAlreadyUsedPinnedToHeadscale0297(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "headscale 0.29.7 plain ErrSingleUseAuthKeyHasBeenUsed",
+			err:  &Error{Status: http.StatusInternalServerError, Body: "auth-key has already been used"},
+			want: true,
+		},
+		{
+			name: "headscale 0.29.7 grpc-gateway JSON ErrSingleUseAuthKeyHasBeenUsed",
+			err:  &Error{Status: http.StatusInternalServerError, Body: `{"code":2,"message":"auth-key has already been used","details":[]}`},
+			want: true,
+		},
+		{
+			name: "auth-key expired is not already used",
+			err:  &Error{Status: http.StatusInternalServerError, Body: "auth-key expired"},
+			want: false,
+		},
+		{
+			name: "401 must fail closed",
+			err:  &Error{Status: http.StatusUnauthorized, Body: "auth-key has already been used"},
+			want: false,
+		},
+		{
+			name: "non headscale.Error",
+			err:  errors.New("auth-key has already been used"),
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := IsAlreadyUsed(tc.err); got != tc.want {
+			t.Errorf("%s: IsAlreadyUsed(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}

@@ -1,9 +1,93 @@
-import { copyToClipboard, el, formatTimestamp, presenceBadge, setQR, showErrorIn } from './dom.js';
+import {
+  copyToClipboard,
+  el,
+  formatDuration,
+  formatTimeLeft,
+  formatTimestamp,
+  presenceBadge,
+  setQR,
+  showErrorIn,
+} from './dom.js';
 
-export function renderMyDevices({ doc, api, pressTwice, onAfterDelete }, me) {
+export function renderPendingDeviceKeys({
+  doc,
+  api,
+  pressTwice,
+  wrapId,
+  listId,
+  errId,
+  keyPrefix,
+  showMember = false,
+  onAfterCancel,
+}, keys) {
+  const $ = id => doc.getElementById(id);
+  const wrap = $(wrapId);
+  const ul = $(listId);
+  if (!wrap || !ul) return;
+  const list = Array.isArray(keys) ? keys : [];
+  ul.replaceChildren();
+  wrap.hidden = list.length === 0;
+  if ($(errId)) $(errId).hidden = true;
+
+  for (const k of list) {
+    const li = el(doc, 'li', 'pending-key-row');
+    const main = el(doc, 'div', 'pending-key-main');
+    const head = el(doc, 'div', 'pending-key-head');
+    head.append(el(doc, 'span', 'tag', k.kind || 'personal'));
+    if (showMember && k.member) {
+      head.append(el(doc, 'span', 'member-name', k.member));
+    }
+    const expText = k.expires_at ? `Waiting to be used \u2014 expires ${formatTimestamp(k.expires_at)}` : 'Waiting to be used';
+    head.append(el(doc, 'span', 'grow', expText));
+    main.append(head);
+
+    const metaParts = [`#${k.id}`];
+    if (k.created_at) metaParts.push(`created ${formatTimestamp(k.created_at)}`);
+    main.append(el(doc, 'div', 'muted small pending-key-meta', metaParts.join(' \u00b7 ')));
+
+    const cancelBtn = el(doc, 'button', 'link danger', 'Cancel');
+    cancelBtn.type = 'button';
+    cancelBtn.onclick = async () => {
+      if (!pressTwice(keyPrefix + k.id, cancelBtn, 'Press again to cancel')) return;
+      cancelBtn.disabled = true;
+      if ($(errId)) $(errId).hidden = true;
+      try {
+        await api('DELETE', '/device-keys/' + k.id);
+      } catch (e) {
+        if (!e || e.status !== 404) {
+          cancelBtn.disabled = false;
+          if ($(errId)) showErrorIn(doc, errId, e);
+          return;
+        }
+      }
+      if (onAfterCancel) await onAfterCancel(k.id);
+    };
+    li.append(main, cancelBtn);
+    ul.append(li);
+  }
+}
+
+export function renderMyDevices({
+  doc,
+  api,
+  pressTwice,
+  isWork = false,
+  onAfterDelete,
+  onAfterCancelKey,
+}, me) {
   const $ = id => doc.getElementById(id);
   if (!me.devices) return; // servers get a short answer and no device controls
   $('mine').hidden = false;
+
+  const hint = $('device-card-hint');
+  if (hint) {
+    const ttl = formatDuration(me.device_key_ttl_seconds);
+    const validClause = ttl ? ` (valid ${ttl})` : '';
+    hint.textContent = isWork
+      ? `Connect another Mac, Linux, or Windows workstation under your account. Works once${validClause} \u2014 cancel it here any time before it's used.`
+      : `Connect another Mac, Linux, or Windows computer as you so you can browse and manage this pen from it. Works once${validClause} \u2014 cancel it here any time before it's used.`;
+  }
+
   const ul = $('devices');
   ul.replaceChildren();
   for (const d of me.devices) {
@@ -33,6 +117,18 @@ export function renderMyDevices({ doc, api, pressTwice, onAfterDelete }, me) {
     }
     ul.append(li);
   }
+
+  renderPendingDeviceKeys({
+    doc,
+    api,
+    pressTwice,
+    wrapId: 'my-pending-keys-wrap',
+    listId: 'my-pending-keys',
+    errId: 'my-pending-keys-err',
+    keyPrefix: 'mykey',
+    showMember: false,
+    onAfterCancel: onAfterCancelKey,
+  }, me.pending_device_keys);
 }
 
 export function createDeviceLinkAdder({
@@ -42,53 +138,69 @@ export function createDeviceLinkAdder({
   setIntervalFn = (fn, ms) => setInterval(fn, ms),
   clearIntervalFn = id => clearInterval(id),
   now = () => Date.now(),
-  getIsWork,
+  onKeyCreated,
 }) {
   const $ = id => doc.getElementById(id);
   let timer = null;
+  let activeKeyId = null;
 
-  async function add(kind) {
+  function clearActiveLink() {
+    activeKeyId = null;
+    clearIntervalFn(timer);
+    timer = null;
+    if ($('newlink')) $('newlink').hidden = true;
+    if ($('linktext')) $('linktext').textContent = '';
+    if ($('qr')) setQR($('qr'), '', false);
+  }
+
+  async function addPersonal() {
     $('adderr').hidden = true;
-    $('add-personal').disabled = $('add-server').disabled = true;
+    $('add-personal').disabled = true;
     try {
-      const r = await api('POST', '/devices', { kind });
-      const isWork = getIsWork();
-      // A share link is for a computer: no phone QR, and say what to run.
-      setQR($('qr'), r.join_qr_svg, kind !== 'server');
-      $('phone-line').hidden = kind === 'server' || isWork;
-      $('computer-line').textContent = kind === 'server'
-        ? (isWork
-            ? 'Share link: on the on-site bridge computer, open this link (it shows the command), or run ~/hogman share NAME URL-or-PORT \'<this link>\':'
-            : 'Share link: on the computer that runs the thing you want to share, open this link (it shows the command), or run ~/hogman share NAME PORT-or-FOLDER \'<this link>\':')
-        : 'Computer: open this link on it and follow the steps:';
+      const r = await api('POST', '/devices', { kind: 'personal' });
+      activeKeyId = r.id ?? null;
+      setQR($('qr'), r.join_qr_svg, true);
+      if ($('computer-line')) {
+        $('computer-line').textContent = 'Open this link on your other computer and follow the steps:';
+      }
       $('linktext').textContent = r.join_link;
       $('newlink').hidden = false;
       $('copy').onclick = () => copyToClipboard(r.join_link, $('copy'), clipboard);
       $('copy').textContent = 'Copy link';
       clearIntervalFn(timer);
       const tick = () => {
-        const left = r.expires_at - now() / 1000;
-        if (left <= 0) {
+        const leftText = formatTimeLeft(r.expires_at, now());
+        if (!leftText) {
           $('expires').textContent = 'Expired. Make a new one.';
           $('qr').classList.add('expired');
           clearIntervalFn(timer);
+          timer = null;
           return;
         }
-        $('expires').textContent = `${kind === 'server' ? 'Share link. ' : ''}Works once, expires in ${Math.ceil(left / 60)} min.`;
+        $('expires').textContent = `Works once \u00b7 expires in ${leftText} (${formatTimestamp(r.expires_at)}).`;
       };
       $('qr').classList.remove('expired');
       tick();
       timer = setIntervalFn(tick, 15000);
+      if (onKeyCreated) {
+        await Promise.resolve(onKeyCreated(r)).catch(() => {});
+      }
     } catch (e) {
       showErrorIn(doc, 'adderr', e);
     } finally {
-      $('add-personal').disabled = $('add-server').disabled = false;
+      $('add-personal').disabled = false;
     }
   }
 
-  $('add-personal').onclick = () => add('personal');
-  $('add-server').onclick = () => add('server');
-  return { add };
+  $('add-personal').onclick = () => addPersonal();
+  return {
+    add: addPersonal,
+    notifyKeyCancelled(id) {
+      if (activeKeyId != null && activeKeyId === id) {
+        clearActiveLink();
+      }
+    },
+  };
 }
 
 export function createAdminDevicesSection({
@@ -97,10 +209,12 @@ export function createAdminDevicesSection({
   pressTwice,
   getMe,
   onAfterDelete,
+  onAfterCancelKey,
   onLoaded,
 }) {
   const $ = id => doc.getElementById(id);
   let cached = [];
+  let cachedPendingKeys = [];
   const filter = { q: '', kind: 'all' };
 
   function render() {
@@ -161,12 +275,34 @@ export function createAdminDevicesSection({
       li.append(main, right);
       ul.append(li);
     }
+
+    renderPendingDeviceKeys({
+      doc,
+      api,
+      pressTwice,
+      wrapId: 'admin-pending-keys-wrap',
+      listId: 'admin-pending-keys',
+      errId: 'admin-pending-keys-err',
+      keyPrefix: 'admkey',
+      showMember: true,
+      onAfterCancel: onAfterCancelKey || onAfterDelete,
+    }, cachedPendingKeys);
+  }
+
+  async function loadPendingKeys() {
+    const keys = await api('GET', '/admin/device-keys');
+    cachedPendingKeys = Array.isArray(keys) ? keys : [];
+    render();
   }
 
   async function load() {
     $('all-devices-err').hidden = true;
-    const ds = await api('GET', '/admin/devices');
+    const [ds, keys] = await Promise.all([
+      api('GET', '/admin/devices'),
+      api('GET', '/admin/device-keys').catch(() => []),
+    ]);
     cached = Array.isArray(ds) ? ds : [];
+    cachedPendingKeys = Array.isArray(keys) ? keys : [];
     render();
     onLoaded(cached);
   }
@@ -188,5 +324,5 @@ export function createAdminDevicesSection({
   });
   $('all-devices-refresh').onclick = () => load().catch(e => showErrorIn(doc, 'all-devices-err', e));
 
-  return { load, render, getCached: () => cached };
+  return { load, loadPendingKeys, render, getCached: () => cached, getPendingKeys: () => cachedPendingKeys };
 }

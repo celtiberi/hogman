@@ -10,7 +10,9 @@ export function createApiClient(fetchFn = globalThis.fetch) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      throw new Error((data && data.error) || ('HTTP ' + r.status));
+      const err = new Error((data && data.error) || ('HTTP ' + r.status));
+      err.status = r.status;
+      throw err;
     }
     return data;
   };

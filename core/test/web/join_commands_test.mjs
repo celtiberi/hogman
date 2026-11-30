@@ -7,8 +7,10 @@ import {
   buildLocalShareCommands,
   buildManualCommand,
   buildStartCommand,
+  buildStartStdinCommand,
   buildWindowsManualCommand,
   buildWindowsStartCommand,
+  buildWindowsStartStdinCommand,
   compactLinkArg,
   parseJoinHash,
   validateShareName,
@@ -189,22 +191,41 @@ test('buildJoinCommands generates compact zsh-safe and PowerShell-safe start and
 
   // Direct helpers match buildJoinCommands output.
   assert.equal(buildStartCommand(HOST, link), personalJoin.startCmd);
+  assert.equal(buildStartStdinCommand(HOST), personalJoin.startStdinCmd);
   assert.equal(buildManualCommand(HOST, link), personalJoin.manualCmd);
   assert.equal(buildWindowsStartCommand(HOST, link), personalJoin.winStartCmd);
+  assert.equal(buildWindowsStartStdinCommand(HOST), personalJoin.winStartStdinCmd);
   assert.equal(buildWindowsManualCommand(HOST, link), personalJoin.winManualCmd);
+
+  // --link-stdin / -LinkStdin forms keep the secret key completely out of the command line.
+  assert.equal(
+    customShare.startStdinCmd,
+    `curl -fsSL --proto '=https' --proto-redir '=https' https://${HOST}/start | HOGMAN_EXPECTED_HOST='${HOST}' sh -s -- --link-stdin share photos ~/'My Photos' --note='Mom'\\''s pics'`,
+  );
+  assert.equal(
+    customShare.winStartStdinCmd,
+    `$s = curl.exe -fsSL --proto '=https' --proto-redir '=https' 'https://${HOST}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -ExpectedHost '${HOST}' -LinkStdin 'share' 'photos' ($HOME + '\\My Photos') '--note=Mom''s pics' }`,
+  );
+  assert.ok(!customShare.startStdinCmd.includes('hskey-TEST'), 'startStdinCmd must not embed secret key');
+  assert.ok(!customShare.winStartStdinCmd.includes('hskey-TEST'), 'winStartStdinCmd must not embed secret key');
 
   // Windows PowerShell commands enforce HTTPS-only curl.exe, avoid PS 5.1-incompatible '&&',
   // and pass -ExpectedHost and quoted arguments cleanly.
   for (const cmd of [
     personalJoin.winStartCmd,
+    personalJoin.winStartStdinCmd,
     personalJoin.winManualCmd,
     personalShare.winStartCmd,
+    personalShare.winStartStdinCmd,
     personalShare.winManualCmd,
     workShare.winStartCmd,
+    workShare.winStartStdinCmd,
     workShare.winManualCmd,
     customShare.winStartCmd,
+    customShare.winStartStdinCmd,
     customShare.winManualCmd,
     privateShare.winStartCmd,
+    privateShare.winStartStdinCmd,
     privateShare.winManualCmd,
   ]) {
     assert.ok(cmd.includes("curl.exe -fsSL --proto '=https' --proto-redir '=https'"), `missing strict curl.exe in: ${cmd}`);

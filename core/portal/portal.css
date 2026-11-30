@@ -401,12 +401,33 @@ ul.devices.site-grid li:hover {
   padding: 0.3rem 0.65rem;
 }
 
-/* ---------- Interactive #host share builder ---------- */
+/* ---------- Interactive #host 3-step site builder ---------- */
 .host-builder {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 1.05rem;
   margin-top: 0.85rem;
+}
+
+.host-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.host-step:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.step-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.005em;
 }
 
 .host-bar {
@@ -417,18 +438,96 @@ ul.devices.site-grid li:hover {
   flex-wrap: wrap;
 }
 
-.host-remote-box {
-  margin: 0;
-}
-
-.host-remote-link-wrap {
-  margin-top: 0.65rem;
-}
-
 .host-fields {
   display: flex;
   flex-direction: column;
   gap: 0.8rem;
+}
+
+.host-remote-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.host-cmd-lead {
+  margin: 0 0 0.55rem;
+  color: var(--ink);
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+
+.host-stdin-row {
+  margin-top: 0.7rem;
+}
+
+.host-stdin-link-wrap {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.host-stdin-link-wrap .field-hint {
+  margin-bottom: 0.45rem;
+}
+
+.host-browser-details {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-soft);
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+}
+
+.host-browser-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.host-browser-body {
+  margin-top: 0.6rem;
+}
+
+.card-foot-tip {
+  margin: 0.85rem 0 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.pending-keys-wrap {
+  margin-top: 0.9rem;
+}
+
+.pending-keys-wrap h3 {
+  margin-top: 0.25rem;
+}
+
+.pending-key-row {
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.pending-key-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+
+.pending-key-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.pending-key-meta {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  word-break: break-word;
 }
 
 .field-group {

@@ -80,12 +80,20 @@ const fakeHogmanSrc = `package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
 
 func main() {
 	fmt.Printf("FAKE_HOGMAN_ARGS:%s\n", strings.Join(os.Args[1:], " "))
+	for _, a := range os.Args[1:] {
+		if a == "--link-stdin" {
+			b, _ := io.ReadAll(os.Stdin)
+			fmt.Printf("FAKE_HOGMAN_STDIN:%s\n", strings.TrimSpace(string(b)))
+			break
+		}
+	}
 }
 `
 
@@ -314,6 +322,40 @@ func TestStartPs1BehaviorAndSecurity(t *testing.T) {
 			out, curlLog, err = runStart(home1, nil, "t=abc123")
 			if err == nil || strings.TrimSpace(curlLog) != "" {
 				t.Fatalf("case 4c (compact token without ExpectedHost) should fail before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+			}
+
+			// 4d. -LinkStdin reads link from stdin, skips I-9 auto-update even on existing pen,
+			// and pipes the expanded link to hogman.exe --link-stdin without putting it in argv.
+			{
+				curlLog := filepath.Join(home1, "curl-stdin.log")
+				_ = os.Remove(curlLog)
+				appData := filepath.Join(home1, "AppData", "Roaming")
+				tempDir := filepath.Join(home1, "Temp")
+				args := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath,
+					"-ExpectedHost", "pen1.gate.example.com", "-LinkStdin", "share", "media", "8096"}
+				cmd := exec.Command(shellExe, args...)
+				cmd.Stdin = strings.NewReader("k=winstdin99&for=share\n")
+				cmd.Env = mergeEnv(os.Environ(), map[string]string{
+					"USERPROFILE":   home1,
+					"HOME":          home1,
+					"APPDATA":       appData,
+					"TEMP":          tempDir,
+					"TMP":           tempDir,
+					"PATH":          binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+					"FAKE_DL_DIR":   dlDir,
+					"FAKE_CURL_LOG": curlLog,
+				}, dropForShell...)
+				outBytes, err := cmd.CombinedOutput()
+				got := string(outBytes)
+				if err != nil {
+					t.Fatalf("case 4d (-LinkStdin) failed: err=%v out=%s", err, got)
+				}
+				if !strings.Contains(got, "FAKE_HOGMAN_ARGS:share media 8096 --link-stdin") {
+					t.Fatalf("case 4d expected --link-stdin args without secret in argv, got:\n%s", got)
+				}
+				if !strings.Contains(got, "FAKE_HOGMAN_STDIN:https://pen1.gate.example.com/join#k=winstdin99&for=share") {
+					t.Fatalf("case 4d expected expanded link on stdin, got:\n%s", got)
+				}
 			}
 
 			// 5. Scriptblock invocation (exact /join one-liner mechanism) must survive in an

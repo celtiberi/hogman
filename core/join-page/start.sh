@@ -99,13 +99,20 @@ for cfg in "$config_base"/*/config.json; do
   fi
 done
 
-link="${1:-}"
-[ $# -gt 0 ] && shift   # anything after the link goes to hogman (e.g. --handle NAME)
+link_stdin=0
+if [ "${1:-}" = "--link-stdin" ]; then
+  link_stdin=1
+  shift
+  link=""
+else
+  link="${1:-}"
+  [ $# -gt 0 ] && shift   # anything after the link goes to hogman (e.g. --handle NAME)
+fi
 
-# If run with no link on a machine that already has pens (and not explicitly
-# pinned to a brand-new pen host via HOGMAN_EXPECTED_HOST), install ~/hogman
-# and run `hogman update` instead of asking for an invite link (I-9).
-if [ -z "$link" ] && [ "$has_pens" = 1 ] && { [ -z "${HOGMAN_EXPECTED_HOST:-}" ] || [ "$host_in_pens" = 1 ]; }; then
+# If run with no link or arguments on a machine that already has pens (and not
+# explicitly pinned to a brand-new pen host via HOGMAN_EXPECTED_HOST), install
+# ~/hogman and run `hogman update` instead of asking for an invite link (I-9).
+if [ "$link_stdin" != 1 ] && [ -z "$link" ] && [ $# -eq 0 ] && [ "$has_pens" = 1 ] && { [ -z "${HOGMAN_EXPECTED_HOST:-}" ] || [ "$host_in_pens" = 1 ]; }; then
   say "• Existing Hogman pen(s) found on this computer — installing ~/hogman and running update"
   installed=0
   if [ -n "${HOGMAN_EXPECTED_HOST:-}" ]; then
@@ -138,8 +145,13 @@ if [ -z "$link" ] && [ "$has_pens" = 1 ] && { [ -z "${HOGMAN_EXPECTED_HOST:-}" ]
 fi
 
 if [ -z "$link" ]; then
-  have_tty || die "no terminal to ask for your invite link on; pass it: curl -fsSL <address>/start | sh -s -- '<link>'"
-  printf 'Paste your invite link (the full link you were sent, including everything after the #): ' >/dev/tty
+  if [ "$link_stdin" = 1 ]; then
+    have_tty || die "no terminal to ask for your setup link on; run ~/hogman share ... --link-stdin with the link on stdin"
+    printf 'Paste your setup link (the full link, including everything after the #): ' >/dev/tty
+  else
+    have_tty || die "no terminal to ask for your invite link on; pass it: curl -fsSL <address>/start | sh -s -- '<link>'"
+    printf 'Paste your invite link (the full link you were sent, including everything after the #): ' >/dev/tty
+  fi
   IFS= read -r link </dev/tty || die "no link given"
 fi
 link="$(printf '%s' "$link" | tr -d ' \r\n\t')"
@@ -204,6 +216,13 @@ case "$rc" in
   4) die "could not write $HOME/hogman (check permissions on $HOME)" ;;
   *) die "the download failed; try again" ;;
 esac
+
+# When --link-stdin was requested, pass the link to hogman via stdin so it never
+# appears in shell history or process argv.
+if [ "$link_stdin" = 1 ]; then
+  printf '%s\n' "$link" | "$HOME/hogman" "$@" --link-stdin
+  exit $?
+fi
 
 # Give hogman the controlling terminal for interactive handle prompts (never asks for a password).
 if have_tty; then

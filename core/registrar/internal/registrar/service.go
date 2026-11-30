@@ -20,6 +20,7 @@ import (
 const (
 	DefaultMaxMembers              = 500
 	DefaultMaxDevices              = 500
+	DefaultDeviceKeyTTL            = 7 * 24 * time.Hour
 	defaultMaxOpenDeviceKeys       = 3
 	defaultMaxAdminOpenDeviceKeys  = 10
 	defaultMaxNamesPerMember       = 50
@@ -248,6 +249,7 @@ func (s *Service) clock() time.Time {
 func (c Config) withDefaults() Config {
 	defaultPositive(&c.MaxMembers, DefaultMaxMembers)
 	defaultPositive(&c.MaxDevices, DefaultMaxDevices)
+	defaultPositive(&c.DeviceKeyTTL, DefaultDeviceKeyTTL)
 	defaultPositive(&c.MaxOpenDeviceKeys, defaultMaxOpenDeviceKeys)
 	defaultPositive(&c.MaxAdminOpenDeviceKeys, defaultMaxAdminOpenDeviceKeys)
 	c.MaxAdminOpenDeviceKeys = max(c.MaxAdminOpenDeviceKeys, c.MaxOpenDeviceKeys)
