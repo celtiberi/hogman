@@ -1143,3 +1143,44 @@ func TestHomeCertManagerDuplicateCert429NoFallback(t *testing.T) {
 		t.Fatalf("duplicate-cert 429 triggered %d fallback CA hits, want 0", fbHits.Load())
 	}
 }
+
+func TestHomeCertManagerKeyMode(t *testing.T) {
+	dir := t.TempDir()
+	// Unsupported/world-readable modes MUST be rejected fail-closed.
+	for _, bad := range []os.FileMode{0o644, 0o660, 0o666, 0o700} {
+		if _, err := NewHomeCertManager(HomeConfig{
+			Host:       "*.gate.example.test",
+			FileBase:   "gate",
+			KeyMode:    bad,
+			HomeTLSDir: filepath.Join(dir, "bad-tls"),
+			StorageDir: filepath.Join(dir, "bad-acme"),
+			Backend:    noopACMEBackend{},
+		}); err == nil {
+			t.Fatalf("expected NewHomeCertManager to reject KeyMode %04o", bad)
+		}
+	}
+
+	// Explicit 0640 writes gate.key atomically with mode 0640 (group-readable by Caddy).
+	tlsDir := filepath.Join(dir, "tls")
+	m, err := NewHomeCertManager(HomeConfig{
+		Host:       "*.gate.example.test",
+		FileBase:   "gate",
+		KeyMode:    0o640,
+		HomeTLSDir: tlsDir,
+		StorageDir: filepath.Join(dir, "acme"),
+		Backend:    noopACMEBackend{},
+	})
+	if err != nil {
+		t.Fatalf("NewHomeCertManager 0640: %v", err)
+	}
+	defer m.Close()
+
+	certPEM, keyPEM := selfSignedPair(t, "*.gate.example.test")
+	if err := writeTLSFilesAtomicWithMode(tlsDir, "gate", certPEM, keyPEM, m.cfg.KeyMode); err != nil {
+		t.Fatalf("writeTLSFilesAtomicWithMode 0640: %v", err)
+	}
+	fi, err := os.Lstat(filepath.Join(tlsDir, "gate.key"))
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("gate.key mode = (%v, %v), want regular 0640", fi, err)
+	}
+}

@@ -428,8 +428,9 @@ func shouldFailoverACME(err error) bool {
 // custom Host such as *.gate.<domain>).
 type HomeConfig struct {
 	Zone               string
-	Host               string // the name to certify; default home.<Zone>
-	FileBase           string // files written are <FileBase>.crt and <FileBase>.key; default "home"
+	Host               string      // the name to certify; default home.<Zone>
+	FileBase           string      // files written are <FileBase>.crt and <FileBase>.key; default "home"
+	KeyMode            os.FileMode // file mode for <FileBase>.key; default 0600 (allowed: 0600 or 0640)
 	HomeTLSDir         string
 	StorageDir         string
 	PrimaryCA          string
@@ -486,6 +487,11 @@ func NewHomeCertManager(cfg HomeConfig) (*HomeCertManager, error) {
 	}
 	if cfg.FileBase == "" {
 		cfg.FileBase = "home"
+	}
+	if cfg.KeyMode == 0 {
+		cfg.KeyMode = 0o600
+	} else if cfg.KeyMode != 0o600 && cfg.KeyMode != 0o640 {
+		return nil, fmt.Errorf("acme: unsupported KeyMode %04o (want 0600 or 0640)", cfg.KeyMode)
 	}
 	if cfg.HomeTLSDir == "" {
 		return nil, errors.New("acme: HOME_TLS_DIR is empty")
@@ -792,14 +798,19 @@ func (m *HomeCertManager) exportFromStorageKeys(ctx context.Context, certKey, pr
 	}
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
-	if bytes.Equal(certPEM, m.lastCertPEM) && bytes.Equal(keyPEM, m.lastKeyPEM) && VerifyTLSFiles(m.cfg.HomeTLSDir, m.cfg.FileBase) == nil {
+	keyPath := filepath.Join(m.cfg.HomeTLSDir, m.cfg.FileBase+".key")
+	modeOK := false
+	if fi, serr := os.Lstat(keyPath); serr == nil && fi.Mode().IsRegular() && fi.Mode().Perm() == m.cfg.KeyMode {
+		modeOK = true
+	}
+	if modeOK && bytes.Equal(certPEM, m.lastCertPEM) && bytes.Equal(keyPEM, m.lastKeyPEM) && VerifyTLSFiles(m.cfg.HomeTLSDir, m.cfg.FileBase) == nil {
 		return nil
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return fmt.Errorf("parse renewed keypair: %w", err)
 	}
-	if err := writeTLSFilesAtomic(m.cfg.HomeTLSDir, m.cfg.FileBase, certPEM, keyPEM); err != nil {
+	if err := writeTLSFilesAtomicWithMode(m.cfg.HomeTLSDir, m.cfg.FileBase, certPEM, keyPEM, m.cfg.KeyMode); err != nil {
 		return err
 	}
 	m.certMu.Lock()
@@ -1030,10 +1041,20 @@ func writeHomeTLSAtomic(dir string, certPEM, keyPEM []byte) error {
 }
 
 func writeTLSFilesAtomic(dir, base string, certPEM, keyPEM []byte) error {
+	return writeTLSFilesAtomicWithMode(dir, base, certPEM, keyPEM, 0o600)
+}
+
+func writeTLSFilesAtomicWithMode(dir, base string, certPEM, keyPEM []byte, keyMode os.FileMode) error {
+	if keyMode == 0 {
+		keyMode = 0o600
+	}
+	if keyMode != 0o600 && keyMode != 0o640 {
+		return fmt.Errorf("unsupported TLS key mode %04o (want 0600 or 0640)", keyMode)
+	}
 	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
 		return fmt.Errorf("invalid certificate/key pair: %w", err)
 	}
-	if err := WriteFileAtomic(filepath.Join(dir, base+".key"), keyPEM, 0o600); err != nil {
+	if err := WriteFileAtomic(filepath.Join(dir, base+".key"), keyPEM, keyMode); err != nil {
 		return err
 	}
 	if err := WriteFileAtomic(filepath.Join(dir, base+".crt"), certPEM, 0o644); err != nil {
