@@ -200,10 +200,11 @@ func FormatBrowserProxyInstructions(goos, pacURL, zone string, zones, services [
 		multiNote = fmt.Sprintf("\n    (This same setup covers all %d pens: %s.)", len(zones), strings.Join(zones, ", "))
 	}
 	extLead := fmt.Sprintf(
-		"Using Chrome, Brave, Edge, Arc, Vivaldi, or Firefox? Install the Hogman browser extension, then open its popup and turn on %s. No proxy settings needed.\n"+
-			"    Chrome Web Store: %s\n"+
-			"    Firefox Add-ons:  %s\n"+
-			"    Then open %s%s",
+		"One-time browser setup (required — pick one):\n"+
+			"    Option 1 (easiest) — Using Chrome, Brave, Edge, Arc, Vivaldi, or Firefox? Install the Hogman browser extension, then open its popup and turn on %s. No proxy settings needed.\n"+
+			"      Chrome Web Store: %s\n"+
+			"      Firefox Add-ons:  %s\n"+
+			"      Then open %s%s",
 		zone, ChromeExtensionStoreURL, FirefoxExtensionStoreURL, portal, multiNote,
 	)
 	switch goos {
@@ -215,18 +216,18 @@ func FormatBrowserProxyInstructions(goos, pacURL, zone string, zones, services [
 		}
 		return fmt.Sprintf(
 			"%s\n"+
-				"    Other browsers (Safari, or no extension) — Hogman never asks for your Mac password; set the automatic proxy URL once in System Settings:\n"+
+				"    Option 2 — Other browsers (Safari, or no extension) — Hogman never asks for your Mac password; set the automatic proxy URL once in System Settings:\n"+
 				"    1. Open System Settings → Network → %s → Details… → Proxies%s\n"+
 				"    2. Turn on \"Automatic proxy configuration\" and paste:\n"+
 				"         %s\n"+
 				"    3. Click OK, then open %s\n"+
-				"    (Using Firefox? Settings → Network Settings → Automatic proxy configuration URL works inside Firefox too.)",
+				"    (Using Firefox without the extension? Settings → Network Settings → Automatic proxy configuration URL works inside Firefox too.)",
 			extLead, svcList, eachHint, pacURL, portal,
 		)
 	case "windows":
 		return fmt.Sprintf(
 			"%s\n"+
-				"    Other browsers (or no extension) — Hogman never asks for administrator access; set the automatic proxy URL once in Windows Settings:\n"+
+				"    Option 2 — Other browsers (or no extension) — Hogman never asks for administrator access; set the automatic proxy URL once in Windows Settings:\n"+
 				"    1. Open Settings → Network & Internet → Proxy → \"Use setup script\" → Set up\n"+
 				"    2. Turn on \"Use setup script\" and paste:\n"+
 				"         %s\n"+
@@ -236,7 +237,7 @@ func FormatBrowserProxyInstructions(goos, pacURL, zone string, zones, services [
 	default:
 		return fmt.Sprintf(
 			"%s\n"+
-				"    Other browsers (or no extension) — Hogman never asks for your password; set your browser's automatic proxy URL once:\n"+
+				"    Option 2 — Other browsers (or no extension) — Hogman never asks for your password; set your browser's automatic proxy URL once:\n"+
 				"    • Firefox: Settings → Network Settings → Automatic proxy configuration URL → %s\n"+
 				"    • System / Chrome (GNOME): Settings → Network → Network Proxy → Automatic → %s\n"+
 				"    Then open %s",

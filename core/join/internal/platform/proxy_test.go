@@ -207,7 +207,7 @@ func TestParseNetworkServiceOrderAndInstructions(t *testing.T) {
 
 	pac := "http://127.0.0.1:18123/proxy.pac"
 	macMulti := FormatBrowserProxyInstructions("darwin", pac, "acme.pens.example", []string{"acme.pens.example"}, []string{"Wi-Fi", "USB 10/100/1000 LAN"})
-	const extLead = "Using Chrome, Brave, Edge, Arc, Vivaldi, or Firefox? Install the Hogman browser extension, then open its popup and turn on acme.pens.example. No proxy settings needed."
+	const extLead = "One-time browser setup (required — pick one):\n    Option 1 (easiest) — Using Chrome, Brave, Edge, Arc, Vivaldi, or Firefox? Install the Hogman browser extension, then open its popup and turn on acme.pens.example. No proxy settings needed."
 	if !strings.HasPrefix(macMulti, extLead) {
 		t.Fatalf("darwin instructions should open with extension lead:\n%s", macMulti)
 	}

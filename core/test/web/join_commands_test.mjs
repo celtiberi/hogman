@@ -427,6 +427,8 @@ test('join-page extension install buttons and copy use same-origin icon and offi
     html.includes('<img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">'),
     'join-page extension buttons must use the same-origin D-46 icon with empty alt',
   );
+  assert.ok(html.includes('<p class="note-head" id="expect-head">One-time browser setup (required)</p>'));
+  assert.ok(html.includes('<p class="note-head" id="win-expect-head">One-time browser setup (required)</p>'));
   assert.ok(html.includes('<span class="ext-btn-title">Add to Chrome</span>'));
   assert.ok(html.includes('<span class="ext-btn-title">Add to Firefox</span>'));
   assert.ok(html.includes("Firefox v0.1.1 passed Mozilla's automated screening; a human review on AMO may still happen."));
