@@ -210,6 +210,29 @@ func ClaimPrivateNameBootstrap(ctx context.Context, stagingDir string, c *state.
 
 const shareReadyMarker = ".ready"
 
+// acmeDirForShare returns the shared per-computer ACME storage directory for
+// standard shares under state.SharesBase(), and falls back to <dir>/acme for
+// explicit --state-dir shares (such as read-only sealed sidecar containers
+// where HOME is /nonexistent and only --state-dir is writable).
+func acmeDirForShare(dir string) string {
+	cleanDir := filepath.Clean(dir)
+	cleanBase := filepath.Clean(state.SharesBase())
+	rel, err := filepath.Rel(cleanBase, cleanDir)
+	if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return state.ShareACMEDir()
+	}
+	return filepath.Join(cleanDir, "acme")
+}
+
+func purgeShareCertWarn(dir, fqdn string) {
+	if fqdn == "" {
+		return
+	}
+	if err := PurgeCachedShareCert(acmeDirForShare(dir), fqdn); err != nil {
+		fsutil.DaemonLogger().Warn("could not purge cached share certificate", "fqdn", fqdn, "err", err)
+	}
+}
+
 func isFreshShare(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, shareReadyMarker)); err == nil {
 		return false
@@ -304,11 +327,11 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	}
 	quiet := slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 
-	sharedACMEDir := state.ShareACMEDir()
-	if merr := MigrateLegacyACMEStorage(ctx, legacyACMEDir, sharedACMEDir); merr != nil {
+	acmeStorageDir := acmeDirForShare(dir)
+	if merr := MigrateLegacyACMEStorage(ctx, legacyACMEDir, acmeStorageDir); merr != nil {
 		fsutil.DaemonLogger().Warn("share ACME storage migration failed", "fqdn", c.FQDN(), "err", merr)
 	}
-	acmeCfg := ACMEConfigFromEnv(c.Zone, c.FQDN(), sharedACMEDir, hc)
+	acmeCfg := ACMEConfigFromEnv(c.Zone, c.FQDN(), acmeStorageDir, hc)
 	acmeCfg.RetryStateDir = legacyACMEDir
 	cm, err := NewCertManager(acmeCfg)
 	if err != nil {
@@ -447,7 +470,7 @@ func UndoFresh(hc *http.Client, node io.Closer, dir string, c *state.ShareConfig
 		_ = os.RemoveAll(filepath.Join(dir, f))
 	}
 	if c != nil && c.Name != "" && c.Zone != "" {
-		_ = PurgeCachedShareCert(state.ShareACMEDir(), c.FQDN())
+		purgeShareCertWarn(dir, c.FQDN())
 	}
 	return nameOK && devOK
 }

@@ -659,7 +659,7 @@ func TestUndoFreshShare(t *testing.T) {
 		}
 	}
 
-	dir := t.TempDir()
+	dir := state.ShareDir(zone, "hello")
 	for _, f := range []string{"node/state", "acme/retry.json", "share.json", "authkey", ".ready"} {
 		p := filepath.Join(dir, f)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {

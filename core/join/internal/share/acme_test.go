@@ -34,6 +34,7 @@ import (
 	"github.com/mholt/acmez/v3/acme"
 
 	"hogman/join/internal/penapi"
+	"hogman/join/internal/state"
 )
 
 func newTLSServerForHost(t *testing.T, host string, handler http.Handler) *httptest.Server {
@@ -1815,5 +1816,22 @@ func TestMigrateLegacyACMEStorage(t *testing.T) {
 	}
 	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 1 {
 		t.Fatalf("migrated Ensure hit CA again: acct=%d order=%d, want 1/1", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+}
+
+func TestACMEDirForShare(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("AppData", cfgHome)
+
+	stdDir := state.ShareDir("bobo.pens.example.com", "photos")
+	if got, want := acmeDirForShare(stdDir), state.ShareACMEDir(); got != want {
+		t.Fatalf("acmeDirForShare(standard %q) = %q, want %q", stdDir, got, want)
+	}
+
+	explicitDir := filepath.Join(t.TempDir(), "var-lib-hogman")
+	if got, want := acmeDirForShare(explicitDir), filepath.Join(explicitDir, "acme"); got != want {
+		t.Fatalf("acmeDirForShare(explicit %q) = %q, want %q", explicitDir, got, want)
 	}
 }

@@ -235,7 +235,7 @@ func prepareNamedShareDir(cfg *state.ShareConfig, key, rawLink, explicitDir stri
 			_ = os.RemoveAll(filepath.Join(dir, "authkey"))
 			_ = os.Remove(filepath.Join(dir, shareReadyMarker))
 			if cfg.Name != "" && cfg.Zone != "" {
-				_ = PurgeCachedShareCert(state.ShareACMEDir(), cfg.FQDN())
+				purgeShareCertWarn(dir, cfg.FQDN())
 			}
 			if cfg.ControlCA == "" {
 				cfg.ControlCA = old.ControlCA
@@ -768,7 +768,7 @@ func RemoveWithOptions(dir string, c *state.ShareConfig, timeout time.Duration, 
 	Stop(dir, c)
 	purgeCert := func() {
 		if c != nil && c.Name != "" && c.Zone != "" {
-			_ = PurgeCachedShareCert(state.ShareACMEDir(), c.FQDN())
+			purgeShareCertWarn(dir, c.FQDN())
 		}
 	}
 	// Never got as far as joining the pen (its one-time key is still unused,
