@@ -233,6 +233,7 @@ func prepareNamedShareDir(cfg *state.ShareConfig, key, rawLink, explicitDir stri
 			_ = os.RemoveAll(filepath.Join(dir, "node"))
 			_ = os.RemoveAll(filepath.Join(dir, "acme"))
 			_ = os.RemoveAll(filepath.Join(dir, "authkey"))
+			_ = os.Remove(filepath.Join(dir, shareReadyMarker))
 			if cfg.ControlCA == "" {
 				cfg.ControlCA = old.ControlCA
 			}

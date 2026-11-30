@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Document updated Free plan defaults (**6 members / 12 devices**, counting both personal and share/server devices, keeping the `+2` owner personal-device reserve; Personal `25/50` and Work `500/500` unchanged) in `README.md`, with regression coverage in `core/registrar/caps_test.go`.
 
+### Fixed
+- `hogman share` now stores its ACME account and FQDN-keyed certificate cache in a shared per-computer directory (`<config>/hogman-shares/acme`) outside individual share folders, migrating legacy per-share ACME state automatically and serializing initial account creation across concurrent shares. Stopping and re-sharing a name (or creating multiple shares from one computer/NAT) reuses the existing ACME account and cached certificate instead of hitting Let's Encrypt's new-account or duplicate-certificate rate limits.
+
 ## [2026.11.27-eacf7d9] - 2026-11-27
 
 ### Security
