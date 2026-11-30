@@ -412,6 +412,12 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Only this computer's own requests, by name: a web page that rebinds
 		// some DNS name to 127.0.0.1 gets nothing here.
 		http.NotFound(w, r)
+	case r.URL.Path == "/open":
+		a.serveOpenHTML(w, r)
+	case r.URL.Path == "/open.css":
+		a.serveOpenAsset(w, r, "openassets/open.css", "text/css; charset=utf-8", "style")
+	case r.URL.Path == "/open.js":
+		a.serveOpenAsset(w, r, "openassets/open.js", "application/javascript; charset=utf-8", "script")
 	case r.URL.Path == "/proxy.pac":
 		if rejectBrowserProbe(w, r) {
 			return

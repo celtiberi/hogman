@@ -281,15 +281,11 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 		u.Note("could not register browser extension host: %v", err)
 	}
 	browsers := "set your browser's automatic proxy configuration to " + cfg.PACURL()
-	proxyConfigured := false
 	if !o.noSystemProxy {
-		if msg, ok, err := platform.SetSystemProxy(cfg, pens, u.Note); err != nil {
+		if msg, _, err := platform.SetSystemProxy(cfg, pens, u.Note); err != nil {
 			u.Note("could not point browsers at the pen automatically: %v", err)
-		} else {
-			proxyConfigured = ok
-			if msg != "" {
-				browsers = msg
-			}
+		} else if msg != "" {
+			browsers = msg
 		}
 	}
 	u.Say("\n✓ You're in. You are %s on %s.", handle, n.Zone)
@@ -306,10 +302,7 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 		u.Say("%s", line)
 	}
 	if !o.noOpen {
-		shouldOpen := runtime.GOOS != "darwin" || proxyConfigured || nativehost.ExtensionRecentlySeen(state.ConfigBase(), 7*24*time.Hour)
-		if shouldOpen {
-			platform.OpenURL(n.Portal)
-		}
+		platform.OpenURL(cfg.OpenURL())
 	}
 	return nil
 }
