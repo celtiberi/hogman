@@ -374,7 +374,7 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 		return nil, "", link.Errorf("%v", err)
 	}
 	if l.DeviceKey == "" {
-		return nil, "", link.Errorf("that is an invite. Use a share link: on your pen's home page, press Get a share link")
+		return nil, "", link.Errorf("that is an invite. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)")
 	}
 	client, err := penapi.ControlClient(o.ControlCA)
 	if err != nil {
@@ -400,7 +400,8 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 }
 
 func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, string, error) {
-	p, err := ResolvePenConn(MyPens(), o.Pen, u)
+	joined := MyPens()
+	p, err := ResolvePenConnWithHosted(joined, HostedOnlyPens(joined), o.Pen, u)
 	if err != nil {
 		return nil, "", err
 	}

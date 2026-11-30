@@ -27,8 +27,9 @@ type WizardResult struct {
 // WizardDeps supplies injectable dependencies for testing RunWizard without
 // touching real pen directories or live loopback ports.
 type WizardDeps struct {
-	ListPens      func() []PenConn
-	DiscoverPorts func(exclude map[int]bool) []DiscoveredPort
+	ListPens       func() []PenConn
+	ListHostedOnly func(joined []PenConn) []HostedOnlyPen
+	DiscoverPorts  func(exclude map[int]bool) []DiscoveredPort
 }
 
 func (d *WizardDeps) listPens() []PenConn {
@@ -36,6 +37,16 @@ func (d *WizardDeps) listPens() []PenConn {
 		return d.ListPens()
 	}
 	return MyPens()
+}
+
+func (d *WizardDeps) listHostedOnly(joined []PenConn) []HostedOnlyPen {
+	if d != nil && d.ListHostedOnly != nil {
+		return d.ListHostedOnly(joined)
+	}
+	if d != nil && d.ListPens != nil {
+		return nil
+	}
+	return HostedOnlyPens(joined)
 }
 
 func (d *WizardDeps) discoverPorts(exclude map[int]bool) []DiscoveredPort {
@@ -62,18 +73,26 @@ func RunWizard(o StartOptions, u *ui.UI, deps *WizardDeps) (*WizardResult, error
 
 	u.Say("Share an app or folder on your pen (Enter cancels unless a [default] is shown).\n")
 
-	// 1. Resolve pen (if joined) or prompt for a one-time share link.
+	// 1. Resolve pen (if joined) or prompt for a one-time server setup link.
 	pens := deps.listPens()
+	hostedOnly := deps.listHostedOnly(pens)
 	var penLabel string
 	if len(pens) == 0 {
-		u.Say("This computer isn't joined to a pen yet. Get a one-time share link from your pen's home page.")
+		u.Say("This computer isn't joined to a pen as a personal device yet. Open your pen's home page → Add a site → On another computer, or paste a one-time server setup link below.")
+		if len(hostedOnly) > 0 {
+			parts := make([]string, 0, len(hostedOnly))
+			for _, h := range hostedOnly {
+				parts = append(parts, formatHostedOnlySummary(h))
+			}
+			u.Say("  Hosted-only pens here: %s — each new site needs its own command from that pen's home page.", strings.Join(parts, "; "))
+		}
 		rawLink, err := promptShareLink(u)
 		if err != nil {
 			return nil, err
 		}
 		res.RawLink = rawLink
 	} else {
-		p, err := ResolvePenConn(pens, o.Pen, u)
+		p, err := ResolvePenConnWithHosted(pens, hostedOnly, o.Pen, u)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +137,7 @@ func RunWizard(o StartOptions, u *ui.UI, deps *WizardDeps) (*WizardResult, error
 
 func promptShareLink(u *ui.UI) (string, error) {
 	for {
-		raw := strings.TrimSpace(u.Ask("  Paste your one-time share link (Enter to cancel): "))
+		raw := strings.TrimSpace(u.Ask("  Paste your one-time server setup link (Enter to cancel): "))
 		if raw == "" {
 			return "", link.Errorf("cancelled")
 		}
@@ -128,7 +147,7 @@ func promptShareLink(u *ui.UI) (string, error) {
 			continue
 		}
 		if parsed.DeviceKey == "" || !parsed.ForShare {
-			u.Note("that looks like a personal join/invite link — get a one-time share link (Get a share link on your pen's home page)")
+			u.Note("that looks like a personal join/invite link — use a one-time server setup link (from Add a site → On another computer on your pen's home page)")
 			continue
 		}
 		return raw, nil

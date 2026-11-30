@@ -113,7 +113,7 @@ func OpenNode(ctx context.Context, dir string, c *state.ShareConfig) (*tsnet.Ser
 	}
 	if !server {
 		node.Close()
-		return nil, nil, nil, Permanent(link.Errorf("that link adds a personal device, which can't be visited. Use a share link (Get a share link on your home page)"))
+		return nil, nil, nil, Permanent(link.Errorf("that link adds a personal device, which can't be visited. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)"))
 	}
 	a := agent.New(ac, node)
 	pool, err := penapi.TestACMECAPool()
