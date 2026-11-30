@@ -208,6 +208,42 @@ func ClaimPrivateNameBootstrap(ctx context.Context, stagingDir string, c *state.
 	return nil
 }
 
+const shareReadyMarker = ".ready"
+
+// acmeDirForShare returns the shared per-computer ACME storage directory for
+// standard shares under state.SharesBase(), and falls back to <dir>/acme for
+// explicit --state-dir shares (such as read-only sealed sidecar containers
+// where HOME is /nonexistent and only --state-dir is writable).
+func acmeDirForShare(dir string) string {
+	cleanDir := filepath.Clean(dir)
+	cleanBase := filepath.Clean(state.SharesBase())
+	rel, err := filepath.Rel(cleanBase, cleanDir)
+	if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return state.ShareACMEDir()
+	}
+	return filepath.Join(cleanDir, "acme")
+}
+
+func purgeShareCertWarn(dir, fqdn string) {
+	if fqdn == "" {
+		return
+	}
+	if err := PurgeCachedShareCert(acmeDirForShare(dir), fqdn); err != nil {
+		fsutil.DaemonLogger().Warn("could not purge cached share certificate", "fqdn", fqdn, "err", err)
+	}
+}
+
+func isFreshShare(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, shareReadyMarker)); err == nil {
+		return false
+	}
+	// Pre-I-60 shares kept their certificates under <dir>/acme/certificates.
+	if _, err := os.Stat(filepath.Join(dir, "acme", "certificates")); err == nil {
+		return false
+	}
+	return true
+}
+
 // Serve runs a share until ctx ends. ready is called once its name and
 // certificate are in place.
 func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareConfig)) error {
@@ -236,9 +272,8 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	state.WriteShareStatus(dir, "starting", "")
 	fail := func(err error) error { state.WriteShareStatus(dir, "error", err.Error()); return err }
 
-	certStateDir := filepath.Join(dir, "acme")
-	_, statErr := os.Stat(certStateDir)
-	fresh := os.IsNotExist(statErr) // never got as far as a certificate
+	legacyACMEDir := filepath.Join(dir, "acme")
+	fresh := isFreshShare(dir) // never got as far as a certificate
 	node, _, hc, err := OpenNode(ctx, dir, c)
 	if err != nil {
 		return fail(err)
@@ -292,7 +327,13 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	}
 	quiet := slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 
-	cm, err := NewCertManager(ACMEConfigFromEnv(c.Zone, c.FQDN(), certStateDir, hc))
+	acmeStorageDir := acmeDirForShare(dir)
+	if merr := MigrateLegacyACMEStorage(ctx, legacyACMEDir, acmeStorageDir); merr != nil {
+		fsutil.DaemonLogger().Warn("share ACME storage migration failed", "fqdn", c.FQDN(), "err", merr)
+	}
+	acmeCfg := ACMEConfigFromEnv(c.Zone, c.FQDN(), acmeStorageDir, hc)
+	acmeCfg.RetryStateDir = legacyACMEDir
+	cm, err := NewCertManager(acmeCfg)
 	if err != nil {
 		_ = ln443.Close()
 		if fresh {
@@ -316,6 +357,7 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 		}
 		return fail(out)
 	}
+	_ = fsutil.WriteFileAtomic(filepath.Join(dir, shareReadyMarker), []byte("ok\n"), 0o600)
 	go cm.RunFailoverLoop(ctx)
 	tlsSrv := &http.Server{
 		Handler:           h,
@@ -424,8 +466,11 @@ func UndoFresh(hc *http.Client, node io.Closer, dir string, c *state.ShareConfig
 		logger.Warn("could not remove share device", "fqdn", c.FQDN(), "err", err)
 	}
 	_ = node.Close()
-	for _, f := range []string{"node", "acme", "share.json", "authkey"} {
+	for _, f := range []string{"node", "acme", "share.json", "authkey", shareReadyMarker} {
 		_ = os.RemoveAll(filepath.Join(dir, f))
+	}
+	if c != nil && c.Name != "" && c.Zone != "" {
+		purgeShareCertWarn(dir, c.FQDN())
 	}
 	return nameOK && devOK
 }

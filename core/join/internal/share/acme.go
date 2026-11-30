@@ -259,6 +259,7 @@ type ACMEConfig struct {
 	Zone               string
 	Host               string
 	StorageDir         string
+	RetryStateDir      string
 	PrimaryCA          string
 	FallbackCA         string
 	Email              string
@@ -465,6 +466,9 @@ func NewCertManager(cfg ACMEConfig) (*CertManager, error) {
 	if cfg.StorageDir == "" {
 		return nil, errors.New("acme: storage directory is required")
 	}
+	if cfg.RetryStateDir == "" {
+		cfg.RetryStateDir = cfg.StorageDir
+	}
 	if cfg.HTTPClient == nil {
 		return nil, errors.New("acme: HTTP client is required")
 	}
@@ -613,6 +617,19 @@ func (m *CertManager) newSyncConfig(ctx context.Context, cfg *certmagic.Config, 
 }
 
 func (m *CertManager) syncCert(ctx context.Context, cfg *certmagic.Config, iss *certmagic.ACMEIssuer) error {
+	// Serialize one-time initial ACME account creation across concurrent shares
+	// on the same computer so two first-time shares never race to register
+	// separate accounts with the CA.
+	if !hasStoredACMEAccount(ctx, m.storage, iss.IssuerKey()) {
+		lockKey := "hogman_acme_account_" + certmagic.StorageKeys.Safe(iss.IssuerKey())
+		if err := m.storage.Lock(ctx, lockKey); err != nil {
+			return fmt.Errorf("lock ACME account init: %w", err)
+		}
+		defer func() { _ = m.storage.Unlock(context.Background(), lockKey) }()
+		if m.storageCertFresh(ctx, iss.IssuerKey()) {
+			return nil
+		}
+	}
 	syncCfg := m.newSyncConfig(ctx, cfg, iss)
 	if m.storageHasPair(ctx, iss.IssuerKey()) {
 		return syncCfg.RenewCertSync(ctx, m.host, false)
@@ -686,7 +703,11 @@ func (m *CertManager) ensureCached(ctx context.Context) bool {
 }
 
 func (m *CertManager) retryStatePath() string {
-	return filepath.Join(m.cfg.StorageDir, acmeRetryStateFile)
+	dir := m.cfg.RetryStateDir
+	if dir == "" {
+		dir = m.cfg.StorageDir
+	}
+	return filepath.Join(dir, acmeRetryStateFile)
 }
 
 func (m *CertManager) loadRetryState() acmeRetryState {
@@ -714,9 +735,161 @@ func (m *CertManager) saveRetryState(st acmeRetryState) {
 		m.log().Warn("acme: could not encode retry state", "host", m.host, "err", err)
 		return
 	}
-	if err := fsutil.WriteFileAtomic(m.retryStatePath(), data, 0o600); err != nil {
+	p := m.retryStatePath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		m.log().Warn("acme: could not create retry state dir", "host", m.host, "err", err)
+		return
+	}
+	if err := fsutil.WriteFileAtomic(p, data, 0o600); err != nil {
 		m.log().Warn("acme: could not save retry state", "host", m.host, "err", err)
 	}
+}
+
+// PurgeCachedShareCert deletes any cached certificate and private key for fqdn
+// from every issuer directory under sharedDir/certificates while leaving the
+// shared ACME account under sharedDir/acme and all other FQDNs' certificates
+// untouched. Called when a share's name is given back or rolled back (stop,
+// leave, UndoFresh) so private keys for released names do not linger on disk.
+func PurgeCachedShareCert(sharedDir, fqdn string) error {
+	if sharedDir == "" {
+		return nil
+	}
+	fqdn = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+	if fqdn == "" {
+		return nil
+	}
+	safeHost := certmagic.StorageKeys.Safe(fqdn)
+	if safeHost == "" || safeHost == "." || safeHost == ".." || strings.ContainsAny(safeHost, `/\`) {
+		return nil
+	}
+	certsRoot := filepath.Join(sharedDir, "certificates")
+	fi, err := os.Lstat(certsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	issuers, err := os.ReadDir(certsRoot)
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, iss := range issuers {
+		issName := iss.Name()
+		if issName == "" || issName == "." || issName == ".." {
+			continue
+		}
+		issPath := filepath.Join(certsRoot, issName)
+		issInfo, err := os.Lstat(issPath)
+		if err != nil || !issInfo.IsDir() || issInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		sitePath := filepath.Join(issPath, safeHost)
+		if _, err := os.Lstat(sitePath); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(sitePath); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// MigrateLegacyACMEStorage copies pre-existing per-share ACME account and
+// certificate files from legacyDir into the shared per-computer ACME storage
+// without overwriting any file already present in sharedDir or following
+// symlinks. Safe to call repeatedly; no-op if legacyDir has no acme/ or
+// certificates/ subtrees.
+func MigrateLegacyACMEStorage(ctx context.Context, legacyDir, sharedDir string) error {
+	if legacyDir == "" || sharedDir == "" || filepath.Clean(legacyDir) == filepath.Clean(sharedDir) {
+		return nil
+	}
+	subdirs := []string{"acme", "certificates"}
+	hasAny := false
+	for _, sub := range subdirs {
+		if fi, err := os.Lstat(filepath.Join(legacyDir, sub)); err == nil && fi.IsDir() {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		return nil
+	}
+	if err := os.MkdirAll(sharedDir, 0o700); err != nil {
+		return err
+	}
+	store := &certmagic.FileStorage{Path: sharedDir}
+	if err := store.Lock(ctx, "hogman_acme_migrate"); err != nil {
+		return err
+	}
+	defer func() { _ = store.Unlock(context.Background(), "hogman_acme_migrate") }()
+	for _, sub := range subdirs {
+		srcRoot := filepath.Join(legacyDir, sub)
+		dstRoot := filepath.Join(sharedDir, sub)
+		if err := copyTreeIfAbsent(srcRoot, dstRoot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyTreeIfAbsent(srcDir, dstDir string) error {
+	fi, err := os.Lstat(srcDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		srcPath := filepath.Join(srcDir, name)
+		dstPath := filepath.Join(dstDir, name)
+		info, err := os.Lstat(srcPath)
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if info.IsDir() {
+			if err := copyTreeIfAbsent(srcPath, dstPath); err != nil {
+				return err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			continue
+		}
+		if _, err := os.Lstat(dstPath); err == nil {
+			continue // keep existing file in shared storage
+		}
+		if err := os.MkdirAll(dstDir, 0o700); err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(srcPath)
+		if err != nil {
+			return err
+		}
+		if err := fsutil.WriteFileAtomic(dstPath, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *CertManager) clearRetryState() {

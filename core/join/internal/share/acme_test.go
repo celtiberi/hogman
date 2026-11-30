@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math/big"
 	"net"
@@ -33,6 +34,7 @@ import (
 	"github.com/mholt/acmez/v3/acme"
 
 	"hogman/join/internal/penapi"
+	"hogman/join/internal/state"
 )
 
 func newTLSServerForHost(t *testing.T, host string, handler http.Handler) *httptest.Server {
@@ -703,7 +705,8 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 
 	m := &mockLeafACMEServer{caPool: caPool}
 	var issuedMu sync.Mutex
-	var issuedPEM []byte
+	issuedPEMs := map[string][]byte{}
+	var orderSeq atomic.Int64
 	var certSeq atomic.Int64
 	nextNonce := func(w http.ResponseWriter) {
 		w.Header().Set("Replay-Nonce", "mock-nonce")
@@ -754,15 +757,23 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 	mux.HandleFunc("/order", func(w http.ResponseWriter, r *http.Request) {
 		nextNonce(w)
 		m.orderHits.Add(1)
+		reqHost := host
 		var jws struct {
 			Payload string `json:"payload"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&jws); err == nil {
 			if raw, err := base64.RawURLEncoding.DecodeString(jws.Payload); err == nil {
 				var ord struct {
-					Replaces string `json:"replaces"`
+					Replaces    string `json:"replaces"`
+					Identifiers []struct {
+						Type  string `json:"type"`
+						Value string `json:"value"`
+					} `json:"identifiers"`
 				}
 				_ = json.Unmarshal(raw, &ord)
+				if len(ord.Identifiers) > 0 && ord.Identifiers[0].Value != "" {
+					reqHost = ord.Identifiers[0].Value
+				}
 				m.mu.Lock()
 				m.orderReplaces = append(m.orderReplaces, ord.Replaces)
 				m.mu.Unlock()
@@ -782,16 +793,18 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 			})
 			return
 		}
-		w.Header().Set("Location", "https://"+r.Host+"/order/1")
+		oid := fmt.Sprintf("%d", orderSeq.Add(1))
+		w.Header().Set("Location", "https://"+r.Host+"/order/"+oid)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":      "ready",
-			"identifiers": []map[string]string{{"type": "dns", "value": host}},
-			"finalize":    "https://" + r.Host + "/finalize/1",
+			"identifiers": []map[string]string{{"type": "dns", "value": reqHost}},
+			"finalize":    "https://" + r.Host + "/finalize/" + oid,
 		})
 	})
-	mux.HandleFunc("/finalize/1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/finalize/", func(w http.ResponseWriter, r *http.Request) {
+		oid := strings.TrimPrefix(r.URL.Path, "/finalize/")
 		var jws struct {
 			Payload string `json:"payload"`
 		}
@@ -807,6 +820,10 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		leafHost := host
+		if len(csr.DNSNames) > 0 && csr.DNSNames[0] != "" {
+			leafHost = csr.DNSNames[0]
+		}
 		lifetime := time.Duration(m.leafLifetime.Load())
 		if lifetime <= 0 {
 			lifetime = 72 * time.Hour
@@ -818,8 +835,8 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 		}
 		leafTmpl := &x509.Certificate{
 			SerialNumber:   big.NewInt(887 + certSeq.Add(1)),
-			Subject:        pkix.Name{CommonName: host},
-			DNSNames:       []string{host},
+			Subject:        pkix.Name{CommonName: leafHost},
+			DNSNames:       []string{leafHost},
 			AuthorityKeyId: caTmpl.SubjectKeyId,
 			NotBefore:      notBefore,
 			NotAfter:       time.Now().Add(lifetime),
@@ -837,7 +854,7 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 			return
 		}
 		issuedMu.Lock()
-		issuedPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+		issuedPEMs[oid] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 		issuedMu.Unlock()
 		m.mu.Lock()
 		if m.firstLeaf == nil {
@@ -845,20 +862,22 @@ func newMockLeafACMEServer(t *testing.T, host string) *mockLeafACMEServer {
 		}
 		m.mu.Unlock()
 		nextNonce(w)
-		w.Header().Set("Location", "https://"+r.Host+"/order/1")
+		w.Header().Set("Location", "https://"+r.Host+"/order/"+oid)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":      "valid",
-			"identifiers": []map[string]string{{"type": "dns", "value": host}},
-			"certificate": "https://" + r.Host + "/cert/1",
+			"identifiers": []map[string]string{{"type": "dns", "value": leafHost}},
+			"certificate": "https://" + r.Host + "/cert/" + oid,
 		})
 	})
-	mux.HandleFunc("/cert/1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/cert/", func(w http.ResponseWriter, r *http.Request) {
+		oid := strings.TrimPrefix(r.URL.Path, "/cert/")
 		nextNonce(w)
 		w.Header().Set("Content-Type", "application/pem-certificate-chain")
 		issuedMu.Lock()
-		defer issuedMu.Unlock()
-		_, _ = w.Write(issuedPEM)
+		pemData := issuedPEMs[oid]
+		issuedMu.Unlock()
+		_, _ = w.Write(pemData)
 	})
 
 	m.srv = httptest.NewTLSServer(mux)
@@ -1539,5 +1558,280 @@ func TestShareACMEDuplicateCert429NoFallbackAndHonorsRetryAfter(t *testing.T) {
 	cm2.now = func() time.Time { return fakeNow }
 	if got := cm2.cappedWait(st); got != 12*time.Hour {
 		t.Fatalf("cappedWait on ExplicitRetryAfter = %s, want 12h", got)
+	}
+}
+
+func TestShareACMESharedAccountAndCertReuse(t *testing.T) {
+	const (
+		penZone = "bobo.pens.example.com"
+		hostA   = "alpha.bobo.pens.example.com"
+		hostB   = "beta.bobo.pens.example.com"
+	)
+	tmp := t.TempDir()
+	sharedDir := filepath.Join(tmp, "shared-acme")
+	shareDirA := filepath.Join(tmp, "shares", penZone, "alpha")
+	shareDirB := filepath.Join(tmp, "shares", penZone, "beta")
+	retryDirA := filepath.Join(shareDirA, "acme")
+	retryDirB := filepath.Join(shareDirB, "acme")
+	ca := newMockLeafACMEServer(t, hostA)
+
+	newCM := func(host, retryDir string) *CertManager {
+		t.Helper()
+		cm, err := NewCertManager(ACMEConfig{
+			Zone:          penZone,
+			Host:          host,
+			StorageDir:    sharedDir,
+			RetryStateDir: retryDir,
+			PrimaryCA:     ca.srv.URL + "/dir",
+			CARootFile:    ca.caFile,
+			HTTPClient:    &http.Client{Timeout: 5 * time.Second},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cm
+	}
+
+	// 1. First share registers one ACME account and obtains alpha's cert.
+	cmA1 := newCM(hostA, retryDirA)
+	if err := cmA1.Ensure(context.Background()); err != nil {
+		cmA1.Close()
+		t.Fatalf("alpha Ensure failed: %v", err)
+	}
+	serialA1 := verifyCertManagerHandshake(t, cmA1, hostA, ca.caPool)
+	cmA1.Close()
+	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 1 {
+		t.Fatalf("after alpha: acct=%d order=%d, want 1/1", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+
+	// 2. Second distinct share reuses the SAME ACME account (acctHits stays 1) and issues beta's cert.
+	cmB := newCM(hostB, retryDirB)
+	if err := cmB.Ensure(context.Background()); err != nil {
+		cmB.Close()
+		t.Fatalf("beta Ensure failed: %v", err)
+	}
+	_ = verifyCertManagerHandshake(t, cmB, hostB, ca.caPool)
+	cmB.Close()
+	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 2 {
+		t.Fatalf("I-60 regression: second share registered new account: acct=%d order=%d, want 1/2", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+
+	// 3a. Daemon restart of still-active alpha reuses BOTH the shared ACME account and cached cert.
+	cmARestart := newCM(hostA, retryDirA)
+	if err := cmARestart.Ensure(context.Background()); err != nil {
+		cmARestart.Close()
+		t.Fatalf("restarted alpha Ensure failed: %v", err)
+	}
+	serialARestart := verifyCertManagerHandshake(t, cmARestart, hostA, ca.caPool)
+	cmARestart.Close()
+	if serialA1.Cmp(serialARestart) != 0 {
+		t.Fatalf("restarted alpha changed cert serial: %v -> %v", serialA1, serialARestart)
+	}
+	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 2 {
+		t.Fatalf("restart hit CA unexpectedly: acct=%d order=%d, want 1/2", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+
+	// 3b. Stop/give-back of alpha purges alpha's cert+key from shared storage while
+	// keeping BOTH the shared ACME account and beta's cached cert intact.
+	if err := PurgeCachedShareCert(sharedDir, hostA); err != nil {
+		t.Fatalf("PurgeCachedShareCert(alpha) failed: %v", err)
+	}
+	if err := os.RemoveAll(shareDirA); err != nil {
+		t.Fatal(err)
+	}
+	issuerKey := cmB.primaryIss.IssuerKey()
+	if cmB.storage.Exists(context.Background(), certmagic.StorageKeys.SitePrivateKey(issuerKey, hostA)) {
+		t.Fatalf("alpha private key still present in shared storage after PurgeCachedShareCert")
+	}
+	if cmB.storage.Exists(context.Background(), certmagic.StorageKeys.SiteCert(issuerKey, hostA)) {
+		t.Fatalf("alpha cert still present in shared storage after PurgeCachedShareCert")
+	}
+	if !cmB.storage.Exists(context.Background(), certmagic.StorageKeys.SitePrivateKey(issuerKey, hostB)) {
+		t.Fatalf("PurgeCachedShareCert(alpha) unexpectedly removed beta's private key")
+	}
+	if !hasStoredACMEAccount(context.Background(), cmB.storage, issuerKey) {
+		t.Fatalf("PurgeCachedShareCert(alpha) unexpectedly removed shared ACME account")
+	}
+
+	// Re-sharing alpha after give-back MUST reuse the shared ACME account (acctHits stays 1)
+	// and issue a fresh certificate (orderHits becomes 3, new serial).
+	cmA2 := newCM(hostA, retryDirA)
+	if err := cmA2.Ensure(context.Background()); err != nil {
+		cmA2.Close()
+		t.Fatalf("re-shared alpha Ensure failed: %v", err)
+	}
+	serialA2 := verifyCertManagerHandshake(t, cmA2, hostA, ca.caPool)
+	cmA2.Close()
+	if serialA1.Cmp(serialA2) == 0 {
+		t.Fatalf("expected fresh cert serial after PurgeCachedShareCert, still got %v", serialA2)
+	}
+	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 3 {
+		t.Fatalf("I-60 regression: stop+re-share registered new account or wrong orders: acct=%d order=%d, want 1/3", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+
+	// 4. Per-share retry state stays isolated in RetryStateDir, never in shared StorageDir.
+	cmA3 := newCM(hostA, retryDirA)
+	defer cmA3.Close()
+	cmA3.saveRetryState(acmeRetryState{Failures: 2, NextAttempt: time.Now().Add(time.Minute)})
+	if _, err := os.Stat(filepath.Join(retryDirA, acmeRetryStateFile)); err != nil {
+		t.Fatalf("expected retry.json in share A retry dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sharedDir, acmeRetryStateFile)); !os.IsNotExist(err) {
+		t.Fatalf("retry.json leaked into shared ACME storage dir")
+	}
+	if _, err := os.Stat(filepath.Join(retryDirB, acmeRetryStateFile)); !os.IsNotExist(err) {
+		t.Fatalf("retry.json leaked into share B retry dir")
+	}
+}
+
+func TestShareACMEConcurrentAccountInitSingleRegistration(t *testing.T) {
+	const (
+		penZone = "bobo.pens.example.com"
+		hostA   = "conc-a.bobo.pens.example.com"
+		hostB   = "conc-b.bobo.pens.example.com"
+	)
+	tmp := t.TempDir()
+	sharedDir := filepath.Join(tmp, "shared-acme")
+	ca := newMockLeafACMEServer(t, hostA)
+
+	cmA, err := NewCertManager(ACMEConfig{
+		Zone:          penZone,
+		Host:          hostA,
+		StorageDir:    sharedDir,
+		RetryStateDir: filepath.Join(tmp, "retry-a"),
+		PrimaryCA:     ca.srv.URL + "/dir",
+		CARootFile:    ca.caFile,
+		HTTPClient:    &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cmA.Close()
+	cmB, err := NewCertManager(ACMEConfig{
+		Zone:          penZone,
+		Host:          hostB,
+		StorageDir:    sharedDir,
+		RetryStateDir: filepath.Join(tmp, "retry-b"),
+		PrimaryCA:     ca.srv.URL + "/dir",
+		CARootFile:    ca.caFile,
+		HTTPClient:    &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cmB.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, cm := range []*CertManager{cmA, cmB} {
+		wg.Add(1)
+		go func(m *CertManager) {
+			defer wg.Done()
+			if err := m.Ensure(context.Background()); err != nil {
+				errs <- err
+			}
+		}(cm)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Ensure failed: %v", err)
+	}
+	if got := ca.acctHits.Load(); got != 1 {
+		t.Fatalf("concurrent first-time shares registered %d ACME accounts, want 1", got)
+	}
+	if got := ca.orderHits.Load(); got != 2 {
+		t.Fatalf("concurrent shares made %d cert orders, want 2", got)
+	}
+	_ = verifyCertManagerHandshake(t, cmA, hostA, ca.caPool)
+	_ = verifyCertManagerHandshake(t, cmB, hostB, ca.caPool)
+}
+
+func TestMigrateLegacyACMEStorage(t *testing.T) {
+	const (
+		penZone   = "bobo.pens.example.com"
+		shareHost = "legacy.bobo.pens.example.com"
+	)
+	tmp := t.TempDir()
+	legacyDir := filepath.Join(tmp, "old-share", "acme")
+	sharedDir := filepath.Join(tmp, "shared-acme")
+	ca := newMockLeafACMEServer(t, shareHost)
+
+	// Seed a legacy per-share ACME directory via CertManager.
+	cmOld, err := NewCertManager(ACMEConfig{
+		Zone:       penZone,
+		Host:       shareHost,
+		StorageDir: legacyDir,
+		PrimaryCA:  ca.srv.URL + "/dir",
+		CARootFile: ca.caFile,
+		HTTPClient: &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmOld.Ensure(context.Background()); err != nil {
+		cmOld.Close()
+		t.Fatalf("seed legacy Ensure failed: %v", err)
+	}
+	serialOld := verifyCertManagerHandshake(t, cmOld, shareHost, ca.caPool)
+	cmOld.Close()
+
+	// Plant a symlink inside legacyDir/acme that MUST be skipped by migration.
+	sentinel := filepath.Join(tmp, "outside-secret")
+	if err := os.WriteFile(sentinel, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(sentinel, filepath.Join(legacyDir, "acme", "evil-link"))
+
+	if err := MigrateLegacyACMEStorage(context.Background(), legacyDir, sharedDir); err != nil {
+		t.Fatalf("MigrateLegacyACMEStorage failed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(sharedDir, "acme", "evil-link")); !os.IsNotExist(err) {
+		t.Fatalf("MigrateLegacyACMEStorage copied symlink into sharedDir")
+	}
+
+	// Delete the legacy share folder completely and ensure shared storage serves the migrated cert with 0 CA hits.
+	if err := os.RemoveAll(filepath.Dir(legacyDir)); err != nil {
+		t.Fatal(err)
+	}
+	cmNew, err := NewCertManager(ACMEConfig{
+		Zone:          penZone,
+		Host:          shareHost,
+		StorageDir:    sharedDir,
+		RetryStateDir: filepath.Join(tmp, "new-share", "acme"),
+		PrimaryCA:     ca.srv.URL + "/dir",
+		CARootFile:    ca.caFile,
+		HTTPClient:    &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cmNew.Close()
+	if err := cmNew.Ensure(context.Background()); err != nil {
+		t.Fatalf("migrated Ensure failed: %v", err)
+	}
+	serialNew := verifyCertManagerHandshake(t, cmNew, shareHost, ca.caPool)
+	if serialOld.Cmp(serialNew) != 0 {
+		t.Fatalf("migrated cert serial changed: %v -> %v", serialOld, serialNew)
+	}
+	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 1 {
+		t.Fatalf("migrated Ensure hit CA again: acct=%d order=%d, want 1/1", ca.acctHits.Load(), ca.orderHits.Load())
+	}
+}
+
+func TestACMEDirForShare(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("AppData", cfgHome)
+
+	stdDir := state.ShareDir("bobo.pens.example.com", "photos")
+	if got, want := acmeDirForShare(stdDir), state.ShareACMEDir(); got != want {
+		t.Fatalf("acmeDirForShare(standard %q) = %q, want %q", stdDir, got, want)
+	}
+
+	explicitDir := filepath.Join(t.TempDir(), "var-lib-hogman")
+	if got, want := acmeDirForShare(explicitDir), filepath.Join(explicitDir, "acme"); got != want {
+		t.Fatalf("acmeDirForShare(explicit %q) = %q, want %q", explicitDir, got, want)
 	}
 }

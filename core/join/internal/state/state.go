@@ -186,6 +186,15 @@ func ShareDir(zone, name string) string {
 	return filepath.Clean(filepath.Join(SharesBase(), zone, name))
 }
 
+// ShareACMEDir is the shared per-computer CertMagic ACME storage directory
+// reused by every share on this computer (ACME account registrations and
+// active share certificates). Individual FQDN certificates and private keys
+// are purged when a share is stopped, left, or rolled back so keys for
+// released names never linger on disk, while the ACME account stays reused.
+func ShareACMEDir() string {
+	return filepath.Join(SharesBase(), "acme")
+}
+
 func InstalledBinaryName(goos string) string {
 	if goos == "windows" {
 		return "hogman.exe"
