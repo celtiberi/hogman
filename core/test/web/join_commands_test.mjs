@@ -403,24 +403,36 @@ test('initJoinPage shows interactive share builder for for=share links and disab
   assert.ok(elems.get('cmd').textContent.includes('share --private-name ~/Photos'));
 });
 
-test('join-page extension install button and copy use same-origin icon and official store URL', () => {
+test('join-page extension install buttons and copy use same-origin icon and official store URLs', () => {
   const html = fs.readFileSync(new URL('../../join-page/index.html', import.meta.url), 'utf8');
-  const storeURL = 'https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk';
+  const joinJS = fs.readFileSync(new URL('../../join-page/join.js', import.meta.url), 'utf8');
+  const chromeURL = 'https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk';
+  const firefoxURL = 'https://addons.mozilla.org/firefox/addon/hogman/';
   assert.ok(!html.includes('nothing else to set'), 'join-page must not claim nothing else to set');
   assert.ok(!html.includes('maxlength='), 'join-page must not use HTML maxlength (D-56: validate instead of truncating)');
   assert.ok(!html.includes('Windows support is coming soon'), 'join-page Windows tab must be active');
+  assert.ok(!html.includes('Firefox: coming soon'), 'join-page must not say Firefox: coming soon');
+  assert.ok(!joinJS.includes('Firefox: coming soon'), 'join.js must not say Firefox: coming soon');
+  assert.ok(!html.includes('Mullvad') && !joinJS.includes('Mullvad'), 'join-page must not mention Mullvad');
   assert.ok(html.includes('href="/start.ps1"'), 'join-page Windows tab must link to /start.ps1');
   assert.ok(
-    html.includes(`<a class="ext-btn" href="${storeURL}" target="_blank" rel="noopener noreferrer">`),
+    html.includes(`<a class="ext-btn" href="${chromeURL}" target="_blank" rel="noopener noreferrer">`),
     'join-page must render a real anchor button pointing to the official Chrome Web Store URL',
   );
   assert.ok(
-    html.includes('<img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">'),
-    'join-page extension button must use the same-origin D-46 icon with empty alt',
+    html.includes(`<a class="ext-btn" href="${firefoxURL}" target="_blank" rel="noopener noreferrer">`),
+    'join-page must render a real anchor button pointing to the official Firefox Add-ons URL',
   );
-  assert.ok(html.includes('Install Hogman Extension'));
+  assert.ok(
+    html.includes('<img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">'),
+    'join-page extension buttons must use the same-origin D-46 icon with empty alt',
+  );
+  assert.ok(html.includes('<span class="ext-btn-title">Add to Chrome</span>'));
+  assert.ok(html.includes('<span class="ext-btn-title">Add to Firefox</span>'));
+  assert.ok(html.includes("Firefox v0.1.1 passed Mozilla's automated screening; a human review on AMO may still happen."));
   assert.ok(html.includes('open its popup and turn on <code id="proxy-zone">this pen</code>. No proxy settings needed'));
   assert.ok(html.includes('open its popup and turn on <code id="vpn-zone">this pen</code>'));
   assert.ok(html.includes('open its popup and turn on <code id="win-proxy-zone">this pen</code>. No proxy settings needed'));
   assert.ok(html.includes('open its popup and turn on <code id="win-vpn-zone">this pen</code>'));
+  assert.ok(joinJS.includes(firefoxURL), 'join.js work-theme VPN notes must link to official Firefox Add-ons URL');
 });

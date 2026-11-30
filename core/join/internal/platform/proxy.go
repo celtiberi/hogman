@@ -16,6 +16,10 @@ import (
 // Hogman browser extension (Chrome, Brave, Edge, Arc, Vivaldi).
 const ChromeExtensionStoreURL = "https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk"
 
+// FirefoxExtensionStoreURL is the published Firefox Add-ons (AMO) listing for
+// the Hogman browser extension (Firefox desktop).
+const FirefoxExtensionStoreURL = "https://addons.mozilla.org/firefox/addon/hogman/"
+
 // ParseAutoProxyOutput parses the output of `networksetup -getautoproxyurl`.
 func ParseAutoProxyOutput(out string) (rawURL string, enabled bool) {
 	for _, line := range strings.Split(out, "\n") {
@@ -196,11 +200,11 @@ func FormatBrowserProxyInstructions(goos, pacURL, zone string, zones, services [
 		multiNote = fmt.Sprintf("\n    (This same setup covers all %d pens: %s.)", len(zones), strings.Join(zones, ", "))
 	}
 	extLead := fmt.Sprintf(
-		"Using Chrome, Brave, Edge, Arc, or Vivaldi? Install the Hogman browser extension, then open its popup and turn on %s. No proxy settings needed.\n"+
+		"Using Chrome, Brave, Edge, Arc, Vivaldi, or Firefox? Install the Hogman browser extension, then open its popup and turn on %s. No proxy settings needed.\n"+
 			"    Chrome Web Store: %s\n"+
-			"    (Firefox: coming soon.)\n"+
+			"    Firefox Add-ons:  %s\n"+
 			"    Then open %s%s",
-		zone, ChromeExtensionStoreURL, portal, multiNote,
+		zone, ChromeExtensionStoreURL, FirefoxExtensionStoreURL, portal, multiNote,
 	)
 	switch goos {
 	case "darwin":

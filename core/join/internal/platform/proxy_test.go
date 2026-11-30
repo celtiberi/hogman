@@ -207,13 +207,13 @@ func TestParseNetworkServiceOrderAndInstructions(t *testing.T) {
 
 	pac := "http://127.0.0.1:18123/proxy.pac"
 	macMulti := FormatBrowserProxyInstructions("darwin", pac, "acme.pens.example", []string{"acme.pens.example"}, []string{"Wi-Fi", "USB 10/100/1000 LAN"})
-	const extLead = "Using Chrome, Brave, Edge, Arc, or Vivaldi? Install the Hogman browser extension, then open its popup and turn on acme.pens.example. No proxy settings needed."
+	const extLead = "Using Chrome, Brave, Edge, Arc, Vivaldi, or Firefox? Install the Hogman browser extension, then open its popup and turn on acme.pens.example. No proxy settings needed."
 	if !strings.HasPrefix(macMulti, extLead) {
 		t.Fatalf("darwin instructions should open with extension lead:\n%s", macMulti)
 	}
 	for _, want := range []string{
 		ChromeExtensionStoreURL,
-		"Firefox: coming soon",
+		FirefoxExtensionStoreURL,
 		"Other browsers (Safari, or no extension)",
 		"never asks for your Mac password",
 		"System Settings → Network → Wi-Fi and USB 10/100/1000 LAN → Details… → Proxies (set it on each one)",
@@ -224,6 +224,9 @@ func TestParseNetworkServiceOrderAndInstructions(t *testing.T) {
 		if !strings.Contains(macMulti, want) {
 			t.Fatalf("darwin multi-service instructions missing %q:\n%s", want, macMulti)
 		}
+	}
+	if strings.Contains(macMulti, "Firefox: coming soon") {
+		t.Fatalf("darwin instructions must not say Firefox: coming soon:\n%s", macMulti)
 	}
 	if strings.Contains(macMulti, "Tip:") || strings.Contains(macMulti, "?v=") || strings.Contains(macMulti, "nothing else to set") {
 		t.Fatalf("unexpected text in darwin instructions:\n%s", macMulti)
