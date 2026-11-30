@@ -428,8 +428,8 @@ func shouldFailoverACME(err error) bool {
 // custom Host such as *.gate.<domain>).
 type HomeConfig struct {
 	Zone               string
-	Host               string // the name to certify; default home.<Zone>
-	FileBase           string // files written are <FileBase>.crt and <FileBase>.key; default "home"
+	Host               string      // the name to certify; default home.<Zone>
+	FileBase           string      // files written are <FileBase>.crt and <FileBase>.key; default "home"
 	KeyMode            os.FileMode // file mode for <FileBase>.key; default 0600 (allowed: 0600 or 0640)
 	HomeTLSDir         string
 	StorageDir         string
