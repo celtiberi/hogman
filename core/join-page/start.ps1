@@ -336,10 +336,16 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
 
     $global:LASTEXITCODE = 0
     if ($LinkStdinArg) {
-        if ($ExtraArgs.Count -gt 0) {
-            $link | & $destPath @ExtraArgs "--link-stdin"
-        } else {
-            $link | & $destPath "--link-stdin"
+        $prevOutputEncoding = $OutputEncoding
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        try {
+            if ($ExtraArgs.Count -gt 0) {
+                $link | & $destPath @ExtraArgs "--link-stdin"
+            } else {
+                $link | & $destPath "--link-stdin"
+            }
+        } finally {
+            $OutputEncoding = $prevOutputEncoding
         }
     } elseif ($ExtraArgs.Count -gt 0) {
         & $destPath @ExtraArgs $link

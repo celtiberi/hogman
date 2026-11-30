@@ -30,6 +30,11 @@ func TestReadJoinLinkStdinAndOversizeRejection(t *testing.T) {
 		t.Fatalf("ReadJoinLink(stdin) = (%q, %v)", got, err)
 	}
 
+	gotBOM, err := u.ReadJoinLink(true, strings.NewReader("\uFEFFhttps://bobo.gate.example.com/join#k=xyz\r\n"))
+	if err != nil || gotBOM != "https://bobo.gate.example.com/join#k=xyz" {
+		t.Fatalf("ReadJoinLink(stdin with UTF-8 BOM) = (%q, %v)", gotBOM, err)
+	}
+
 	if _, err := u.ReadJoinLink(true, strings.NewReader("   \n")); err == nil {
 		t.Fatal("expected error for empty stdin")
 	}
