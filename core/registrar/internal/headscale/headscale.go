@@ -82,6 +82,23 @@ func IsNotFound(err error) bool {
 	return he.Status == http.StatusNotFound || strings.Contains(strings.ToLower(he.Body), "not found")
 }
 
+// IsAlreadyExpired reports that Headscale refused to expire a pre-auth key
+// specifically because that pre-auth key is already expired (Headscale 0.29.7
+// ErrPreAuthKeyExpired: "auth-key expired"). Unrelated errors containing the
+// word "expired" (such as an expired API key, TLS cert, or deadline) return
+// false so callers fail closed.
+func IsAlreadyExpired(err error) bool {
+	var he *Error
+	if !errors.As(err, &he) {
+		return false
+	}
+	if he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden {
+		return false
+	}
+	lower := strings.ToLower(he.Body)
+	return strings.Contains(lower, "auth-key expired") && !strings.Contains(lower, "used")
+}
+
 const (
 	// 8 MiB caps memory on malformed responses; GET /api/v1/node averages ~1 KB/node,
 	// so this comfortably covers pens up to several thousand nodes.

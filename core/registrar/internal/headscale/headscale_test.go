@@ -114,3 +114,57 @@ func TestHeadscaleClientHardening(t *testing.T) {
 		t.Fatalf("Node(7) = (%+v, %v)", n, err)
 	}
 }
+
+func TestIsAlreadyExpiredPinnedToHeadscale0297(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "headscale 0.29.7 plain ErrPreAuthKeyExpired",
+			err:  &Error{Status: http.StatusInternalServerError, Body: "auth-key expired"},
+			want: true,
+		},
+		{
+			name: "headscale 0.29.7 grpc-gateway JSON ErrPreAuthKeyExpired",
+			err:  &Error{Status: http.StatusInternalServerError, Body: `{"code":2,"message":"auth-key expired","details":[]}`},
+			want: true,
+		},
+		{
+			name: "headscale 0.29.7 ErrSingleUseAuthKeyHasBeenUsed",
+			err:  &Error{Status: http.StatusInternalServerError, Body: `{"code":2,"message":"auth-key has already been used","details":[]}`},
+			want: false,
+		},
+		{
+			name: "expired API key 401 must fail closed",
+			err:  &Error{Status: http.StatusUnauthorized, Body: "api key expired"},
+			want: false,
+		},
+		{
+			name: "expired API key 500 must fail closed",
+			err:  &Error{Status: http.StatusInternalServerError, Body: "api key expired"},
+			want: false,
+		},
+		{
+			name: "auth-key expired on 401 must fail closed",
+			err:  &Error{Status: http.StatusUnauthorized, Body: "auth-key expired"},
+			want: false,
+		},
+		{
+			name: "unrelated TLS cert expired must fail closed",
+			err:  &Error{Status: http.StatusBadGateway, Body: "x509: certificate has expired"},
+			want: false,
+		},
+		{
+			name: "non headscale.Error",
+			err:  errors.New("auth-key expired"),
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := IsAlreadyExpired(tc.err); got != tc.want {
+			t.Errorf("%s: IsAlreadyExpired(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}

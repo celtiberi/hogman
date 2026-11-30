@@ -30,7 +30,8 @@ const usage = `registrar: members, invites, devices and names for one Hogman net
   invite list
   invite revoke <id>
 
-  device key <handle> personal|server    one-time key to join a device (personal: a member's
+  device key <handle> personal|server [--ttl 168h] [--replace-open]
+                                         one-time key to join a device (personal: a member's
                                          first device only; there is no account recovery)
   device list
   device rm <id>
@@ -47,16 +48,33 @@ func cliBad(f string, a ...any) error {
 	return &registrar.Error{Kind: registrar.KindInvalid, Msg: fmt.Sprintf(f, a...)}
 }
 
-// splitFlags pulls "--name value" pairs out of args, wherever they appear.
+var boolFlags = map[string]bool{
+	"replace-open": true,
+}
+
+// splitFlags pulls "--name value", "--name=value", and known boolean flags out
+// of args, wherever they appear.
 func splitFlags(args []string) (pos []string, flags map[string]string) {
 	flags = map[string]string{}
 	for i := 0; i < len(args); i++ {
-		if strings.HasPrefix(args[i], "--") && i+1 < len(args) {
-			flags[strings.TrimPrefix(args[i], "--")] = args[i+1]
-			i++
-			continue
+		arg := args[i]
+		if strings.HasPrefix(arg, "--") && len(arg) > 2 {
+			raw := strings.TrimPrefix(arg, "--")
+			if name, val, hasEq := strings.Cut(raw, "="); hasEq {
+				flags[name] = val
+				continue
+			}
+			if boolFlags[raw] {
+				flags[raw] = "true"
+				continue
+			}
+			if i+1 < len(args) {
+				flags[raw] = args[i+1]
+				i++
+				continue
+			}
 		}
-		pos = append(pos, args[i])
+		pos = append(pos, arg)
 	}
 	return
 }
@@ -133,7 +151,7 @@ func cli(ctx context.Context, s *registrar.Service, args []string) error {
 	case "invite":
 		handled, err = cliInvite(s, a, sub, rest, flags)
 	case "device":
-		handled, err = cliDevice(ctx, s, a, sub, rest)
+		handled, err = cliDevice(ctx, s, a, sub, rest, flags)
 	case "name":
 		handled, err = cliName(s, a, sub, rest, flags)
 	case "audit":
@@ -274,13 +292,39 @@ func cliInvite(s *registrar.Service, a registrar.Actor, sub string, rest []strin
 	return true, nil
 }
 
-func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub string, rest []string) (bool, error) {
+func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub string, rest []string, flags map[string]string) (bool, error) {
 	switch sub {
 	case "key":
-		if err := need(rest, 2, "device key <handle> personal|server"); err != nil {
+		if err := need(rest, 2, "device key <handle> personal|server [--ttl 168h] [--replace-open]"); err != nil {
 			return true, err
 		}
-		key, exp, err := s.IssueDeviceKey(ctx, a, rest[0], rest[1])
+		if len(rest) > 2 {
+			return true, cliBad("unexpected argument %q", rest[2])
+		}
+		for k := range flags {
+			if k != "ttl" && k != "replace-open" {
+				return true, cliBad("unknown flag --%s", k)
+			}
+		}
+		var opts registrar.DeviceKeyOptions
+		if v, ok := flags["ttl"]; ok {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return true, cliBad("--ttl: %v", err)
+			}
+			if d <= 0 {
+				return true, cliBad("--ttl must be positive")
+			}
+			opts.TTL = d
+		}
+		if v, ok := flags["replace-open"]; ok {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return true, cliBad("--replace-open: %v", err)
+			}
+			opts.ReplaceOpen = b
+		}
+		key, exp, err := s.IssueDeviceKeyWithOptions(ctx, a, rest[0], rest[1], opts)
 		if err != nil {
 			return true, err
 		}
