@@ -256,6 +256,12 @@ func (s *Store) LockMemberFile() (func(), error) {
 	return s.lockAdvisoryFile(".member.lock")
 }
 
+// LockOwnerKeyFile serializes CLI first-owner key re-issues across concurrent
+// registrar processes so two re-issues cannot race and leave two open owner keys.
+func (s *Store) LockOwnerKeyFile() (func(), error) {
+	return s.lockAdvisoryFile(".owner-key.lock")
+}
+
 // Close closes the underlying SQLite database handle.
 func (s *Store) Close() error { return s.db.Close() }
 

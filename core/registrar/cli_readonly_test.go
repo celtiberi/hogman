@@ -21,6 +21,8 @@ func TestIsReadOnlyCLI(t *testing.T) {
 		{[]string{"invite", "create", "--role", "member"}, false},
 		{[]string{"invite", "revoke", "1"}, false},
 		{[]string{"device", "key", "alice", "personal"}, false},
+		{[]string{"device", "key", "alice", "personal", "--ttl", "168h", "--replace-open"}, false},
+		{[]string{"device", "key", "--replace-open", "alice", "personal", "--ttl=168h"}, false},
 		{[]string{"device", "rm", "1"}, false},
 		{[]string{"name", "claim", "alice", "blog", "1"}, false},
 		{[]string{"name", "release", "blog"}, false},

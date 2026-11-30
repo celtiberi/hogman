@@ -227,7 +227,7 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 		}
 		return nil, forbidden("invite not valid")
 	}
-	key, exp, err := s.issueKeyCapped(ctx, m, "personal", s.cfg.MaxDevices, 0, 0, false, &store.AuditRecord{
+	key, exp, err := s.issueKeyCapped(ctx, m, "personal", s.cfg.DeviceKeyTTL, s.cfg.MaxDevices, 0, 0, false, &store.AuditRecord{
 		Actor:  handle,
 		Action: "invite.redeem",
 		Target: fmt.Sprintf("invite#%d", inv.ID),

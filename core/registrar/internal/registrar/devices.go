@@ -11,12 +11,62 @@ import (
 	"hogman/registrar/internal/store"
 )
 
+// MaxFirstOwnerKeyTTL caps the extended lifetime allowed for a new pen owner's
+// first personal device key before any device has joined (D-61).
+const MaxFirstOwnerKeyTTL = 7 * 24 * time.Hour
+
+// DeviceKeyOptions customizes CLI-only initial owner key issuance (D-61).
+type DeviceKeyOptions struct {
+	TTL         time.Duration
+	ReplaceOpen bool
+}
+
 func (s *Service) IssueDeviceKey(ctx context.Context, a Actor, handle, kind string) (string, int64, error) {
+	return s.IssueDeviceKeyWithOptions(ctx, a, handle, kind, DeviceKeyOptions{})
+}
+
+func (s *Service) IssueDeviceKeyWithOptions(ctx context.Context, a Actor, handle, kind string, opts DeviceKeyOptions) (string, int64, error) {
 	if kind != "personal" && kind != "server" {
 		return "", 0, bad("kind must be personal or server")
 	}
+	if opts.TTL < 0 {
+		return "", 0, bad("device key TTL must be positive")
+	}
+	if opts.TTL > 0 {
+		if !a.CLI || kind != "personal" {
+			return "", 0, forbidden("custom device key TTL is only allowed for an owner's first personal device via CLI")
+		}
+		if opts.TTL > MaxFirstOwnerKeyTTL {
+			return "", 0, bad("device key TTL cannot exceed %s", MaxFirstOwnerKeyTTL)
+		}
+	}
+	if opts.ReplaceOpen {
+		if !a.CLI || kind != "personal" {
+			return "", 0, forbidden("replacing open device keys is only allowed for an owner's first personal device via CLI")
+		}
+		// Serialize concurrent CLI owner-key re-issues across processes so two
+		// callers cannot race and leave two live owner pre-auth keys open.
+		unlock, lockErr := s.st.LockOwnerKeyFile()
+		if lockErr != nil {
+			return "", 0, fmt.Errorf("lock owner key reissue: %w", lockErr)
+		}
+		defer unlock()
+		// Sync with Headscale before checking HasJoined so a device that
+		// enrolled moments ago (before registrar serve's periodic sync tick)
+		// is recorded in SQLite and blocks re-issue (D-16 / D-61).
+		if err := s.Sync(ctx); err != nil {
+			return "", 0, fmt.Errorf("sync before owner key reissue: %w", err)
+		}
+	}
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
+
 	var err error
 	if a, err = s.refreshActorLocked(a); err != nil {
 		return "", 0, err
@@ -30,6 +80,9 @@ func (s *Service) IssueDeviceKey(ctx context.Context, a Actor, handle, kind stri
 		"only the owner can add devices for an owner or admin",
 	); err != nil {
 		return "", 0, err
+	}
+	if (opts.TTL > 0 || opts.ReplaceOpen) && m.Role != "owner" {
+		return "", 0, forbidden("extended TTL and open-key replacement are only allowed for the pen owner")
 	}
 	if !a.Is(m) && kind == "personal" {
 		// No account recovery (D-16): a personal key joins a device as that
@@ -51,6 +104,80 @@ func (s *Service) IssueDeviceKey(ctx context.Context, a Actor, handle, kind stri
 	if m.Status != "active" {
 		return "", 0, conflict("%s is %s", handle, m.Status)
 	}
+
+	revokedCount := 0
+	if opts.ReplaceOpen {
+		openKeys, err := s.st.OpenDeviceKeys(m.ID)
+		if err != nil {
+			return "", 0, err
+		}
+		var personalOpen []*store.DeviceKey
+		for _, k := range openKeys {
+			if k.Kind == "personal" {
+				personalOpen = append(personalOpen, k)
+			}
+		}
+		// Expire every open personal key in Headscale BEFORE marking revoked_at
+		// in SQLite, then run one more Sync() so a device that enrolled in the
+		// tiny window right before ExpireKey is properly enrolled and triggers
+		// HasJoined instead of being deleted as a stray.
+		for _, k := range personalOpen {
+			if err := s.hs.ExpireKey(ctx, k.HSKeyID); err != nil && !headscale.IsNotFound(err) && !headscale.IsAlreadyExpired(err) {
+				s.mu.Unlock()
+				locked = false
+				_ = s.Sync(ctx)
+				if joined, jerr := s.st.HasJoined(m.ID); jerr == nil && joined {
+					return "", 0, forbidden("%s has already joined a device, and there is no account recovery: invite them again as a new member", handle)
+				}
+				return "", 0, fmt.Errorf("expire open device key %s: %w", k.HSKeyID, err)
+			}
+		}
+		if len(personalOpen) > 0 {
+			s.mu.Unlock()
+			locked = false
+			if err := s.Sync(ctx); err != nil {
+				return "", 0, fmt.Errorf("sync after expiring owner device keys: %w", err)
+			}
+			s.mu.Lock()
+			locked = true
+			m, err = s.member(handle)
+			if err != nil {
+				return "", 0, err
+			}
+			if m.Role != "owner" {
+				return "", 0, forbidden("extended TTL and open-key replacement are only allowed for the pen owner")
+			}
+			if m.Status != "active" {
+				return "", 0, conflict("%s is %s", handle, m.Status)
+			}
+			joined, err := s.st.HasJoined(m.ID)
+			if err != nil {
+				return "", 0, err
+			}
+			if joined {
+				return "", 0, forbidden("%s has already joined a device, and there is no account recovery: invite them again as a new member", handle)
+			}
+			for _, k := range personalOpen {
+				if err := s.st.RevokeDeviceKey(k.ID); err != nil {
+					return "", 0, fmt.Errorf("revoke open device key %d: %w", k.ID, err)
+				}
+				revokedCount++
+			}
+		}
+	}
+
+	ttl := s.cfg.DeviceKeyTTL
+	if opts.TTL > 0 {
+		ttl = opts.TTL
+	}
+	detail := kind
+	if opts.TTL > 0 {
+		detail += " ttl=" + opts.TTL.String()
+	}
+	if opts.ReplaceOpen {
+		detail += fmt.Sprintf(" replace_open=true revoked=%d", revokedCount)
+	}
+
 	maxOpen := 0
 	maxDevices := 0
 	ownerFloor := 0
@@ -93,11 +220,11 @@ func (s *Service) IssueDeviceKey(ctx context.Context, a Actor, handle, kind stri
 			}
 		}
 	}
-	key, exp, err := s.issueKeyCapped(ctx, m, kind, maxDevices, maxOpen, ownerFloor, bypassCap, &store.AuditRecord{
+	key, exp, err := s.issueKeyCapped(ctx, m, kind, ttl, maxDevices, maxOpen, ownerFloor, bypassCap, &store.AuditRecord{
 		Actor:  a.String(),
 		Action: "device.key",
 		Target: handle,
-		Detail: kind,
+		Detail: detail,
 	})
 	if err != nil {
 		switch {
@@ -112,13 +239,13 @@ func (s *Service) IssueDeviceKey(ctx context.Context, a Actor, handle, kind stri
 	return key, exp, nil
 }
 
-func (s *Service) issueKeyCapped(ctx context.Context, m *store.Member, kind string, maxDevices, maxOpenForMember, ownerPersonalFloor int, bypassCap bool, audit *store.AuditRecord) (string, int64, error) {
+func (s *Service) issueKeyCapped(ctx context.Context, m *store.Member, kind string, ttl time.Duration, maxDevices, maxOpenForMember, ownerPersonalFloor int, bypassCap bool, audit *store.AuditRecord) (string, int64, error) {
 	var k *headscale.PreAuthKey
 	var err error
 	if kind == "server" {
-		k, err = s.hs.CreateKey(ctx, "", []string{"tag:server"}, s.cfg.DeviceKeyTTL)
+		k, err = s.hs.CreateKey(ctx, "", []string{"tag:server"}, ttl)
 	} else {
-		k, err = s.hs.CreateKey(ctx, m.HSUserID, nil, s.cfg.DeviceKeyTTL)
+		k, err = s.hs.CreateKey(ctx, m.HSUserID, nil, ttl)
 	}
 	if err != nil {
 		return "", 0, err
@@ -127,7 +254,7 @@ func (s *Service) issueKeyCapped(ctx context.Context, m *store.Member, kind stri
 		MemberID:  m.ID,
 		Kind:      kind,
 		HSKeyID:   k.ID,
-		ExpiresAt: s.clock().Add(s.cfg.DeviceKeyTTL).Unix(),
+		ExpiresAt: s.clock().Add(ttl).Unix(),
 		BypassCap: bypassCap,
 	}
 	if err := s.st.InsertDeviceKeyCappedAudited(dk, maxDevices, maxOpenForMember, ownerPersonalFloor, audit); err != nil {

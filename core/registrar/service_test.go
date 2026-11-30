@@ -45,9 +45,11 @@ type fakeHeadscale struct {
 	listNodesCalls  int
 	getNodeCalls    int
 	setPolicyCalls  int
+	expiredKeys     []string
 	onListNodes     func(context.Context)
 	onGetNode       func(context.Context, string)
 	onDeleteNode    func(http.ResponseWriter, string) bool
+	onExpireKey     func(http.ResponseWriter, string) bool
 	srv             *httptest.Server
 }
 
@@ -100,16 +102,27 @@ func newFakeHeadscale(t *testing.T) *fakeHeadscale {
 			return
 		}
 		var in struct {
-			ACLTags []string `json:"aclTags"`
+			ACLTags    []string `json:"aclTags"`
+			Expiration string   `json:"expiration"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		f.nextKeyID++
 		id := strconv.Itoa(f.nextKeyID)
-		k := headscale.PreAuthKey{ID: id, Key: "hskey-test-" + id, ACLTags: in.ACLTags}
+		k := headscale.PreAuthKey{ID: id, Key: "hskey-test-" + id, Expiration: in.Expiration, ACLTags: in.ACLTags}
 		f.keys[id] = k
 		_ = json.NewEncoder(w).Encode(map[string]any{"preAuthKey": k})
 	})
 	mux.HandleFunc("POST /api/v1/preauthkey/expire", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.expiredKeys = append(f.expiredKeys, in.ID)
+		if f.onExpireKey != nil && f.onExpireKey(w, in.ID) {
+			return
+		}
 		w.WriteHeader(200)
 	})
 	mux.HandleFunc("GET /api/v1/node", func(w http.ResponseWriter, r *http.Request) {
