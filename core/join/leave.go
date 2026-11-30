@@ -437,10 +437,6 @@ func (r *leaveRunner) defaultAssessLeaveRisk(cfg *state.AgentConfig, controlCA s
 	return leaveRiskUnknown
 }
 
-func assessLeaveRisk(cfg *state.AgentConfig) leaveRisk {
-	return defaultLeaveRunner(nil).defaultAssessLeaveRisk(cfg, "")
-}
-
 // leaveRiskFromMe decides from /api/me whether leaving this device would leave
 // the pen without an owner. Fails closed on older registrars that omit is_owner.
 func leaveRiskFromMe(me penapi.MeView) leaveRisk {

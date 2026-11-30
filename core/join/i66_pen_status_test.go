@@ -440,6 +440,9 @@ func TestLeaveDeletedSleepingAndUnreachableViaProbe(t *testing.T) {
 	if err := r.leaveCmd([]string{"sleepy.pens.example.test"}, options{}); err == nil {
 		t.Fatal("interactive sleeping with wrong typed name should refuse")
 	}
+	if len(*left) != 0 {
+		t.Fatalf("interactive sleeping with wrong typed name left: %+v", *left)
+	}
 	if len(*warnings) != 1 || !strings.Contains((*warnings)[0], "is asleep (an owner can still wake or renew it)") {
 		t.Fatalf("interactive sleeping warnings = %v", *warnings)
 	}
@@ -457,6 +460,9 @@ func TestLeaveDeletedSleepingAndUnreachableViaProbe(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Couldn't reach unk.pens.example.test right now") ||
 		!strings.Contains(err.Error(), "hogman leave --force unk.pens.example.test") {
 		t.Fatalf("404 without --force: err = %v", err)
+	}
+	if len(*left) != 0 {
+		t.Fatalf("404 without --force unexpectedly left: %+v", *left)
 	}
 }
 
