@@ -241,8 +241,16 @@ test('renderPenDelete gates submit on pen name match and keeps button disabled o
   byId['pen-delete-open'].onclick();
   assert.equal(byId['pen-delete-go'].disabled, true);
 
+  // Oversize pasted confirmation (>63 code points) shows an explicit error instead of silently truncating (I-53 / D-56).
+  byId['pen-delete-input'].value = 'a'.repeat(70);
+  byId['pen-delete-input'].oninput();
+  assert.equal(byId['pen-delete-err'].hidden, false);
+  assert.match(byId['pen-delete-err'].textContent, /max 63 characters/);
+  assert.equal(byId['pen-delete-go'].disabled, true);
+
   byId['pen-delete-input'].value = 'BOBO';
   byId['pen-delete-input'].oninput();
+  assert.equal(byId['pen-delete-err'].hidden, true);
   assert.equal(byId['pen-delete-go'].disabled, false);
 
   // First attempt fails -> error shown and button re-enabled because input still matches.

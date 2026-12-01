@@ -129,16 +129,18 @@ export function renderPenDelete({ doc, api, navigate }, me) {
   const err = $('pen-delete-err');
   const syncMatch = () => {
     const val = inp.value.trim();
+    go.disabled = [...val].length > 63 || val.toLowerCase() !== pen.toLowerCase();
+  };
+  inp.oninput = () => {
+    const val = inp.value.trim();
     if ([...val].length > 63) {
       err.textContent = `Pen name confirmation is too long (max 63 characters). Type ${pen} to confirm.`;
       err.hidden = false;
-      go.disabled = true;
-      return;
+    } else {
+      err.hidden = true;
     }
-    err.hidden = true;
-    go.disabled = val.toLowerCase() !== pen.toLowerCase();
+    syncMatch();
   };
-  inp.oninput = syncMatch;
   $('pen-delete-open').onclick = () => {
     openRow.hidden = true;
     box.hidden = false;
