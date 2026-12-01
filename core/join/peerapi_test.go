@@ -139,7 +139,7 @@ func TestBuildTagsFileAndDockerfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", regPath, err)
 	}
-	if !bytes.Equal(raw, regRaw) {
+	if !bytes.Equal(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), bytes.ReplaceAll(regRaw, []byte("\r\n"), []byte("\n"))) {
 		t.Fatalf("core/join/build-tags.txt and core/registrar/build-tags.txt differ (run: cd core/join && go run ./cmd/gen-build-tags)")
 	}
 }

@@ -198,8 +198,9 @@ func run(allowlistPath string, targets []string, checkOnly, listOnly bool, stdou
 			if err != nil {
 				return fmt.Errorf("read %s: %w (run: cd core/join && go run ./cmd/gen-build-tags)", dst, err)
 			}
-			if !bytes.Equal(got, want) {
-				return fmt.Errorf("%s is out of date with %s (got %d bytes, want %d bytes; run: cd core/join && go run ./cmd/gen-build-tags)", dst, allowlistPath, len(got), len(want))
+			gotNorm := bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n"))
+			if !bytes.Equal(gotNorm, want) {
+				return fmt.Errorf("%s is out of date with %s (got %d bytes, want %d bytes; run: cd core/join && go run ./cmd/gen-build-tags)", dst, allowlistPath, len(gotNorm), len(want))
 			}
 		}
 		fmt.Fprintf(stdout, "OK: %d target(s) match %s (%d kept, %d omitted)\n", len(targets), allowlistPath, len(keep), len(tags))

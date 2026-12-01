@@ -114,6 +114,17 @@ func TestRunCheckDetectsDrift(t *testing.T) {
 	if err := run(allow, []string{target}, true, false, &buf); err != nil {
 		t.Fatalf("check run failed on clean target: %v", err)
 	}
+	// Windows Git checkouts may convert LF -> CRLF; --check must accept CRLF.
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, bytes.ReplaceAll(raw, []byte("\n"), []byte("\r\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(allow, []string{target}, true, false, &buf); err != nil {
+		t.Fatalf("check run failed on CRLF target: %v", err)
+	}
 	if err := os.WriteFile(target, []byte("ts_omit_peerapiserver\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

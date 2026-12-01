@@ -4,7 +4,10 @@
 *
 !go.mod
 !go.sum
+!build-tags.txt
 !*.go
+!cmd/
+!cmd/**/*.go
 !internal/
 !internal/**/*.go
 !hogman-linux-*

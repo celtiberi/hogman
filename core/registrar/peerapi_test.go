@@ -148,7 +148,7 @@ func TestBuildScriptsTagParity(t *testing.T) {
 	if _, err := os.Stat(allowPath); err == nil {
 		keep := parseAllowlistFile(t, allowPath)
 		want := []byte(strings.Join(featuretags.MinTags(keep...), ",") + "\n")
-		if !bytes.Equal(raw, want) {
+		if !bytes.Equal(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), want) {
 			t.Fatalf("core/registrar/build-tags.txt drifted from core/build-tags-allowlist.txt against registrar's tailscale.com version (run: cd core/join && go run ./cmd/gen-build-tags)")
 		}
 	}
