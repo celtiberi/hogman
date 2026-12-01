@@ -10,6 +10,8 @@ func TestIsReadOnlyCLI(t *testing.T) {
 		{[]string{"member", "list"}, true},
 		{[]string{"invite", "list"}, true},
 		{[]string{"device", "list"}, true},
+		{[]string{"device", "keys"}, true},
+		{[]string{"device", "keys", "--json"}, true},
 		{[]string{"name", "list"}, true},
 		{[]string{"audit"}, true},
 		{[]string{"audit", "25"}, true},
