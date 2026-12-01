@@ -50,8 +50,11 @@ func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 				if len(args) != 1 && len(args) != 2 {
 					return usageErrorf("usage: hogman share --private-name <target> ['<server link>'] [--note \"Label\"]\n  (run 'hogman share --help' for more)")
 				}
-				if len(args) == 2 && !strings.Contains(link.TrimMatchingQuotes(args[1]), "://") {
-					return usageErrorf("cannot pass both a share name (%q) and --private-name; use: hogman share --private-name %s [--note %q]", args[0], args[1], args[0])
+				if len(args) == 2 {
+					arg1 := link.TrimMatchingQuotes(args[1])
+					if !strings.Contains(arg1, "://") && !link.LooksLikePenCode(arg1) {
+						return usageErrorf("cannot pass both a share name (%q) and --private-name; use: hogman share --private-name %s [--note %q]", args[0], args[1], args[0])
+					}
 				}
 				rawLink := ""
 				if len(args) == 2 {

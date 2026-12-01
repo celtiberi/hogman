@@ -38,6 +38,26 @@ check "leave works (exit $rc)" grep -q "Left $ZONE" <<<"$out"
 conn_gone() { ! run carol-desktop test -e "/root/.config/hogman/$ZONE"; }
 check "leave removed the pen's connection and its settings" conn_gone
 
+# Exercise the real compiled `hogman` binary joining via short `<host>/<code>` pen code,
+# then clean up the pen code and member cleanly so subsequent phases stay unaffected.
+pc_cli_json="$(api alice-laptop-tools POST /api/admin/pen-code '{"ttl":"1h","max_uses":2}')"
+PC_CLI_ID="$(jq -r '.id' <<<"$pc_cli_json")"
+PC_CLI_SHORT="$(jq -r '.short_join' <<<"$pc_cli_json")"
+out="$(join_tool carol-desktop --yes --handle penny --hostname carol-desktop "$PC_CLI_SHORT" 2>&1)"; rc=$?
+[ $rc = 0 ] || echo "$out" | sed 's/^/        | /'
+check "hogman CLI joins via short pen code <host>/<code> with --yes (exit $rc)" bash -c 'test "$1" = 0 && grep -q "You'\''re in. You are penny on $2" <<<"$3"' _ "$rc" "$ZONE" "$out"
+pc_penny_in_herd() {
+  api alice-laptop-tools GET '/api/admin/herd?q=penny' \
+    | jq -e --argjson id "$1" 'any(.members[]; .handle == "penny" and .pen_code_id == $id)' >/dev/null
+}
+check "the registrar recorded penny's device with pen-code provenance" pc_penny_in_herd "$PC_CLI_ID"
+out="$(join_tool carol-desktop leave "$ZONE" 2>&1)"
+pc_revoke_penny() {
+  api alice-laptop-tools POST /api/admin/pen-code/revoke-members "{\"pen_code_id\":$1}" \
+    | jq -e '.closed == true and (.removed | index("penny") != null)' >/dev/null
+}
+check "clean up pen-code CLI member via revoke-members" pc_revoke_penny "$PC_CLI_ID"
+
 step "The join page's own command, pasted into a terminal (zsh and bash)"
 # Run the exact text join.js shows people, the way they paste it: zsh is the
 # default shell in macOS Terminal, bash on most Linux. (Before #191, zsh

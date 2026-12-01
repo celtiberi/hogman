@@ -224,6 +224,15 @@ button.chip:hover:not(:disabled) {
   line-height: 1.48;
 }
 
+#unix-existing-box,
+#win-existing-box {
+  margin-top: 0.95rem;
+}
+
+#mobile-pen-code .step-card {
+  margin-bottom: 0;
+}
+
 .callout.danger { margin: 0 0 1.2rem; }
 
 /* ---------- Manual install disclosure ---------- */

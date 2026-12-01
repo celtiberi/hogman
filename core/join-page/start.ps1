@@ -54,6 +54,15 @@ function Have-InteractiveConsole {
     }
 }
 
+function ConvertTo-CanonicalPenCode([string]$Raw) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return "" }
+    $stripped = $Raw.Trim() -replace '-', ''
+    if ($stripped -notmatch '^[0-9a-zA-Z]+\z') { return "" }
+    $canon = $stripped.ToLowerInvariant().Replace('o', '0').Replace('i', '1').Replace('l', '1')
+    if ($canon -notmatch '^[0123456789abcdefghjkmnpqrstvwxyz]{12}\z') { return "" }
+    return ($canon.Substring(0, 4) + "-" + $canon.Substring(4, 4) + "-" + $canon.Substring(8, 4))
+}
+
 function Get-HogmanArch {
     try {
         $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
@@ -294,8 +303,10 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
     }
     $link = $link -replace '[\s\r\n\t]+', ''
 
-    # Compact token form (t=<tok>, k=<key>, k=<key>&for=share) avoids repeating
-    # the gate hostname when -ExpectedHost / HOGMAN_EXPECTED_HOST is pinned.
+    # Compact token form (t=<tok>, k=<key>, k=<key>&for=share, c=<code>) avoids
+    # repeating the gate hostname when -ExpectedHost / HOGMAN_EXPECTED_HOST is pinned.
+    # Short pen-code form (<pen>/<code>) hard-pins to <pen>.gate.hogman.network;
+    # explicit <host>/<code> fails closed unless -ExpectedHost matches <host>.
     if ($link -match '^(t|k)=') {
         if ([string]::IsNullOrWhiteSpace($expected)) {
             Die "short token requires -ExpectedHost; paste the full https://<host>/join#... link instead"
@@ -307,16 +318,60 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
             Die "that doesn't look like a Hogman invite link (invalid token)"
         }
         $link = "https://$expected/join#$link"
+    } elseif ($link -match '^c=(.*)$') {
+        if ([string]::IsNullOrWhiteSpace($expected)) {
+            Die "short pen code requires -ExpectedHost; paste the full https://<host>/join#c=... link or <pen>/<code> instead"
+        }
+        if ($expected -notmatch '^[a-zA-Z0-9.:-]+\z') {
+            Die "unexpected host: $expected"
+        }
+        $fmtCode = ConvertTo-CanonicalPenCode -Raw $Matches[1]
+        if ([string]::IsNullOrEmpty($fmtCode)) {
+            Die "that doesn't look like a Hogman pen code (invalid code)"
+        }
+        $link = "https://$expected/join#c=$fmtCode"
+    } elseif (($link -notmatch '^https?://') -and ($link -match '^([^/]+)/([^/]+)\z')) {
+        $left = $Matches[1]
+        $right = $Matches[2]
+        $fmtCode = ConvertTo-CanonicalPenCode -Raw $right
+        if (-not [string]::IsNullOrEmpty($fmtCode)) {
+            if ($left.Contains(".") -or $left.Contains(":")) {
+                if ([string]::IsNullOrWhiteSpace($expected)) {
+                    Die "short pen code with an explicit host requires -ExpectedHost; paste the full https://<host>/join#c=... link instead"
+                }
+                if ($left -notmatch '^[a-zA-Z0-9.:-]+\z') {
+                    Die "the link's address looks wrong: $left"
+                }
+                if ($left.ToLowerInvariant() -ne $expected.ToLowerInvariant()) {
+                    Die "refusing link for $left (expected $expected)"
+                }
+                $link = "https://$expected/join#c=$fmtCode"
+            } else {
+                $pen = $left.ToLowerInvariant()
+                if ($pen -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z') {
+                    Die "that doesn't look like a Hogman pen code (invalid pen name)"
+                }
+                $link = "https://$pen.gate.hogman.network/join#c=$fmtCode"
+            }
+        }
     }
 
-    # https://<host>/join#t=... (an invite) or #k=... (a device link).
+    # https://<host>/join#t=... (invite), #k=... (device link), or #c=... (pen code).
     if ($link -notmatch '^https://') {
         Die "that doesn't look like a Hogman invite link (it starts https:// and contains /join#)"
     }
-    if ($link -notmatch '^https://([a-zA-Z0-9.:-]+)/join#(t|k)=([^&\s]+)(&.*)?$') {
-        Die "that doesn't look like a Hogman invite link (expected https://<host>/join#t=... or #k=...)"
+    if ($link -match '^https://([a-zA-Z0-9.:-]+)/join#c=([^&\s]+)\z') {
+        $linkHost = $Matches[1]
+        $fmtCode = ConvertTo-CanonicalPenCode -Raw $Matches[2]
+        if ([string]::IsNullOrEmpty($fmtCode)) {
+            Die "that doesn't look like a Hogman pen code (invalid code)"
+        }
+        $link = "https://$linkHost/join#c=$fmtCode"
+    } elseif ($link -match '^https://([a-zA-Z0-9.:-]+)/join#(t|k)=([^&\s]+)(&.*)?$') {
+        $linkHost = $Matches[1]
+    } else {
+        Die "that doesn't look like a Hogman invite link (expected https://<host>/join#t=..., #k=..., or #c=...)"
     }
-    $linkHost = $Matches[1]
 
     if (-not [string]::IsNullOrWhiteSpace($expected) -and $linkHost.ToLowerInvariant() -ne $expected.ToLowerInvariant()) {
         Die "refusing link for $linkHost (expected $expected)"

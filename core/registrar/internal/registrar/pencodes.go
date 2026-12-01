@@ -610,6 +610,8 @@ func (s *Service) redeemPenCode(ctx context.Context, rawToken, handle string) (*
 		}
 		return nil, invalidToken()
 	}
+	// CreatedBy == nil means exclusively "opened by owner via server CLI",
+	// so the creator-active check is skipped only in that CLI path.
 	if pc.CreatedBy != nil {
 		creator, cerr := s.st.MemberByID(*pc.CreatedBy)
 		if cerr != nil || creator.Status != "active" || (creator.Role != "owner" && creator.Role != "admin") {

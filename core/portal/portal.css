@@ -104,6 +104,113 @@ h3 {
 }
 
 #invite .card { margin-top: 0; }
+#invite .card + .card { margin-top: 1rem; }
+
+/* ---------- Pen code / Work join code ---------- */
+.pen-code-door-banner {
+  display: block;
+  padding: 0.65rem 1rem;
+  border-radius: var(--stat-radius);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.pen-code-door-banner:hover {
+  text-decoration: none;
+  border-color: var(--accent);
+}
+
+.pen-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.pen-code-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.pen-code-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.pen-code-field select,
+.pen-code-field input,
+.pen-code-extend-group select {
+  font: 0.92rem var(--text);
+  color: var(--ink);
+  background: var(--surface-input);
+  border: 1px solid var(--border-input);
+  border-radius: var(--input-radius);
+  padding: 0.48rem 0.68rem;
+}
+
+.pen-code-field input {
+  width: 6.2rem;
+  font-family: var(--mono);
+}
+
+.pen-code-meta {
+  margin: 0 0 0.4rem;
+  font-weight: 600;
+  font-size: 0.94rem;
+  color: var(--ink);
+}
+
+.pen-code-cap {
+  margin: 0.35rem 0 0;
+}
+
+.pen-code-cli-label {
+  margin: 0.85rem 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.pen-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.95rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.pen-code-extend-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.pen-code-leak {
+  margin-top: 0.95rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: 6px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+}
+
+.pen-code-leak p {
+  margin: 0 0 0.5rem;
+}
+
+.pen-code-leak p:last-child {
+  margin-bottom: 0;
+}
 
 .card-head {
   margin-bottom: 0.35rem;

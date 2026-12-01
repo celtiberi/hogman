@@ -29,6 +29,7 @@ func usageErrorf(f string, a ...any) error { return link.UsageErrorf(f, a...) }
 
 type options struct {
 	handle, hostname, controlCA string
+	gateDomain                  string // join: optional override for bare <pen>/<code> gate domain
 	yes, dryRun, noOpen         bool
 	jsonOut                     bool // status/share list/doctor: machine-readable JSON on stdout
 	linkStdin                   bool // join: read join link from stdin
@@ -57,7 +58,7 @@ func main() {
 }
 
 func join(raw string, o options, u *ui.UI) error {
-	l, err := link.Parse(raw)
+	l, err := link.ParseWithGateDomain(raw, o.gateDomain)
 	if err != nil {
 		return errorf("%v", err)
 	}
@@ -76,6 +77,14 @@ func join(raw string, o options, u *ui.UI) error {
 		return err
 	}
 	u.Note("network: %s", n.Zone)
+
+	// Confirm the target pen and host interactively when joining with a pen code
+	// unless --yes is passed (or --dry-run, which makes no changes).
+	if l.IsPenCode && u.IsTerminal() && !o.yes && !o.dryRun {
+		if !u.Confirm("  Join " + n.Zone + " via " + l.Host + "?") {
+			return errorf("cancelled")
+		}
+	}
 
 	// One way in (D-11): the agent, which runs as this user and carries HTTPS to
 	// the pen's names and nothing else. Joining through this computer's
@@ -99,8 +108,12 @@ func orAsk(h string) string {
 	return h
 }
 
-func redeemWithHandle(c *http.Client, l *link.Link, o options, u *ui.UI) (*penapi.Enrolment, error) {
+func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u *ui.UI) (*penapi.Enrolment, error) {
 	handle := strings.ToLower(strings.TrimSpace(o.handle))
+	kindLabel := "invite"
+	if l.IsPenCode {
+		kindLabel = "pen code"
+	}
 	for attempt := 0; ; attempt++ {
 		if handle == "" {
 			if !u.IsTerminal() {
@@ -118,13 +131,20 @@ func redeemWithHandle(c *http.Client, l *link.Link, o options, u *ui.UI) (*penap
 		}
 		en, err := penapi.Redeem(c, l.Host, l.InviteToken, handle)
 		var re *penapi.RedeemError
-		if errors.As(err, &re) && re.Status == 409 && o.handle == "" && u.IsTerminal() && attempt < 5 {
-			u.Note("%s", re.Msg)
-			handle = ""
-			continue
-		}
 		if errors.As(err, &re) {
-			return nil, errorf("the invite was not accepted: %s", re.Msg)
+			isHandleTaken := re.Status == 409 && (re.Code == "handle_taken" || (re.Code == "" && strings.Contains(strings.ToLower(re.Msg), "is taken")))
+			if isHandleTaken && o.handle == "" && u.IsTerminal() && attempt < 5 {
+				u.Note("%s", re.Msg)
+				if l.IsPenCode && portal != "" {
+					u.Note("already in this network on another computer? Open %s there and click Add a device instead of using a pen code.", portal)
+				}
+				handle = ""
+				continue
+			}
+			if isHandleTaken && l.IsPenCode && portal != "" {
+				return nil, errorf("%s. Already in this network on another computer? Open %s there and click Add a device instead of using a pen code", re.Msg, portal)
+			}
+			return nil, errorf("the %s was not accepted: %s", kindLabel, re.Msg)
 		}
 		return en, err
 	}

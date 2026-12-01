@@ -4,7 +4,7 @@ import { createAdminDevicesSection, createDeviceLinkAdder, renderMyDevices } fro
 import { renderDirectory, renderOverview } from './js/directory.js';
 import { createPressTwice, showErrorIn } from './js/dom.js';
 import { createHostBuilderSection } from './js/host_builder.js';
-import { createAuditSection, createHerdSection, createInvitesSection } from './js/members.js';
+import { createAuditSection, createHerdSection, createInvitesSection, createPenCodeSection } from './js/members.js';
 import { applyWorkTheme } from './js/theme.js';
 
 export function initPortal({
@@ -27,6 +27,8 @@ export function initPortal({
     herd: herdSection.getState(),
     cachedSites,
     cachedAdminDevices: adminDevicesSection.getCached(),
+    penCodeView: penCodeSection.getView(),
+    isWork,
   });
 
   const renderProfile = () => {
@@ -115,7 +117,28 @@ export function initPortal({
     getMe: () => me,
   });
 
-  const auditSection = createAuditSection({ doc, api });
+  const penCodeSection = createPenCodeSection({
+    doc,
+    api,
+    pressTwice,
+    clipboard,
+    getMe: () => me,
+    getIsWork: () => isWork,
+    onChanged: () => refreshOverview(),
+    onAuditChanged: () => auditSection.load().catch(() => {}),
+    onMembersRevoked: async () => {
+      await Promise.allSettled([
+        refreshMeAndDelete(),
+        loadDirectory(),
+        herdSection.load(false),
+        adminDevicesSection.load(),
+        auditSection.load(),
+      ]);
+      refreshOverview();
+    },
+  });
+
+  const auditSection = createAuditSection({ doc, api, getIsWork: () => isWork });
 
   const adminDevicesSection = createAdminDevicesSection({
     doc,
@@ -131,6 +154,7 @@ export function initPortal({
         loadDirectory(),
         herdSection.load(false),
         auditSection.load(),
+        penCodeSection.load(),
       ]);
     },
   });
@@ -143,10 +167,12 @@ export function initPortal({
     getIsWork: () => isWork,
     onOverviewChanged: refreshOverview,
     onAuditChanged: () => auditSection.load().catch(() => {}),
+    onPenCodeChanged: () => penCodeSection.load().catch(() => {}),
     onAfterKick: () => {
       refreshMeAndDelete().catch(() => {});
       loadDirectory().catch(() => {});
       if (me && me.can_invite) invitesSection.load().catch(() => {});
+      penCodeSection.load().catch(() => {});
       adminDevicesSection.load().catch(() => {});
       auditSection.load().catch(() => {});
     },
@@ -163,7 +189,7 @@ export function initPortal({
       return;
     }
     if (me.billing && me.billing.state === 'renew_only') {
-      ['overview', 'sites', 'mine', 'invite', 'herd', 'all-devices', 'audit', 'host'].forEach(id => {
+      ['overview', 'overview-pen-code-badge', 'sites', 'mine', 'invite', 'herd', 'all-devices', 'audit', 'host'].forEach(id => {
         const s = $(id);
         if (s) s.hidden = true;
       });
@@ -178,6 +204,12 @@ export function initPortal({
       $('invite').hidden = false;
       $('nav-invite').hidden = false;
       invitesSection.load().catch(e => showErrorIn(doc, 'invite-err', e));
+      if (me.is_admin && me.pen_code_supported) {
+        penCodeSection.load().catch(e => {
+          if ($('pen-code-card')) $('pen-code-card').hidden = false;
+          showErrorIn(doc, 'pen-code-err', e);
+        });
+      }
     }
     if (me.is_admin) {
       $('herd').hidden = false;
