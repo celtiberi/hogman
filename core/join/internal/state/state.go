@@ -244,8 +244,40 @@ func GenerateHexToken(nBytes int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// ValidStatusNonce reports whether nonce is a syntactically valid hex
+// challenge nonce (16..128 ASCII hex characters). Requiring strictly hex
+// characters keeps ComputeStatusProof and ComputeStatusClientProof strictly
+// domain-separated even against crafted challenge headers.
+func ValidStatusNonce(nonce string) bool {
+	if len(nonce) < 16 || len(nonce) > 128 {
+		return false
+	}
+	for i := 0; i < len(nonce); i++ {
+		c := nonce[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ComputeStatusProof computes the server-side challenge-response HMAC proving
+// the listener holds status.token for zone.
 func ComputeStatusProof(token, nonce, zone string) string {
 	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte(nonce))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(zone))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// ComputeStatusClientProof computes a domain-separated client-side HMAC
+// proving the caller holds status.token without sending the raw token on
+// loopback (so a process squatting on the proxy port cannot steal status.token
+// or reflect the client proof back as X-Hogman-Proof).
+func ComputeStatusClientProof(token, nonce, zone string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte("client|"))
 	mac.Write([]byte(nonce))
 	mac.Write([]byte("|"))
 	mac.Write([]byte(zone))

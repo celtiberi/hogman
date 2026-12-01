@@ -36,10 +36,19 @@ func TestAuditAgentBlocksBrowserProbesAndSetsSecurityHeaders(t *testing.T) {
 	a.SetReady(true, nil)
 	a.StatusToken = "abcdef0123456789abcdef0123456789"
 
+	const nonce = "0123456789abcdef0123456789abcdef"
+	addAuth := func(req *http.Request, path string) {
+		if path == "/status" {
+			req.Header.Set("X-Hogman-Challenge", nonce)
+			req.Header.Set("X-Hogman-Client-Proof", state.ComputeStatusClientProof(a.StatusToken, nonce, cfg.Zone))
+		}
+	}
+
 	for _, path := range []string{"/proxy.pac", "/status"} {
 		// Clean local request succeeds with hardening headers.
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Host = "127.0.0.1:22111"
+		addAuth(req, path)
 		rec := httptest.NewRecorder()
 		a.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -63,6 +72,7 @@ func TestAuditAgentBlocksBrowserProbesAndSetsSecurityHeaders(t *testing.T) {
 		} {
 			reqOK := httptest.NewRequest(http.MethodGet, path, nil)
 			reqOK.Host = "127.0.0.1:22111"
+			addAuth(reqOK, path)
 			for k, v := range allowed {
 				reqOK.Header.Set(k, v)
 			}

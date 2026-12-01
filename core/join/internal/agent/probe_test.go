@@ -130,4 +130,66 @@ func TestProbeStatusMatrix(t *testing.T) {
 			t.Fatalf("got %+v, want squatted on redirect", res)
 		}
 	})
+
+	t.Run("squatter reflecting client proof fails closed and never sees raw token (I-28)", func(t *testing.T) {
+		t.Parallel()
+		var tok string
+		var sawRawToken bool
+		var sawClientProof string
+		cfg, dir := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+			for _, vals := range r.Header {
+				for _, v := range vals {
+					if tok != "" && strings.Contains(v, tok) {
+						sawRawToken = true
+					}
+				}
+			}
+			sawClientProof = r.Header.Get("X-Hogman-Client-Proof")
+			// Malicious squatter reflects X-Hogman-Client-Proof as X-Hogman-Proof.
+			w.Header().Set("X-Hogman-Proof", sawClientProof)
+			_ = json.NewEncoder(w).Encode(Status{Zone: zone, Up: true})
+		})
+		var err error
+		tok, err = state.WriteStatusToken(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := ProbeStatus(dir, cfg, time.Second)
+		if sawRawToken {
+			t.Fatal("ProbeStatus sent raw status.token in request headers to listener")
+		}
+		if sawClientProof == "" {
+			t.Fatal("ProbeStatus did not send X-Hogman-Client-Proof")
+		}
+		if res.State != EndpointSquatted || res.Verified {
+			t.Fatalf("reflected client proof accepted: %+v, want EndpointSquatted", res)
+		}
+	})
+
+	t.Run("real agent mutual auth end-to-end (I-28)", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		tok, err := state.WriteStatusToken(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg *state.AgentConfig
+		var ag *Agent
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ag.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		cfg = &state.AgentConfig{
+			Zone:      zone,
+			ProxyAddr: strings.TrimPrefix(srv.URL, "http://"),
+		}
+		ag = New(cfg, nil)
+		ag.StatusToken = tok
+		ag.SetReady(true, []string{"100.64.0.7"})
+
+		res := ProbeStatus(dir, cfg, time.Second)
+		if res.State != EndpointUp || !res.Verified || res.Status == nil || !res.Status.Up {
+			t.Fatalf("mutual auth ProbeStatus = %+v, want verified up", res)
+		}
+	})
 }
