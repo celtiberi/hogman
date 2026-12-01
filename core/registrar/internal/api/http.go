@@ -93,13 +93,18 @@ func PortalHandler(zone, portalDir string, apiHandler http.Handler) http.Handler
 // PortalHandlerWithBundle serves https://home.<zone> with an optional
 // live-swappable web bundle directory (bundleDir, e.g. /srv/web/current/portal)
 // that takes precedence over the rootfs fallback (portalDir) with strict
-// single-symlink confinement and loud Error fallback logging.
+// single-symlink confinement, root-ownership/mode enforcement, and loud Error
+// fallback logging.
 func PortalHandlerWithBundle(zone, portalDir, bundleDir string, apiHandler http.Handler, logger *slog.Logger) http.Handler {
+	return portalHandlerWithOwner(zone, portalDir, bundleDir, 0, apiHandler, logger)
+}
+
+func portalHandlerWithOwner(zone, portalDir, bundleDir string, expectedOwnerUID uint32, apiHandler http.Handler, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	wantHost := "home." + strings.ToLower(strings.TrimSuffix(strings.TrimSpace(zone), "."))
-	fileSrv := newPortalFileServer(portalDir, bundleDir, logger)
+	fileSrv := newPortalFileServerWithOwner(portalDir, bundleDir, expectedOwnerUID, logger)
 	return recoverAndLog(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqHost := strings.ToLower(strings.TrimSpace(r.Host))
 		if h, _, err := net.SplitHostPort(reqHost); err == nil {

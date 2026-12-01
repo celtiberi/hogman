@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -27,6 +28,10 @@ const (
 // When bundleDir is configured:
 //   - Only the single "current" symlink under the parent web directory is
 //     trusted, and its target must be a single relative directory name (<ver>).
+//   - The parent web dir, current symlink, <ver>, <ver>/<subdir>, every
+//     intermediate dir, and every served file must be owned by expectedOwnerUID
+//     (uid 0 in production) and must not be group- or world-writable
+//     (mode & 0o022 == 0).
 //   - Every file inside <ver>/<subdir> is opened via os.Root with explicit
 //     per-component Lstat verification so no internal symlink (not even an
 //     intra-bundle symlink) or path escape is ever followed.
@@ -35,32 +40,34 @@ const (
 //     transition, and every 5 minutes while broken) so synthetic journal checks
 //     catch broken bundles immediately.
 type portalFileServer struct {
-	fallbackDir string
-	fallbackSrv http.Handler
-	bundleDir   string
-	logger      *slog.Logger
-	now         func() time.Time
+	fallbackDir      string
+	fallbackSrv      http.Handler
+	bundleDir        string
+	expectedOwnerUID uint32
+	logger           *slog.Logger
+	now              func() time.Time
 
 	mu           sync.Mutex
 	lastState    string // "ok:<ver>" or "err:<msg>"
 	lastErrLogAt time.Time
 }
 
-func newPortalFileServer(fallbackDir, bundleDir string, logger *slog.Logger) *portalFileServer {
+func newPortalFileServerWithOwner(fallbackDir, bundleDir string, expectedOwnerUID uint32, logger *slog.Logger) *portalFileServer {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	p := &portalFileServer{
-		fallbackDir: fallbackDir,
-		fallbackSrv: http.FileServer(noDirListingFS{http.Dir(fallbackDir)}),
-		bundleDir:   strings.TrimSpace(bundleDir),
-		logger:      logger,
-		now:         time.Now,
+		fallbackDir:      fallbackDir,
+		fallbackSrv:      http.FileServer(noDirListingFS{http.Dir(fallbackDir)}),
+		bundleDir:        strings.TrimSpace(bundleDir),
+		expectedOwnerUID: expectedOwnerUID,
+		logger:           logger,
+		now:              time.Now,
 	}
 	// Probe once on startup so a missing/broken configured bundle logs an Error
 	// immediately even before the first portal HTTP request arrives.
 	if p.bundleDir != "" {
-		ver, root, err := openPortalBundleRoot(p.bundleDir)
+		ver, root, err := openPortalBundleRoot(p.bundleDir, p.expectedOwnerUID)
 		if err != nil {
 			p.noteFallback(err)
 		} else {
@@ -105,7 +112,7 @@ func (p *portalFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.fallbackSrv.ServeHTTP(w, r)
 		return
 	}
-	ver, root, err := openPortalBundleRoot(p.bundleDir)
+	ver, root, err := openPortalBundleRoot(p.bundleDir, p.expectedOwnerUID)
 	if err != nil {
 		p.noteFallback(err)
 		p.fallbackSrv.ServeHTTP(w, r)
@@ -113,7 +120,7 @@ func (p *portalFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	p.noteHealthy(ver)
-	serveBundleAsset(w, r, root, p.logger)
+	serveBundleAsset(w, r, root, p.expectedOwnerUID, p.logger)
 }
 
 func isSingleRelativeName(name string) bool {
@@ -126,10 +133,24 @@ func isSingleRelativeName(name string) bool {
 	return true
 }
 
+func checkPortalBundleOwnerAndMode(fi os.FileInfo, label string, expectedOwnerUID uint32) error {
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("bundle path %q has unsafe writable mode %04o", label, fi.Mode().Perm())
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		if st.Uid != expectedOwnerUID {
+			return fmt.Errorf("bundle path %q owned by uid %d (want %d)", label, st.Uid, expectedOwnerUID)
+		}
+	}
+	return nil
+}
+
 // openPortalBundleRoot validates bundleDir (<webRoot>/current/<subdir>) and
 // returns the resolved version name and a confined os.Root pinned to
-// <webRoot>/<ver>/<subdir>. Only the single "current" symlink is permitted.
-func openPortalBundleRoot(bundleDir string) (string, *os.Root, error) {
+// <webRoot>/<ver>/<subdir>. Only the single "current" symlink is permitted,
+// and every checked path must be owned by expectedOwnerUID and non-writable
+// by group/others.
+func openPortalBundleRoot(bundleDir string, expectedOwnerUID uint32) (string, *os.Root, error) {
 	clean := filepath.Clean(bundleDir)
 	if !filepath.IsAbs(clean) {
 		return "", nil, fmt.Errorf("bundle path %q must be absolute", bundleDir)
@@ -144,12 +165,26 @@ func openPortalBundleRoot(bundleDir string) (string, *os.Root, error) {
 		return "", nil, fmt.Errorf("bundle path %q has no parent web directory", bundleDir)
 	}
 
+	webRootInfo, err := os.Lstat(webRoot)
+	if err != nil {
+		return "", nil, fmt.Errorf("stat web root %q: %w", webRoot, err)
+	}
+	if !webRootInfo.Mode().IsDir() {
+		return "", nil, fmt.Errorf("web root %q is not a real directory", webRoot)
+	}
+	if err := checkPortalBundleOwnerAndMode(webRootInfo, webRoot, expectedOwnerUID); err != nil {
+		return "", nil, err
+	}
+
 	curInfo, err := os.Lstat(curDir)
 	if err != nil {
 		return "", nil, fmt.Errorf("stat current symlink: %w", err)
 	}
 	if curInfo.Mode()&os.ModeSymlink == 0 {
 		return "", nil, fmt.Errorf("%q must be a symlink to a version directory", curDir)
+	}
+	if st, ok := curInfo.Sys().(*syscall.Stat_t); ok && st.Uid != expectedOwnerUID {
+		return "", nil, fmt.Errorf("current symlink owned by uid %d (want %d)", st.Uid, expectedOwnerUID)
 	}
 	target, err := os.Readlink(curDir)
 	if err != nil {
@@ -172,6 +207,9 @@ func openPortalBundleRoot(bundleDir string) (string, *os.Root, error) {
 	if !verInfo.Mode().IsDir() {
 		return "", nil, fmt.Errorf("version entry %q is not a real directory", target)
 	}
+	if err := checkPortalBundleOwnerAndMode(verInfo, target, expectedOwnerUID); err != nil {
+		return "", nil, err
+	}
 
 	subRel := path.Join(target, sub)
 	subInfo, err := parentRoot.Lstat(subRel)
@@ -180,6 +218,9 @@ func openPortalBundleRoot(bundleDir string) (string, *os.Root, error) {
 	}
 	if !subInfo.Mode().IsDir() {
 		return "", nil, fmt.Errorf("bundle subdir %q is not a real directory", subRel)
+	}
+	if err := checkPortalBundleOwnerAndMode(subInfo, subRel, expectedOwnerUID); err != nil {
+		return "", nil, err
 	}
 
 	portalRoot, err := parentRoot.OpenRoot(subRel)
@@ -195,6 +236,10 @@ func openPortalBundleRoot(bundleDir string) (string, *os.Root, error) {
 	if !idxInfo.Mode().IsRegular() {
 		_ = portalRoot.Close()
 		return "", nil, fmt.Errorf("bundle %q index.html is not a regular file", target)
+	}
+	if err := checkPortalBundleOwnerAndMode(idxInfo, "index.html", expectedOwnerUID); err != nil {
+		_ = portalRoot.Close()
+		return "", nil, err
 	}
 	if idxInfo.Size() > maxPortalBundleAssetBytes {
 		_ = portalRoot.Close()
@@ -229,8 +274,8 @@ func cleanBundleRelPath(rawPath string) (rel string, trailingSlash bool, ok bool
 }
 
 // lstatNoSymlinks walks every component of rel inside root using Lstat so even
-// intra-bundle symlinks are refused.
-func lstatNoSymlinks(root *os.Root, rel string) (os.FileInfo, error) {
+// intra-bundle symlinks, wrong owners, and group/world-writable paths are refused.
+func lstatNoSymlinks(root *os.Root, rel string, expectedOwnerUID uint32) (os.FileInfo, error) {
 	parts := strings.Split(rel, "/")
 	var cur string
 	for i, part := range parts {
@@ -249,6 +294,9 @@ func lstatNoSymlinks(root *os.Root, rel string) (os.FileInfo, error) {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("refusing symlink %q inside web bundle", cur)
 		}
+		if err := checkPortalBundleOwnerAndMode(fi, cur, expectedOwnerUID); err != nil {
+			return nil, err
+		}
 		if i < len(parts)-1 {
 			if !fi.Mode().IsDir() {
 				return nil, fmt.Errorf("non-directory intermediate path %q", cur)
@@ -260,13 +308,13 @@ func lstatNoSymlinks(root *os.Root, rel string) (os.FileInfo, error) {
 	return nil, errors.New("empty path")
 }
 
-func serveBundleAsset(w http.ResponseWriter, r *http.Request, root *os.Root, logger *slog.Logger) {
+func serveBundleAsset(w http.ResponseWriter, r *http.Request, root *os.Root, expectedOwnerUID uint32, logger *slog.Logger) {
 	rel, trailingSlash, ok := cleanBundleRelPath(r.URL.Path)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	fi, err := lstatNoSymlinks(root, rel)
+	fi, err := lstatNoSymlinks(root, rel, expectedOwnerUID)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			logger.Error("portal: ALERT refusing unsafe path in web bundle", "path", rel, "err", err)
@@ -277,7 +325,7 @@ func serveBundleAsset(w http.ResponseWriter, r *http.Request, root *os.Root, log
 	if fi.Mode().IsDir() {
 		if !trailingSlash {
 			idxRel := path.Join(rel, "index.html")
-			if idx, idxErr := lstatNoSymlinks(root, idxRel); idxErr == nil && idx.Mode().IsRegular() && idx.Size() <= maxPortalBundleAssetBytes {
+			if idx, idxErr := lstatNoSymlinks(root, idxRel, expectedOwnerUID); idxErr == nil && idx.Mode().IsRegular() && idx.Size() <= maxPortalBundleAssetBytes {
 				http.Redirect(w, r, "/"+rel+"/", http.StatusMovedPermanently)
 				return
 			}
@@ -307,6 +355,11 @@ func serveBundleAsset(w http.ResponseWriter, r *http.Request, root *os.Root, log
 	stat, err := f.Stat()
 	if err != nil || !stat.Mode().IsRegular() || !os.SameFile(fi, stat) || stat.Size() > maxPortalBundleAssetBytes {
 		logger.Error("portal: ALERT web bundle asset failed post-open verification", "path", rel)
+		http.NotFound(w, r)
+		return
+	}
+	if err := checkPortalBundleOwnerAndMode(stat, rel, expectedOwnerUID); err != nil {
+		logger.Error("portal: ALERT web bundle asset failed post-open ownership/mode check", "path", rel, "err", err)
 		http.NotFound(w, r)
 		return
 	}
