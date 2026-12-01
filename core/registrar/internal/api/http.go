@@ -87,9 +87,20 @@ func MeshHandlerDirect(s *registrar.Service, resolvePeer func(ctx context.Contex
 // static assets from portalDir and /api/* via apiHandler, with strict security
 // headers.
 func PortalHandler(zone, portalDir string, apiHandler http.Handler) http.Handler {
+	return PortalHandlerWithBundle(zone, portalDir, "", apiHandler, nil)
+}
+
+// PortalHandlerWithBundle serves https://home.<zone> with an optional
+// live-swappable web bundle directory (bundleDir, e.g. /srv/web/current/portal)
+// that takes precedence over the rootfs fallback (portalDir) with strict
+// single-symlink confinement and loud Error fallback logging.
+func PortalHandlerWithBundle(zone, portalDir, bundleDir string, apiHandler http.Handler, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	wantHost := "home." + strings.ToLower(strings.TrimSuffix(strings.TrimSpace(zone), "."))
-	fileSrv := http.FileServer(noDirListingFS{http.Dir(portalDir)})
-	return recoverAndLog(slog.Default(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fileSrv := newPortalFileServer(portalDir, bundleDir, logger)
+	return recoverAndLog(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqHost := strings.ToLower(strings.TrimSpace(r.Host))
 		if h, _, err := net.SplitHostPort(reqHost); err == nil {
 			reqHost = h

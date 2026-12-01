@@ -327,8 +327,9 @@ func startEmbeddedMesh(ctx context.Context, s *registrar.Service, homeMgr *acme.
 	}
 	apiHandler := api.MeshHandlerDirect(s, whoIsPeer(lc))
 	reqCtx, reqCancel := context.WithCancel(context.Background())
+	portalBundleDir := strings.TrimSpace(os.Getenv("PORTAL_BUNDLE_DIR"))
 	portalSrv := &http.Server{
-		Handler:           api.PortalHandler(s.Zone(), portalDir, apiHandler),
+		Handler:           api.PortalHandlerWithBundle(s.Zone(), portalDir, portalBundleDir, apiHandler, logger),
 		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
