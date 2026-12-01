@@ -26,6 +26,15 @@ type Options struct {
 	NoService        bool
 	BinaryName       string
 	RemoveDeletedPen func(zone string) error
+	// Optional probe override for unit tests; nil defaults to ProbePenServerStatus.
+	ProbeStatus func(loginServer, controlCA string, o Options) penapi.PenStatus
+}
+
+func (o Options) probeStatusFn() func(loginServer, controlCA string, o Options) penapi.PenStatus {
+	if o.ProbeStatus != nil {
+		return o.ProbeStatus
+	}
+	return ProbePenServerStatus
 }
 
 func (o Options) binaryName() string {
@@ -146,6 +155,73 @@ func formatSleepingStatusLine(zone string) string {
 	return fmt.Sprintf("%s: skipped — this pen is asleep (an owner can wake or renew it; nothing was removed).", zone)
 }
 
+// ProbePlanStatuses probes every unique pen in plan (including share-only pens)
+// once over the pinned 4s GET /hogman/v1/network check so already-up-to-date,
+// dry-run, and live migrations all detect 410 deleted and 503 sleeping pens
+// regardless of whether an agent or login service is currently running (I-81).
+func ProbePlanStatuses(plan *Plan, o Options, probeFn func(loginServer, controlCA string, o Options) penapi.PenStatus) map[string]penapi.PenStatus {
+	statuses := make(map[string]penapi.PenStatus)
+	if plan == nil {
+		return statuses
+	}
+	if probeFn == nil {
+		probeFn = o.probeStatusFn()
+	}
+	for i := range plan.Pens {
+		p := &plan.Pens[i]
+		if p.Zone == "" || p.Cfg == nil || strings.TrimSpace(p.Cfg.LoginServer) == "" {
+			continue
+		}
+		if _, seen := statuses[p.Zone]; seen {
+			continue
+		}
+		statuses[p.Zone] = probeFn(p.Cfg.LoginServer, p.Cfg.ControlCA, o)
+	}
+	for i := range plan.Shares {
+		s := &plan.Shares[i]
+		if s.Zone == "" || s.Cfg == nil || strings.TrimSpace(s.Cfg.LoginServer) == "" {
+			continue
+		}
+		if _, seen := statuses[s.Zone]; seen {
+			continue
+		}
+		statuses[s.Zone] = probeFn(s.Cfg.LoginServer, s.Cfg.ControlCA, o)
+	}
+	return statuses
+}
+
+// ReportNonActivePenStatuses prints deleted-pen leave guidance and sleeping-pen
+// notices for any non-active pen in plan (used on already-up-to-date runs, I-81).
+func ReportNonActivePenStatuses(plan *Plan, statuses map[string]penapi.PenStatus, o Options, u *ui.UI) {
+	if plan == nil || len(statuses) == 0 {
+		return
+	}
+	seen := make(map[string]bool, len(statuses))
+	reportZone := func(zone string) {
+		if zone == "" || seen[zone] {
+			return
+		}
+		seen[zone] = true
+		st, ok := statuses[zone]
+		if !ok {
+			return
+		}
+		switch st.Kind {
+		case penapi.PenStatusDeleted:
+			u.Note("%s", formatDeletedStatusLine(zone, st))
+			u.Note("To remove it from this computer, run: %s leave %s", o.binaryName(), zone)
+		case penapi.PenStatusSleeping:
+			u.Note("%s", formatSleepingStatusLine(zone))
+		}
+	}
+	for i := range plan.Pens {
+		reportZone(plan.Pens[i].Zone)
+	}
+	for i := range plan.Shares {
+		reportZone(plan.Shares[i].Zone)
+	}
+}
+
 func RestartPenAgent(p *PenTarget, binPath string, hadService bool, o Options, u *ui.UI) error {
 	noService := o.NoService || !hadService
 	logPath := filepath.Join(p.Dir, "agent.log")
@@ -253,14 +329,15 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 		}
 	}
 
-	status := penapi.PenStatus{Kind: penapi.PenStatusActive}
-	probed := false
-	if running || hadService {
-		status, probed = probePenTarget(ops, p, o)
-	}
+	// Always probe installed pens regardless of whether the agent or login
+	// service is currently running so stopped, crashed, and --no-service pens
+	// still report 410 deleted / 503 sleeping cleanly (I-81).
+	status, probed := probePenTarget(ops, p, o)
 
 	if probed && status.Kind == penapi.PenStatusDeleted {
-		ops.Stop(p.Dir, p.Cfg)
+		if ops.Stop != nil {
+			ops.Stop(p.Dir, p.Cfg)
+		}
 		state.ClearUpdatingMarker(p.Dir)
 		removeLegacy()
 		u.Note("%s", formatDeletedStatusLine(p.Zone, status))
@@ -268,7 +345,7 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 	}
 
 	if probed && status.Kind == penapi.PenStatusSleeping {
-		if running {
+		if running && ops.Stop != nil {
 			ops.Stop(p.Dir, p.Cfg)
 		}
 		state.ClearUpdatingMarker(p.Dir)
@@ -389,6 +466,37 @@ func MigrateAll(plan *Plan, serviceBin, selfPath string, legacyCopyIn func(strin
 		if res.Err != nil {
 			failedZones = append(failedZones, res.Zone)
 			failedZoneSet[res.Zone] = true
+		}
+	}
+
+	// Probe any pen skipped by MigratePens (e.g. stopped/--no-service pen when
+	// forceAll is false) so deleted and sleeping pens are still reported (I-81).
+	for i := range plan.Pens {
+		p := &plan.Pens[i]
+		if _, already := statusByZone[p.Zone]; already {
+			continue
+		}
+		penSt, probed := probePenTarget(penOps, p, o)
+		if !probed {
+			continue
+		}
+		statusByZone[p.Zone] = penSt
+		switch penSt.Kind {
+		case penapi.PenStatusDeleted:
+			if penOps.Stop != nil {
+				penOps.Stop(p.Dir, p.Cfg)
+			}
+			state.ClearUpdatingMarker(p.Dir)
+			if !deletedSeen[p.Zone] {
+				deletedSeen[p.Zone] = true
+				deletedZones = append(deletedZones, PenMigrationResult{Zone: p.Zone, Status: penSt})
+				u.Note("%s", formatDeletedStatusLine(p.Zone, penSt))
+			}
+		case penapi.PenStatusSleeping:
+			if !sleepingNoted[p.Zone] {
+				sleepingNoted[p.Zone] = true
+				u.Note("%s", formatSleepingStatusLine(p.Zone))
+			}
 		}
 	}
 
