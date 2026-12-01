@@ -106,6 +106,9 @@ func runSyncLoop(ctx context.Context, s *registrar.Service, logger *slog.Logger)
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			// Always expire pen codes and clear RAM plaintext independently of
+			// Headscale reachability or the sync circuit breaker.
+			s.ExpirePenCodes()
 			if !s.NeedsFastSync() && s.Clock().Sub(s.LastSyncAt()) < idleInterval {
 				continue
 			}
@@ -215,7 +218,13 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 		defer stopHUP()
 	}
 
-	pub := newHTTPServer(env("PUBLIC_ADDR", ":8081"), api.PublicHandler(s))
+	trustedProxies, err := api.ParseTrustedProxyCIDRs(os.Getenv("TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		log.Fatalf("TRUSTED_PROXY_CIDRS: %v", err)
+	}
+	pub := newHTTPServer(env("PUBLIC_ADDR", ":8081"), api.PublicHandlerWithOptions(s, api.PublicHandlerOptions{
+		TrustedProxies: trustedProxies,
+	}))
 	go func() {
 		logger.Info("public API listening", "addr", pub.Addr)
 		if err := pub.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

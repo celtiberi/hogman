@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -18,22 +21,69 @@ import (
 
 // ----------------------------------------------------------------- public --
 
+// PublicHandlerOptions configures rate-limiting and proxy trust for PublicHandlerWithOptions.
+type PublicHandlerOptions struct {
+	RedeemTotalLimit             int
+	RedeemTotalWindow            time.Duration
+	PenCodeFailLimit             int
+	PenCodeFailWindow            time.Duration
+	PenWideAlertLimit            int
+	PenWideAlertWindow           time.Duration
+	TrustedProxies               []netip.Prefix
+	DisableDefaultTrustedProxies bool
+}
+
 // PublicHandler serves the one thing reachable from the internet: redeeming
-// an invite. Mounted by the edge at https://<public host>/hogman/.
+// an invite or pen code. Mounted by the edge at https://<public host>/hogman/.
 func PublicHandler(s *registrar.Service) http.Handler {
-	return PublicHandlerWithRateLimit(s, 20, time.Minute)
+	return PublicHandlerWithOptions(s, PublicHandlerOptions{})
 }
 
 func PublicHandlerWithRateLimit(s *registrar.Service, redeemLimit int, window time.Duration) http.Handler {
+	return PublicHandlerWithOptions(s, PublicHandlerOptions{
+		RedeemTotalLimit:  redeemLimit,
+		RedeemTotalWindow: window,
+	})
+}
+
+func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) http.Handler {
 	logger := s.Logger()
-	lim := ratelimit.NewWindow[string](redeemLimit, window, ratelimit.DefaultMaxKeys)
+	if opts.RedeemTotalLimit <= 0 {
+		opts.RedeemTotalLimit = 30
+	}
+	if opts.RedeemTotalWindow <= 0 {
+		opts.RedeemTotalWindow = time.Minute
+	}
+	if opts.PenCodeFailLimit <= 0 {
+		opts.PenCodeFailLimit = 5
+	}
+	if opts.PenCodeFailWindow <= 0 {
+		opts.PenCodeFailWindow = 5 * time.Minute
+	}
+	if opts.PenWideAlertLimit <= 0 {
+		opts.PenWideAlertLimit = 30
+	}
+	if opts.PenWideAlertWindow <= 0 {
+		opts.PenWideAlertWindow = 5 * time.Minute
+	}
+	trustedProxies := opts.TrustedProxies
+	if len(trustedProxies) == 0 && !opts.DisableDefaultTrustedProxies {
+		trustedProxies = DefaultTrustedProxyCIDRs()
+	}
+
+	totalLim := ratelimit.NewWindow[string](opts.RedeemTotalLimit, opts.RedeemTotalWindow, ratelimit.DefaultMaxKeys)
+	failLim := ratelimit.NewWindow[string](opts.PenCodeFailLimit, opts.PenCodeFailWindow, ratelimit.DefaultMaxKeys)
+	penWideAlertLim := ratelimit.NewWindow[string](opts.PenWideAlertLimit, opts.PenWideAlertWindow, 1)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /hogman/v1/redeem", func(w http.ResponseWriter, r *http.Request) {
 		if s.IsRenewOnly() {
 			writeError(logger, w, httpForbidden("this pen is woken for renewal only; invites and new devices are unavailable until renewal"))
 			return
 		}
-		if ok, retry := lim.Allow(ratelimit.Key(clientIP(r)), s.Clock()); !ok {
+		now := s.Clock()
+		ipKey := ratelimit.Key(clientIPFromTrustedProxies(r, trustedProxies))
+		if ok, retry := totalLim.Allow(ipKey, now); !ok {
 			writeError(logger, w, &apiError{
 				status:     http.StatusTooManyRequests,
 				msg:        "too many requests; try again shortly",
@@ -48,8 +98,27 @@ func PublicHandlerWithRateLimit(s *registrar.Service, redeemLimit int, window ti
 		if !readJSON(w, r, &in) {
 			return
 		}
+		tok := strings.TrimSpace(in.Token)
+		isSingleUse := strings.HasPrefix(tok, "hmi_")
+		if !isSingleUse {
+			if ok, retry := failLim.Check(ipKey, now); !ok {
+				writeError(logger, w, &apiError{
+					status:     http.StatusTooManyRequests,
+					msg:        "too many failed attempts; try again shortly",
+					retryAfter: retry,
+				})
+				return
+			}
+		}
 		enr, err := s.Redeem(r.Context(), in.Token, strings.ToLower(strings.TrimSpace(in.Handle)))
 		if err != nil {
+			var de *registrar.Error
+			if !isSingleUse && errors.As(err, &de) && de.InvalidToken {
+				failLim.Record(ipKey, now)
+				if ok, _ := penWideAlertLim.Allow("pen", now); !ok {
+					s.RecordPenCodeBruteForceAlert(fmt.Sprintf("%d/%s", opts.PenWideAlertLimit, opts.PenWideAlertWindow))
+				}
+			}
 			writeError(logger, w, err)
 			return
 		}
@@ -202,6 +271,11 @@ func (a *meshAPI) routes() http.Handler {
 	reg("GET /api/admin/devices", routePolicy{Role: roleAdmin}, a.handleAdminDevices)
 	reg("GET /api/admin/device-keys", routePolicy{Role: roleAdmin}, a.handleAdminDeviceKeys)
 	reg("GET /api/admin/invites", routePolicy{Role: roleAdmin}, a.handleAdminInvites)
+	reg("GET /api/admin/pen-code", routePolicy{Role: roleAdmin}, a.handleAdminGetPenCode)
+	reg("POST /api/admin/pen-code", routePolicy{Role: roleAdmin}, a.handleAdminOpenPenCode)
+	reg("POST /api/admin/pen-code/extend", routePolicy{Role: roleAdmin}, a.handleAdminExtendPenCode)
+	reg("DELETE /api/admin/pen-code", routePolicy{Role: roleAdmin}, a.handleAdminClosePenCode)
+	reg("POST /api/admin/pen-code/revoke-members", routePolicy{Role: roleAdmin}, a.handleAdminRevokePenCodeMembers)
 	reg("GET /api/admin/audit", routePolicy{Role: roleAdmin}, a.handleAdminAudit)
 
 	return mux
@@ -260,6 +334,7 @@ func (a *meshAPI) handleMe(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		resp["owners"] = n
+		resp["pen_code_supported"] = true
 	}
 	if view := s.Billing().View(act.IsAdmin()); view != nil {
 		resp["billing"] = *view
@@ -669,6 +744,99 @@ func (a *meshAPI) handleAdminInvites(w http.ResponseWriter, r *http.Request, c c
 		return
 	}
 	writeJSON(w, http.StatusOK, inviteViews(invs))
+}
+
+func (a *meshAPI) writePenCodeView(w http.ResponseWriter, status int, view *registrar.PenCodeView) {
+	out := struct {
+		*registrar.PenCodeView
+		QRSVG string `json:"qr_svg,omitempty"`
+	}{PenCodeView: view}
+	if view.URL != "" {
+		if svg, err := qrSVG(view.URL); err == nil {
+			out.QRSVG = svg
+		} else {
+			a.logger.Warn("pen code QR generation failed", "err", err)
+		}
+	}
+	writeJSON(w, status, out)
+}
+
+func (a *meshAPI) handleAdminGetPenCode(w http.ResponseWriter, r *http.Request, c caller) {
+	view, err := a.svc.PenCodeStatus(c.actor())
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	a.writePenCodeView(w, http.StatusOK, view)
+}
+
+func (a *meshAPI) handleAdminOpenPenCode(w http.ResponseWriter, r *http.Request, c caller) {
+	var in struct {
+		TTL     string `json:"ttl"`
+		MaxUses int    `json:"max_uses"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ttl, err := registrar.ParsePenCodeTTL(in.TTL)
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	view, err := a.svc.OpenPenCode(c.actor(), ttl, in.MaxUses)
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	a.writePenCodeView(w, http.StatusCreated, view)
+}
+
+func (a *meshAPI) handleAdminExtendPenCode(w http.ResponseWriter, r *http.Request, c caller) {
+	var in struct {
+		TTL string `json:"ttl"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ttl, err := registrar.ParsePenCodeTTL(in.TTL)
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	view, err := a.svc.ExtendPenCode(c.actor(), ttl)
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	a.writePenCodeView(w, http.StatusOK, view)
+}
+
+func (a *meshAPI) handleAdminClosePenCode(w http.ResponseWriter, r *http.Request, c caller) {
+	if err := a.svc.ClosePenCode(c.actor()); err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	view, err := a.svc.PenCodeStatus(c.actor())
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	a.writePenCodeView(w, http.StatusOK, view)
+}
+
+func (a *meshAPI) handleAdminRevokePenCodeMembers(w http.ResponseWriter, r *http.Request, c caller) {
+	var in struct {
+		PenCodeID int64 `json:"pen_code_id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	rep, err := a.svc.RevokePenCodeMembers(r.Context(), c.actor(), in.PenCodeID)
+	if err != nil {
+		writeError(a.logger, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (a *meshAPI) handleAdminAudit(w http.ResponseWriter, r *http.Request, c caller) {
