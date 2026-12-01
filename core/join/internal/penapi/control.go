@@ -19,12 +19,18 @@ import (
 	"hogman/join/internal/state"
 )
 
+type HomeCertStatus struct {
+	State         string `json:"state"`
+	RetryAfterSec int    `json:"retry_after_sec,omitempty"`
+}
+
 type NetworkInfo struct {
-	Zone        string `json:"zone"`
-	LoginServer string `json:"login_server"`
-	CertMode    string `json:"cert_mode"`
-	Portal      string `json:"portal"`
-	DNSServer   string `json:"dns_server"`
+	Zone        string          `json:"zone"`
+	LoginServer string          `json:"login_server"`
+	CertMode    string          `json:"cert_mode"`
+	Portal      string          `json:"portal"`
+	DNSServer   string          `json:"dns_server"`
+	HomeCert    *HomeCertStatus `json:"home_cert,omitempty"`
 }
 
 type Enrolment struct {

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"hogman/registrar/internal/acme"
 	"hogman/registrar/internal/api"
 	"hogman/registrar/internal/headscale"
 	"hogman/registrar/internal/ratelimit"
@@ -862,6 +863,38 @@ func TestNetworkInfoTheme(t *testing.T) {
 	cfg.Theme = "neon"
 	if _, err := registrar.NewService(cfg, e.st, e.hsClient); err == nil {
 		t.Fatal("invalid theme accepted by NewService")
+	}
+}
+
+func TestNetworkInfoHomeCertStatusI73(t *testing.T) {
+	e := newTestEnv(t)
+
+	// Default (ready / unset): home_cert MUST be omitted from /hogman/v1/network.
+	req, _ := http.NewRequest("GET", "/hogman/v1/network", nil)
+	rec := httptest.NewRecorder()
+	api.PublicHandler(e.svc).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"home_cert"`) {
+		t.Fatalf("ready /hogman/v1/network = %d %s, want 200 without home_cert", rec.Code, rec.Body.String())
+	}
+
+	// When HomeCertStatusFn reports capacity_wait, /hogman/v1/network exposes it cleanly.
+	e.svc.SetHomeCertStatusFn(func() *acme.HomeCertStatus {
+		return &acme.HomeCertStatus{State: "capacity_wait", RetryAfterSec: 900}
+	})
+	req, _ = http.NewRequest("GET", "/hogman/v1/network", nil)
+	rec = httptest.NewRecorder()
+	api.PublicHandler(e.svc).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"home_cert":{"state":"capacity_wait","retry_after_sec":900}`) {
+		t.Fatalf("waiting /hogman/v1/network = %d %s, want home_cert capacity_wait", rec.Code, rec.Body.String())
+	}
+
+	// Once cert becomes ready (returns nil), home_cert disappears again.
+	e.svc.SetHomeCertStatusFn(func() *acme.HomeCertStatus { return nil })
+	req, _ = http.NewRequest("GET", "/hogman/v1/network", nil)
+	rec = httptest.NewRecorder()
+	api.PublicHandler(e.svc).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"home_cert"`) {
+		t.Fatalf("recovered /hogman/v1/network = %d %s, want home_cert omitted", rec.Code, rec.Body.String())
 	}
 }
 

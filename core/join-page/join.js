@@ -396,6 +396,21 @@ export function initJoinPage({
       err('This network returned an unrecognized certificate mode.');
       return;
     }
+    const certWarn = $('cert-wait');
+    if (certWarn) {
+      const hc = n.home_cert;
+      if (hc && (hc.state === 'capacity_wait' || hc.state === 'rate_limited')) {
+        const mins = hc.retry_after_sec > 0 ? Math.max(1, Math.ceil(hc.retry_after_sec / 60)) : 0;
+        const when = mins > 0 ? `try again in ~${mins} min` : 'try again shortly';
+        certWarn.textContent = `Your pen\u2019s HTTPS certificate is still being issued (capacity); ${when}. You can connect this computer now, and home.${n.zone} will open once the certificate is ready.`;
+        certWarn.hidden = false;
+      } else if (hc && hc.state === 'issuing') {
+        certWarn.textContent = `Your pen\u2019s HTTPS certificate is still being issued \u2014 home.${n.zone} will finish coming online in a minute.`;
+        certWarn.hidden = false;
+      } else {
+        certWarn.hidden = true;
+      }
+    }
     $('main').hidden = false;
   }).catch(() => err('Could not reach the network. Try again shortly.'));
 }
