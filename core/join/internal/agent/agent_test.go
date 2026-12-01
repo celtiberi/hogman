@@ -347,9 +347,16 @@ func TestAgentDialsUnmapped(t *testing.T) {
 	}
 }
 
+func attachStatusAuth(req *http.Request, tok, zone string) {
+	const nonce = "0123456789abcdef0123456789abcdef"
+	req.Header.Set("X-Hogman-Challenge", nonce)
+	req.Header.Set("X-Hogman-Client-Proof", state.ComputeStatusClientProof(tok, nonce, zone))
+}
+
 func TestAgentOwnPagesCheckHost(t *testing.T) {
 	t.Parallel()
 	a := New(&state.AgentConfig{Zone: "bobo.hogman", ProxyAddr: "127.0.0.1:18123"}, nil)
+	a.StatusToken = "fedcba9876543210fedcba9876543210"
 	for host, want := range map[string]int{
 		"127.0.0.1:18123":         http.StatusOK,
 		"localhost:18123":         http.StatusOK,
@@ -360,6 +367,9 @@ func TestAgentOwnPagesCheckHost(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			req.Host = host
+			if path == "/status" {
+				attachStatusAuth(req, a.StatusToken, a.Cfg.Zone)
+			}
 			a.ServeHTTP(rec, req)
 			if rec.Code != want {
 				t.Fatalf("GET %s with Host %s: %d, want %d", path, host, rec.Code, want)
@@ -494,9 +504,11 @@ func TestAgentStatusReflectsPostKickRevocation(t *testing.T) {
 		}
 	}
 
+	a.StatusToken = "0123456789abcdef0123456789abcdef"
 	getStatus := func() Status {
 		req := httptest.NewRequest("GET", "/status", nil)
 		req.Host = cfg.ProxyAddr
+		attachStatusAuth(req, a.StatusToken, cfg.Zone)
 		rec := httptest.NewRecorder()
 		a.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -525,12 +537,14 @@ func TestAgentStatusReflectsPostKickRevocation(t *testing.T) {
 func TestAgentStatusSetsEnrolledOnLiveStatusOverride(t *testing.T) {
 	t.Parallel()
 	a := New(&state.AgentConfig{Zone: "bobo.pens.example.com", DNSServer: "100.64.0.1", ProxyAddr: "127.0.0.1:18123"}, nil)
+	a.StatusToken = "0123456789abcdef0123456789abcdef"
 	a.SetReady(true, []string{"100.64.0.9"})
 	a.LiveStatus = func(context.Context) (bool, bool, string, bool) {
 		return false, false, "not connected to pen", true
 	}
 	req := httptest.NewRequest(http.MethodGet, "/status", nil)
 	req.Host = "127.0.0.1:18123"
+	attachStatusAuth(req, a.StatusToken, a.Cfg.Zone)
 	rec := httptest.NewRecorder()
 	a.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -541,6 +555,115 @@ func TestAgentStatusSetsEnrolledOnLiveStatusOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.Up || !st.Enrolled || st.NeedsLogin || st.Error != "not connected to pen" {
+		t.Fatalf("unexpected /status payload: %+v", st)
+	}
+}
+
+func TestAgentStatusRequiresClientProofI28(t *testing.T) {
+	t.Parallel()
+	cfg := &state.AgentConfig{Zone: "bobo.pens.example.com", DNSServer: "100.64.0.1", ProxyAddr: "127.0.0.1:18123"}
+	a := New(cfg, nil)
+	a.StatusToken = "0123456789abcdef0123456789abcdef"
+	a.BinSHA256 = "deadbeefcafebabe"
+	a.SetReady(true, []string{"100.64.0.9"})
+
+	const validNonce = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	refused := []struct {
+		name    string
+		token   string // override a.StatusToken when non-empty; "-" clears it
+		headers map[string]string
+	}{
+		{name: "no headers"},
+		{name: "challenge only without client proof", headers: map[string]string{
+			"X-Hogman-Challenge": validNonce,
+		}},
+		{name: "raw bearer token rejected (no client HMAC)", headers: map[string]string{
+			"Authorization":      "Bearer " + a.StatusToken,
+			"X-Hogman-Challenge": validNonce,
+		}},
+		{name: "wrong token proof", headers: map[string]string{
+			"X-Hogman-Challenge":    validNonce,
+			"X-Hogman-Client-Proof": state.ComputeStatusClientProof("wrong-token", validNonce, cfg.Zone),
+		}},
+		{name: "wrong zone proof", headers: map[string]string{
+			"X-Hogman-Challenge":    validNonce,
+			"X-Hogman-Client-Proof": state.ComputeStatusClientProof(a.StatusToken, validNonce, "other.pens.example.com"),
+		}},
+		{name: "server proof rejected as client proof", headers: map[string]string{
+			"X-Hogman-Challenge":    validNonce,
+			"X-Hogman-Client-Proof": state.ComputeStatusProof(a.StatusToken, validNonce, cfg.Zone),
+		}},
+		{name: "short nonce rejected", headers: map[string]string{
+			"X-Hogman-Challenge":    "abcd",
+			"X-Hogman-Client-Proof": state.ComputeStatusClientProof(a.StatusToken, "abcd", cfg.Zone),
+		}},
+		{name: "non-hex domain-collision nonce rejected", headers: map[string]string{
+			"X-Hogman-Challenge":    "client|0123456789abcdef",
+			"X-Hogman-Client-Proof": state.ComputeStatusClientProof(a.StatusToken, "client|0123456789abcdef", cfg.Zone),
+		}},
+		{name: "empty agent StatusToken fails closed", token: "-", headers: map[string]string{
+			"X-Hogman-Challenge":    validNonce,
+			"X-Hogman-Client-Proof": state.ComputeStatusClientProof("", validNonce, cfg.Zone),
+		}},
+	}
+
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			ag := New(cfg, nil)
+			ag.BinSHA256 = "deadbeefcafebabe"
+			ag.SetReady(true, []string{"100.64.0.9"})
+			if tc.token != "-" {
+				ag.StatusToken = a.StatusToken
+			}
+			req := httptest.NewRequest(http.MethodGet, "/status", nil)
+			req.Host = cfg.ProxyAddr
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			ag.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d body=%q, want 401", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			for _, secret := range []string{cfg.Zone, "100.64.0.9", "deadbeefcafebabe", `"up"`, `"enrolled"`} {
+				if strings.Contains(body, secret) {
+					t.Fatalf("401 response leaked %q in body %q", secret, body)
+				}
+			}
+			if rec.Header().Get("X-Hogman-Proof") != "" {
+				t.Fatalf("401 response set X-Hogman-Proof=%q", rec.Header().Get("X-Hogman-Proof"))
+			}
+			if rec.Header().Get("Cache-Control") != "no-store" ||
+				rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+				rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+				t.Fatalf("401 response missing security headers: %v", rec.Header())
+			}
+		})
+	}
+
+	// Valid mutual HMAC succeeds and returns distinct server proof.
+	req := httptest.NewRequest(http.MethodGet, "/status", nil)
+	req.Host = cfg.ProxyAddr
+	clientProof := state.ComputeStatusClientProof(a.StatusToken, validNonce, cfg.Zone)
+	req.Header.Set("X-Hogman-Challenge", validNonce)
+	req.Header.Set("X-Hogman-Client-Proof", clientProof)
+	rec := httptest.NewRecorder()
+	a.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid /status = %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	serverProof := rec.Header().Get("X-Hogman-Proof")
+	wantServerProof := state.ComputeStatusProof(a.StatusToken, validNonce, cfg.Zone)
+	if serverProof != wantServerProof || serverProof == clientProof {
+		t.Fatalf("X-Hogman-Proof = %q, want %q (distinct from client proof %q)", serverProof, wantServerProof, clientProof)
+	}
+	var st Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Up || st.Zone != cfg.Zone || st.BinSHA256 != "deadbeefcafebabe" {
 		t.Fatalf("unexpected /status payload: %+v", st)
 	}
 }

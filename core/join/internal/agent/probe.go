@@ -66,6 +66,9 @@ func ProbeStatus(dir string, cfg *state.AgentConfig, timeout time.Duration) Prob
 		return ProbeResult{State: EndpointDown, Err: err}
 	}
 	req.Header.Set("X-Hogman-Challenge", nonce)
+	if tokErr == nil && token != "" {
+		req.Header.Set("X-Hogman-Client-Proof", state.ComputeStatusClientProof(token, nonce, cfg.Zone))
+	}
 	client := &http.Client{
 		Timeout:       timeout,
 		Transport:     LoopbackStatusTransport,
@@ -76,6 +79,16 @@ func ProbeStatus(dir string, cfg *state.AgentConfig, timeout time.Duration) Prob
 		return ProbeResult{State: EndpointDown, Err: err}
 	}
 	defer resp.Body.Close()
+
+	// Fail closed whenever status.token is missing, unreadable, or empty:
+	// checked after client.Do so a closed port still reports EndpointDown,
+	// while any live listener without a local token reports EndpointSquatted.
+	if tokErr != nil || token == "" {
+		return ProbeResult{
+			State: EndpointSquatted,
+			Err:   fmt.Errorf("missing agent status token for %s", cfg.Zone),
+		}
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return ProbeResult{
@@ -95,15 +108,6 @@ func ProbeStatus(dir string, cfg *state.AgentConfig, timeout time.Duration) Prob
 		}
 	}
 
-	// Fail closed whenever status.token is missing, unreadable, empty, or the
-	// listener fails the challenge-response HMAC proof: an unauthenticated
-	// loopback process must never be trusted as a Hogman agent.
-	if tokErr != nil || token == "" {
-		return ProbeResult{
-			State: EndpointSquatted,
-			Err:   fmt.Errorf("missing agent status token for %s", cfg.Zone),
-		}
-	}
 	gotProof := strings.TrimSpace(resp.Header.Get("X-Hogman-Proof"))
 	wantProof := state.ComputeStatusProof(token, nonce, cfg.Zone)
 	if gotProof == "" || !hmac.Equal([]byte(gotProof), []byte(wantProof)) {

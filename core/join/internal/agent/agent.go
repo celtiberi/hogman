@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -431,6 +432,16 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if rejectBrowserProbe(w, r) {
 			return
 		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Cache-Control", "no-store")
+		nonce := strings.TrimSpace(r.Header.Get("X-Hogman-Challenge"))
+		clientProof := strings.TrimSpace(r.Header.Get("X-Hogman-Client-Proof"))
+		if a.StatusToken == "" || !state.ValidStatusNonce(nonce) || clientProof == "" ||
+			!hmac.Equal([]byte(clientProof), []byte(state.ComputeStatusClientProof(a.StatusToken, nonce, a.Cfg.Zone))) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		a.mu.Lock()
 		st := Status{Zone: a.Cfg.Zone, Up: a.up, Enrolled: a.up, Error: a.err, IPs: a.ips, Server: a.server, BinSHA256: a.BinSHA256}
 		a.mu.Unlock()
@@ -444,15 +455,8 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				st.Error = liveErr
 			}
 		}
-		if a.StatusToken != "" {
-			if nonce := strings.TrimSpace(r.Header.Get("X-Hogman-Challenge")); nonce != "" && len(nonce) <= 128 {
-				w.Header().Set("X-Hogman-Proof", state.ComputeStatusProof(a.StatusToken, nonce, a.Cfg.Zone))
-			}
-		}
+		w.Header().Set("X-Hogman-Proof", state.ComputeStatusProof(a.StatusToken, nonce, a.Cfg.Zone))
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(st)
 	default:
 		http.NotFound(w, r)
