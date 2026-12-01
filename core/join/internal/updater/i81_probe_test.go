@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/penapi"
@@ -236,5 +237,32 @@ func TestI81RunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
 	}
 	if strings.Contains(got2, "restart stale gone.pens.example.test") {
 		t.Fatalf("dry-run Run must never plan to restart a deleted pen:\n%s", got2)
+	}
+}
+
+func TestI81ProbePlanStatusesRunsConcurrently(t *testing.T) {
+	t.Parallel()
+	plan := &Plan{
+		Pens: []PenTarget{
+			{Zone: "p1.pens.example.test", Cfg: &state.AgentConfig{Zone: "p1.pens.example.test", LoginServer: "https://p1.gate.example.test"}},
+			{Zone: "p2.pens.example.test", Cfg: &state.AgentConfig{Zone: "p2.pens.example.test", LoginServer: "https://p2.gate.example.test"}},
+			{Zone: "p3.pens.example.test", Cfg: &state.AgentConfig{Zone: "p3.pens.example.test", LoginServer: "https://p3.gate.example.test"}},
+			{Zone: "p4.pens.example.test", Cfg: &state.AgentConfig{Zone: "p4.pens.example.test", LoginServer: "https://p4.gate.example.test"}},
+		},
+	}
+	start := time.Now()
+	got := ProbePlanStatuses(plan, Options{}, func(loginServer, _ string, _ Options) penapi.PenStatus {
+		time.Sleep(150 * time.Millisecond)
+		if strings.Contains(loginServer, "p3") {
+			return penapi.PenStatus{Kind: penapi.PenStatusDeleted, StatusCode: 410}
+		}
+		return penapi.PenStatus{Kind: penapi.PenStatusActive, StatusCode: 200}
+	})
+	elapsed := time.Since(start)
+	if elapsed >= 450*time.Millisecond {
+		t.Fatalf("ProbePlanStatuses took %v for 4x150ms probes; expected concurrent execution", elapsed)
+	}
+	if len(got) != 4 || got["p3.pens.example.test"].Kind != penapi.PenStatusDeleted || got["p1.pens.example.test"].Kind != penapi.PenStatusActive {
+		t.Fatalf("unexpected concurrent probe statuses: %+v", got)
 	}
 }

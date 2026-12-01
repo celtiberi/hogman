@@ -156,9 +156,10 @@ func formatSleepingStatusLine(zone string) string {
 }
 
 // ProbePlanStatuses probes every unique pen in plan (including share-only pens)
-// once over the pinned 4s GET /hogman/v1/network check so already-up-to-date,
-// dry-run, and live migrations all detect 410 deleted and 503 sleeping pens
-// regardless of whether an agent or login service is currently running (I-81).
+// concurrently (with an overall deadline so offline multi-pen hosts never stall
+// sequentially for 4s * N) over the pinned 4s GET /hogman/v1/network check so
+// already-up-to-date, dry-run, and live migrations all detect 410 deleted and
+// 503 sleeping pens regardless of whether an agent or login service is running (I-81).
 func ProbePlanStatuses(plan *Plan, o Options, probeFn func(loginServer, controlCA string, o Options) penapi.PenStatus) map[string]penapi.PenStatus {
 	statuses := make(map[string]penapi.PenStatus)
 	if plan == nil {
@@ -167,25 +168,60 @@ func ProbePlanStatuses(plan *Plan, o Options, probeFn func(loginServer, controlC
 	if probeFn == nil {
 		probeFn = o.probeStatusFn()
 	}
+	type probeTarget struct {
+		zone        string
+		loginServer string
+		controlCA   string
+	}
+	seen := make(map[string]bool)
+	var targets []probeTarget
 	for i := range plan.Pens {
 		p := &plan.Pens[i]
-		if p.Zone == "" || p.Cfg == nil || strings.TrimSpace(p.Cfg.LoginServer) == "" {
+		if p.Zone == "" || p.Cfg == nil || strings.TrimSpace(p.Cfg.LoginServer) == "" || seen[p.Zone] {
 			continue
 		}
-		if _, seen := statuses[p.Zone]; seen {
-			continue
-		}
-		statuses[p.Zone] = probeFn(p.Cfg.LoginServer, p.Cfg.ControlCA, o)
+		seen[p.Zone] = true
+		targets = append(targets, probeTarget{zone: p.Zone, loginServer: p.Cfg.LoginServer, controlCA: p.Cfg.ControlCA})
 	}
 	for i := range plan.Shares {
 		s := &plan.Shares[i]
-		if s.Zone == "" || s.Cfg == nil || strings.TrimSpace(s.Cfg.LoginServer) == "" {
+		if s.Zone == "" || s.Cfg == nil || strings.TrimSpace(s.Cfg.LoginServer) == "" || seen[s.Zone] {
 			continue
 		}
-		if _, seen := statuses[s.Zone]; seen {
-			continue
+		seen[s.Zone] = true
+		targets = append(targets, probeTarget{zone: s.Zone, loginServer: s.Cfg.LoginServer, controlCA: s.Cfg.ControlCA})
+	}
+	if len(targets) == 0 {
+		return statuses
+	}
+
+	type probeRes struct {
+		zone string
+		st   penapi.PenStatus
+	}
+	ch := make(chan probeRes, len(targets))
+	for _, t := range targets {
+		go func(pt probeTarget) {
+			ch <- probeRes{zone: pt.zone, st: probeFn(pt.loginServer, pt.controlCA, o)}
+		}(t)
+	}
+
+	timer := time.NewTimer(6 * time.Second)
+	defer timer.Stop()
+	remaining := len(targets)
+	for remaining > 0 {
+		select {
+		case res := <-ch:
+			statuses[res.zone] = res.st
+			remaining--
+		case <-timer.C:
+			remaining = 0
 		}
-		statuses[s.Zone] = probeFn(s.Cfg.LoginServer, s.Cfg.ControlCA, o)
+	}
+	for _, t := range targets {
+		if _, ok := statuses[t.zone]; !ok {
+			statuses[t.zone] = penapi.PenStatus{Kind: penapi.PenStatusUnreachable, Err: errors.New("pen status probe timed out")}
+		}
 	}
 	return statuses
 }
