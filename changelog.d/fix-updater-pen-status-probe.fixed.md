@@ -1,0 +1,1 @@
+- `core/join`: `hogman update` (including `--dry-run`, already-up-to-date runs, and stopped or `--no-service` pens) now always probes installed pens for HTTP 410 (deleted) and 503 (sleeping) status, printing clear status hints and skipping stale agent restarts for deleted or sleeping pens.
