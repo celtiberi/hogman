@@ -12,6 +12,7 @@ import (
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
 	"hogman/join/internal/nativehost"
+	"hogman/join/internal/penapi"
 	"hogman/join/internal/platform"
 	"hogman/join/internal/state"
 	"hogman/join/internal/ui"
@@ -69,8 +70,11 @@ func Run(args []string, o Options, u *ui.UI) error {
 			selfPath, st.pkgMgr, st.pkgUpgradeCmd, o.binaryName())
 	}
 
+	statuses := ProbePlanStatuses(plan, o, o.ProbeStatus)
+
 	if !st.anyUpdate() {
 		u.Say("\n✓ %s is already up to date (%s).", o.binaryName(), wantHex)
+		ReportNonActivePenStatuses(plan, statuses, o, u)
 		if !o.DryRun {
 			WarnMissingSystemProxyServices(state.LoadInstalledPenConfigs(configBase), u)
 		}
@@ -78,14 +82,14 @@ func Run(args []string, o Options, u *ui.UI) error {
 	}
 
 	if o.DryRun {
-		printDryRun(plan, &st, selfPath, wantHex, u)
+		printDryRun(plan, &st, statuses, selfPath, wantHex, o, u)
 		return nil
 	}
 
 	if err := stageUpdatedBinaries(plan, &st, configBase, selfPath, binName, binURL, wantHex, o, u); err != nil {
 		return err
 	}
-	if err := migrateTargets(plan, &st, configBase, selfPath, wantHex, o, u); err != nil {
+	if err := migrateTargets(plan, &st, statuses, configBase, selfPath, wantHex, o, u); err != nil {
 		return err
 	}
 
@@ -247,7 +251,7 @@ func assessUpdateState(plan *Plan, configBase, selfPath, wantHex string) updateA
 	return st
 }
 
-func printDryRun(plan *Plan, st *updateAssessment, selfPath, wantHex string, u *ui.UI) {
+func printDryRun(plan *Plan, st *updateAssessment, statuses map[string]penapi.PenStatus, selfPath, wantHex string, o Options, u *ui.UI) {
 	u.Step("Dry run: nothing changed. Would update to %s:", wantHex)
 	if st.selfNeedsUpdate {
 		if st.pkgManaged {
@@ -262,15 +266,44 @@ func printDryRun(plan *Plan, st *updateAssessment, selfPath, wantHex string, u *
 	if st.nhNeedsUpdate {
 		u.Note("%s", st.nhBin)
 	}
+	reportedZones := make(map[string]bool, len(plan.Pens))
 	for i := range plan.Pens {
-		if legacy := st.legacyCopyIn(plan.Pens[i].Dir); legacy != "" {
+		p := &plan.Pens[i]
+		reportedZones[p.Zone] = true
+		if penSt, ok := statuses[p.Zone]; ok {
+			switch penSt.Kind {
+			case penapi.PenStatusDeleted:
+				u.Note("%s", formatDeletedStatusLine(p.Zone, penSt))
+				u.Note("To remove it from this computer, run: %s leave %s", o.binaryName(), p.Zone)
+				continue
+			case penapi.PenStatusSleeping:
+				u.Note("%s", formatSleepingStatusLine(p.Zone))
+				continue
+			}
+		}
+		if legacy := st.legacyCopyIn(p.Dir); legacy != "" {
 			u.Note("consolidate %s -> %s", legacy, st.canonicalBin)
-		} else if AgentRunningStaleBinary(&plan.Pens[i], wantHex) {
-			u.Note("restart stale %s agent onto %s", plan.Pens[i].Zone, st.canonicalBin)
+		} else if AgentRunningStaleBinary(p, wantHex) {
+			u.Note("restart stale %s agent onto %s", p.Zone, st.canonicalBin)
 		}
 	}
 	for i := range plan.Shares {
-		if legacy := st.legacyCopyIn(plan.Shares[i].Dir); legacy != "" {
+		s := &plan.Shares[i]
+		if !reportedZones[s.Zone] {
+			reportedZones[s.Zone] = true
+			if penSt, ok := statuses[s.Zone]; ok {
+				switch penSt.Kind {
+				case penapi.PenStatusDeleted:
+					u.Note("%s", formatDeletedStatusLine(s.Zone, penSt))
+					u.Note("To remove it from this computer, run: %s leave %s", o.binaryName(), s.Zone)
+					continue
+				case penapi.PenStatusSleeping:
+					u.Note("%s", formatSleepingStatusLine(s.Zone))
+					continue
+				}
+			}
+		}
+		if legacy := st.legacyCopyIn(s.Dir); legacy != "" {
 			u.Note("consolidate %s -> %s", legacy, st.canonicalBin)
 		}
 	}
@@ -354,13 +387,38 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 	return nil
 }
 
-func migrateTargets(plan *Plan, st *updateAssessment, configBase, selfPath, wantHex string, o Options, u *ui.UI) error {
+func migrateTargets(plan *Plan, st *updateAssessment, statuses map[string]penapi.PenStatus, configBase, selfPath, wantHex string, o Options, u *ui.UI) error {
 	serviceBin := st.canonicalBin
 	if fsutil.SameFilePath(selfPath, st.canonicalBin) || !st.canonicalNeeded {
 		serviceBin = selfPath
 	}
 	ops := DefaultPenOps(u)
 	ops.RunningStale = func(p *PenTarget) bool { return AgentRunningStaleBinary(p, wantHex) }
+	// Reuse the single pre-migration ProbePlanStatuses pass so each pen is probed once (I-81).
+	byLogin := make(map[string]penapi.PenStatus, len(statuses))
+	for i := range plan.Pens {
+		p := &plan.Pens[i]
+		if p.Cfg != nil && p.Cfg.LoginServer != "" {
+			if stVal, ok := statuses[p.Zone]; ok {
+				byLogin[p.Cfg.LoginServer] = stVal
+			}
+		}
+	}
+	for i := range plan.Shares {
+		s := &plan.Shares[i]
+		if s.Cfg != nil && s.Cfg.LoginServer != "" {
+			if stVal, ok := statuses[s.Zone]; ok {
+				byLogin[s.Cfg.LoginServer] = stVal
+			}
+		}
+	}
+	fallbackProbe := o.probeStatusFn()
+	ops.ProbeStatus = func(loginServer, controlCA string, opts Options) penapi.PenStatus {
+		if cached, ok := byLogin[loginServer]; ok {
+			return cached
+		}
+		return fallbackProbe(loginServer, controlCA, opts)
+	}
 	shareOps := DefaultShareOps(u)
 	forceAll := st.selfNeedsUpdate || st.canonicalNeedsUpdate || st.hasOldBinCanonical
 	failedZones, failedShares := MigrateAll(plan, serviceBin, selfPath, st.legacyCopyIn, forceAll, o, ops, shareOps, u)
