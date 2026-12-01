@@ -261,10 +261,25 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 	u.Note("online as %s", strings.Join(st.IPs, ", "))
 
 	u.Step("Checking %s loads securely", n.Portal)
-	who, err := checkPortalViaCtx(ctx, n.Portal, cfg.ProxyURL())
+	portalWait := 45 * time.Second
+	if n.HomeCert != nil && (n.HomeCert.State == "capacity_wait" || n.HomeCert.State == "rate_limited") {
+		portalWait = 5 * time.Second
+	}
+	who, err := checkPortalViaCtx(ctx, n.Portal, cfg.ProxyURL(), portalWait)
 	if err != nil {
 		if ctx.Err() == nil && shouldRollbackFreshJoin(freshJoin, dir, err) {
 			leaveAlongside(n.Zone, false, u)
+		}
+		if ctx.Err() == nil {
+			hc := n.HomeCert
+			if client != nil && l != nil && l.Host != "" {
+				if freshNet, ferr := penapi.FetchNetwork(client, l.Host); ferr == nil && freshNet != nil {
+					hc = freshNet.HomeCert
+				}
+			}
+			if hc != nil && hc.State != "" {
+				return formatHomeCertWaitError(n.Zone, n.Portal, hc)
+			}
 		}
 		return err
 	}
@@ -329,7 +344,7 @@ func joinSummaryCLILines(goos, proxyURL, zone string) []string {
 
 const maxPortalMeResponseBytes = 1 << 20
 
-func checkPortalViaCtx(ctx context.Context, portal, proxy string) (string, error) {
+func checkPortalViaCtx(ctx context.Context, portal, proxy string, timeout time.Duration) (string, error) {
 	pool, err := penapi.TestACMECAPool()
 	if err != nil {
 		return "", err
@@ -342,7 +357,38 @@ func checkPortalViaCtx(ctx context.Context, portal, proxy string) (string, error
 		Proxy:           http.ProxyURL(pu),
 		TLSClientConfig: &tls.Config{RootCAs: pool},
 	}}
-	return pollPortalCtx(ctx, c, portal, 45*time.Second)
+	return pollPortalCtx(ctx, c, portal, timeout)
+}
+
+func formatCertRetryWait(retryAfterSec int) string {
+	if retryAfterSec <= 0 {
+		return "a few minutes"
+	}
+	if retryAfterSec < 120 {
+		return "about 1 minute"
+	}
+	if retryAfterSec < 3600 {
+		return fmt.Sprintf("about %d minutes", (retryAfterSec+59)/60)
+	}
+	hours := (retryAfterSec + 3599) / 3600
+	if hours == 1 {
+		return "about 1 hour"
+	}
+	return fmt.Sprintf("about %d hours", hours)
+}
+
+func formatHomeCertWaitError(zone, portal string, hc *penapi.HomeCertStatus) error {
+	if hc == nil {
+		return nil
+	}
+	switch hc.State {
+	case "capacity_wait", "rate_limited":
+		return errorf("this computer joined %s, but your pen's HTTPS certificate is still being issued (capacity); try again in %s, then open %s",
+			zone, formatCertRetryWait(hc.RetryAfterSec), portal)
+	default:
+		return errorf("this computer joined %s, but your pen's HTTPS certificate is still being issued; try again in a minute, then open %s",
+			zone, portal)
+	}
 }
 
 func pollPortalCtx(ctx context.Context, c *http.Client, portal string, d time.Duration) (string, error) {

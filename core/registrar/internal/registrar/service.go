@@ -171,9 +171,11 @@ type Service struct {
 	serverEABLim   *ratelimit.Window[int64]
 	memberEABLim   *ratelimit.Window[int64]
 	memberTXTLim   *ratelimit.Window[int64]
-	logger         *slog.Logger
-	nowFn          func() time.Time
-	privateLabelFn func() (string, error)
+	logger           *slog.Logger
+	nowFn            func() time.Time
+	privateLabelFn   func() (string, error)
+	homeCertStatusMu sync.RWMutex
+	homeCertStatusFn func() *acme.HomeCertStatus
 }
 
 func (s *Service) loggerOrDefault() *slog.Logger {
@@ -311,9 +313,27 @@ type NetworkInfo struct {
 	DNSServer string `json:"dns_server"`
 	// Optional UI theme for join-page and portal ("work"); omitted when default.
 	Theme string `json:"theme,omitempty"`
+	// Non-sensitive home.<zone> TLS readiness when the initial cert is not yet
+	// active; omitted once the certificate is ready (I-73).
+	HomeCert *acme.HomeCertStatus `json:"home_cert,omitempty"`
+}
+
+// SetHomeCertStatusFn registers a non-sensitive certificate readiness probe
+// (typically HomeCertManager.Status) exposed on GET /hogman/v1/network.
+func (s *Service) SetHomeCertStatusFn(fn func() *acme.HomeCertStatus) {
+	s.homeCertStatusMu.Lock()
+	s.homeCertStatusFn = fn
+	s.homeCertStatusMu.Unlock()
 }
 
 func (s *Service) NetworkInfo() NetworkInfo {
+	s.homeCertStatusMu.RLock()
+	certStatusFn := s.homeCertStatusFn
+	s.homeCertStatusMu.RUnlock()
+	var homeCert *acme.HomeCertStatus
+	if certStatusFn != nil {
+		homeCert = certStatusFn()
+	}
 	return NetworkInfo{
 		Zone:        s.cfg.Zone,
 		LoginServer: s.LoginServer(),
@@ -321,6 +341,7 @@ func (s *Service) NetworkInfo() NetworkInfo {
 		Portal:      "https://home." + s.cfg.Zone,
 		DNSServer:   s.cfg.CoreIP,
 		Theme:       s.cfg.Theme,
+		HomeCert:    homeCert,
 	}
 }
 

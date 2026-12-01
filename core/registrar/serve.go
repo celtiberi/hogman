@@ -168,6 +168,7 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 			log.Fatalf("acme home manager: %v", err)
 		}
 		homeMgr = mgr
+		s.SetHomeCertStatusFn(homeMgr.Status)
 		defer homeMgr.Close()
 	}
 

@@ -1184,3 +1184,133 @@ func TestHomeCertManagerKeyMode(t *testing.T) {
 		t.Fatalf("gate.key mode = (%v, %v), want regular 0640", fi, err)
 	}
 }
+
+func TestPrecheckAbortsBeforeACMEOrderAndBackoffRulesI73(t *testing.T) {
+	// 1. ChallengeDNSClient.CheckTXT handles 200, 429+Retry-After, and 404 backwards-compat.
+	var (
+		checkStatus = http.StatusTooManyRequests
+		checkHits   atomic.Int32
+		txtHits     atomic.Int32
+	)
+	cdnsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/check":
+			checkHits.Add(1)
+			if checkStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "3600")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":"the free-tier weekly certificate pool is full; paid capacity is reserved"}`)
+				return
+			}
+			w.WriteHeader(checkStatus)
+			if checkStatus == http.StatusOK {
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}
+		case "/v1/txt":
+			txtHits.Add(1)
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cdnsSrv.Close()
+
+	client, err := NewChallengeDNSClient(cdnsSrv.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mock ACME CA that counts EVERY single request (directory/newOrder/etc.).
+	var caHits atomic.Int32
+	caSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caHits.Add(1)
+		http.Error(w, "ACME CA must NOT be contacted when pre-check refuses!", http.StatusInternalServerError)
+	}))
+	defer caSrv.Close()
+
+	tmp := t.TempDir()
+	caFile := filepath.Join(tmp, "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tlsDir := filepath.Join(tmp, "tls")
+	m, err := NewHomeCertManager(HomeConfig{
+		Zone:       "free1.pens.example.test",
+		HomeTLSDir: tlsDir,
+		StorageDir: filepath.Join(tmp, "acme"),
+		PrimaryCA:  caSrv.URL + "/dir",
+		FallbackCA: caSrv.URL + "/dir",
+		CARootFile: caFile,
+		Backend:    client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	// EnsureOnce MUST fail at pre-check with ZERO ACME CA hits and ZERO SetTXT calls!
+	err = m.EnsureOnce(context.Background())
+	if err == nil {
+		t.Fatal("expected EnsureOnce to fail when POST /v1/check returns 429")
+	}
+	if caHits.Load() != 0 {
+		t.Fatalf("ACME CA was contacted %d time(s) despite POST /v1/check 429 (want 0)", caHits.Load())
+	}
+	if checkHits.Load() != 1 || txtHits.Load() != 0 {
+		t.Fatalf("checkHits=%d txtHits=%d, want 1 and 0", checkHits.Load(), txtHits.Load())
+	}
+	if shouldFailoverACME(err) {
+		t.Fatal("pre-check refusal must never trigger fallback CA failover")
+	}
+
+	// 2. Verify retryDelayForAttempt clamps precheck 429, SetTXT 429, and LE failed-auth 429 safely.
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	wait, st, fixed := retryDelayForAttempt(err, 2*time.Second, now)
+	if !fixed || st != "capacity_wait" || wait != precheck429MaxRetryDelay {
+		t.Fatalf("precheck 429 (Retry-After=3600) => wait=%v state=%q fixed=%v, want %v capacity_wait true",
+			wait, st, fixed, precheck429MaxRetryDelay)
+	}
+	txt429 := dnsStepError{err: &ChallengeError{Status: http.StatusTooManyRequests, Msg: "free pool full", RetryAfter: 3600}}
+	wait2, st2, fixed2 := retryDelayForAttempt(txt429, 2*time.Second, now)
+	if !fixed2 || st2 != "capacity_wait" || wait2 != time.Hour {
+		t.Fatalf("SetTXT 429 (Retry-After=3600) => wait=%v state=%q fixed=%v, want 1h capacity_wait true",
+			wait2, st2, fixed2)
+	}
+	txt429Small := dnsStepError{err: &ChallengeError{Status: http.StatusTooManyRequests, Msg: "busy", RetryAfter: 5}}
+	wait3, _, _ := retryDelayForAttempt(txt429Small, 2*time.Second, now)
+	if wait3 != txt429MinRetryDelay {
+		t.Fatalf("SetTXT 429 small Retry-After => wait=%v, want min %v", wait3, txt429MinRetryDelay)
+	}
+	failedAuthProb := acmezacme.Problem{
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Status: http.StatusTooManyRequests,
+		Detail: "too many failed authorizations (5) for home.free1.pens.example.test in the last 1h, retry after 2026-11-30 13:00:00 UTC",
+	}
+	if shouldFailoverACME(failedAuthProb) {
+		t.Fatal("too many failed authorizations must not fail over to fallback CA")
+	}
+	wait4, st4, fixed4 := retryDelayForAttempt(failedAuthProb, 2*time.Second, now)
+	if !fixed4 || st4 != "rate_limited" || wait4 != time.Hour {
+		t.Fatalf("failed-auth 429 => wait=%v state=%q fixed=%v, want 1h rate_limited true", wait4, st4, fixed4)
+	}
+
+	// 3. Status() reports capacity_wait + retry_after_sec before cert exists, and nil once cert is written!
+	m.setWaitStatus("capacity_wait", time.Now().Add(10*time.Minute))
+	gotStatus := m.Status()
+	if gotStatus == nil || gotStatus.State != "capacity_wait" || gotStatus.RetryAfterSec <= 0 {
+		t.Fatalf("Status() while waiting = %+v, want capacity_wait with retry_after_sec > 0", gotStatus)
+	}
+	certPEM, keyPEM := selfSignedPair(t, "home.free1.pens.example.test")
+	if err := WriteTLSFilesAtomic(tlsDir, "home", certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	if gotReady := m.Status(); gotReady != nil {
+		t.Fatalf("Status() after cert ready = %+v, want nil", gotReady)
+	}
+
+	// 4. Older challenge-dns returning 404 on POST /v1/check degrades cleanly (returns nil).
+	checkStatus = http.StatusNotFound
+	if err := client.CheckTXT(context.Background(), "_acme-challenge.home.free1.pens.example.test"); err != nil {
+		t.Fatalf("CheckTXT on legacy 404 = %v, want nil", err)
+	}
+}

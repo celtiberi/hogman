@@ -78,6 +78,22 @@ type Backend interface {
 	MintEAB(ctx context.Context) (*EABPair, error)
 }
 
+// PrecheckBackend is an optional extension of Backend that checks whether
+// challenge-dns will accept a DNS-01 TXT record for fqdn BEFORE creating an
+// ACME order, preventing local rate-limit or free-pool refusals from burning
+// Let's Encrypt failed-authorization limits (I-73).
+type PrecheckBackend interface {
+	CheckTXT(ctx context.Context, fqdn string) error
+}
+
+// HomeCertStatus summarizes non-sensitive home.<zone> TLS certificate readiness
+// for /hogman/v1/network so clients and the /join page can explain capacity or
+// issuance waits instead of leaving users with a raw TLS handshake failure.
+type HomeCertStatus struct {
+	State         string `json:"state"`                     // "issuing" | "capacity_wait" | "rate_limited"
+	RetryAfterSec int    `json:"retry_after_sec,omitempty"` // remaining seconds until next attempt
+}
+
 // ChallengeDNSClient implements Backend over the challenge DNS HTTP API
 // (either Unix domain socket via unix:///path or unix:/path, or http(s)://...).
 type ChallengeDNSClient struct {
@@ -87,6 +103,7 @@ type ChallengeDNSClient struct {
 }
 
 var _ Backend = (*ChallengeDNSClient)(nil)
+var _ PrecheckBackend = (*ChallengeDNSClient)(nil)
 
 // NewChallengeDNSClient builds a client from CHALLENGE_DNS_URL and token.
 func NewChallengeDNSClient(baseURL, token string) (*ChallengeDNSClient, error) {
@@ -202,6 +219,23 @@ func (c *ChallengeDNSClient) doJSON(ctx context.Context, method, path string, in
 	return &ChallengeError{Status: resp.StatusCode, Msg: msg, RetryAfter: retryAfter}
 }
 
+func (c *ChallengeDNSClient) CheckTXT(ctx context.Context, fqdn string) error {
+	payload := struct {
+		FQDN string `json:"fqdn"`
+	}{FQDN: normalizeFQDN(fqdn)}
+	err := c.doJSON(ctx, http.MethodPost, "/v1/check", payload, nil, http.StatusOK)
+	if err != nil {
+		// Older challenge-dns servers without POST /v1/check return 404/405:
+		// fall back to direct ACME (Run still enforces 429 backoff on SetTXT).
+		var cerr *ChallengeError
+		if errors.As(err, &cerr) && (cerr.Status == http.StatusNotFound || cerr.Status == http.StatusMethodNotAllowed) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 func (c *ChallengeDNSClient) SetTXT(ctx context.Context, fqdn, value string) error {
 	payload := struct {
 		FQDN  string `json:"fqdn"`
@@ -284,6 +318,13 @@ type dnsStepError struct{ err error }
 func (e dnsStepError) Error() string { return e.err.Error() }
 func (e dnsStepError) Unwrap() error { return e.err }
 
+// precheckRefusalError marks a refusal from challenge-dns POST /v1/check BEFORE
+// any ACME order was created (zero Let's Encrypt quota spent).
+type precheckRefusalError struct{ err error }
+
+func (e precheckRefusalError) Error() string { return e.err.Error() }
+func (e precheckRefusalError) Unwrap() error { return e.err }
+
 type dns01GateSolver struct {
 	inner acmez.Solver
 }
@@ -335,10 +376,98 @@ func isDuplicateCertRateLimitErr(err error) bool {
 	return errors.As(err, &prob) && isDuplicateCertRateLimitProblem(prob)
 }
 
+func isTooManyFailedAuthDetail(detail string) bool {
+	return strings.Contains(strings.ToLower(detail), "too many failed authorizations")
+}
+
+func isTooManyFailedAuthProblem(prob acme.Problem) bool {
+	if isTooManyFailedAuthDetail(prob.Detail) {
+		return true
+	}
+	for _, sub := range prob.Subproblems {
+		if isTooManyFailedAuthDetail(sub.Detail) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTooManyFailedAuthErr(err error) bool {
+	var prob acme.Problem
+	return errors.As(err, &prob) && isTooManyFailedAuthProblem(prob)
+}
+
 const (
-	duplicateCertMinRetryDelay = time.Hour
-	duplicateCertMaxRetryDelay = 48 * time.Hour
+	duplicateCertMinRetryDelay   = time.Hour
+	duplicateCertMaxRetryDelay   = 48 * time.Hour
+	precheck429MinRetryDelay     = time.Minute
+	precheck429DefaultRetryDelay = 5 * time.Minute
+	precheck429MaxRetryDelay     = 15 * time.Minute
+	txt429MinRetryDelay          = 15 * time.Minute
+	txt429DefaultRetryDelay      = 30 * time.Minute
+	txt429MaxRetryDelay          = 6 * time.Hour
 )
+
+func clampDuration(d, minD, maxD time.Duration) time.Duration {
+	if d < minD {
+		return minD
+	}
+	if d > maxD {
+		return maxD
+	}
+	return d
+}
+
+// retryDelayForAttempt classifies a certificate issuance error into a bounded
+// wait duration and non-sensitive HomeCertStatus state so local challenge-dns
+// 429 refusals and CA failed-authorization limits NEVER hammer Let's Encrypt
+// in a 2s/4s/8s retry loop (I-73).
+func retryDelayForAttempt(err error, fallbackDelay time.Duration, now time.Time) (wait time.Duration, state string, fixedBackoff bool) {
+	var preErr precheckRefusalError
+	if errors.As(err, &preErr) {
+		var cerr *ChallengeError
+		if errors.As(err, &cerr) && cerr.Status == http.StatusTooManyRequests {
+			d := precheck429DefaultRetryDelay
+			if cerr.RetryAfter > 0 {
+				d = time.Duration(cerr.RetryAfter) * time.Second
+			}
+			// Local POST /v1/check spent zero LE quota; poll at most every 15m so
+			// plan upgrades or rolling-window openings recover promptly.
+			return clampDuration(d, precheck429MinRetryDelay, precheck429MaxRetryDelay), "capacity_wait", true
+		}
+	}
+	var cerr *ChallengeError
+	if errors.As(err, &cerr) && cerr.Status == http.StatusTooManyRequests {
+		d := txt429DefaultRetryDelay
+		if cerr.RetryAfter > 0 {
+			d = time.Duration(cerr.RetryAfter) * time.Second
+		}
+		// An ACME order was already created before challenge-dns refused SetTXT;
+		// back off >=15m so we never trigger LE's 5 failed authorizations / 1h limit.
+		return clampDuration(d, txt429MinRetryDelay, txt429MaxRetryDelay), "capacity_wait", true
+	}
+	if isDuplicateCertRateLimitErr(err) {
+		return duplicateCertRetryDelay(err, now), "rate_limited", true
+	}
+	if isTooManyFailedAuthErr(err) {
+		d := txt429DefaultRetryDelay
+		var prob acme.Problem
+		if errors.As(err, &prob) {
+			if parsed, ok := parseRetryAfterFromDetail(prob.Detail, now); ok {
+				d = parsed
+			} else {
+				for _, sub := range prob.Subproblems {
+					if parsed, ok := parseRetryAfterFromDetail(sub.Detail, now); ok {
+						d = parsed
+						break
+					}
+				}
+			}
+		}
+		return clampDuration(d, txt429MinRetryDelay, txt429MaxRetryDelay), "rate_limited", true
+	}
+	return fallbackDelay, "issuing", false
+}
 
 // duplicateCertRetryDelay extracts any CA-provided "retry after <timestamp>"
 // hint from a duplicate-certificate ACME problem and clamps it to [1h, 48h].
@@ -394,13 +523,17 @@ func shouldFailoverACME(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
+	var preErr precheckRefusalError
+	if errors.As(err, &preErr) {
+		return false
+	}
 	var dnsErr dnsStepError
 	if errors.As(err, &dnsErr) {
 		return false
 	}
 	var prob acme.Problem
 	if errors.As(err, &prob) {
-		if isDuplicateCertRateLimitProblem(prob) {
+		if isDuplicateCertRateLimitProblem(prob) || isTooManyFailedAuthProblem(prob) {
 			return false
 		}
 		if prob.Status == http.StatusTooManyRequests || prob.Status >= 500 || strings.HasSuffix(prob.Type, ":rateLimited") {
@@ -468,6 +601,9 @@ type HomeCertManager struct {
 	renewMu         sync.Mutex
 	certMu          sync.RWMutex
 	currentCert     *tls.Certificate
+	statusMu        sync.RWMutex
+	waitState       string
+	waitRetryAt     time.Time
 	failoverCh      chan struct{}
 	lastCertPEM     []byte
 	lastKeyPEM      []byte
@@ -578,6 +714,56 @@ func NewHomeCertManager(cfg HomeConfig) (*HomeCertManager, error) {
 
 // Host returns the managed certificate hostname (e.g. home.<zone> or *.gate.<domain>).
 func (m *HomeCertManager) Host() string { return m.host }
+
+// Status returns nil once a valid certificate is loaded, or a non-sensitive
+// HomeCertStatus describing why the initial certificate is not ready yet.
+func (m *HomeCertManager) Status() *HomeCertStatus {
+	if _, err := m.GetCertificate(nil); err == nil {
+		return nil
+	}
+	m.statusMu.RLock()
+	st := m.waitState
+	retryAt := m.waitRetryAt
+	m.statusMu.RUnlock()
+	if st == "" {
+		st = "issuing"
+	}
+	out := &HomeCertStatus{State: st}
+	if !retryAt.IsZero() {
+		if rem := time.Until(retryAt); rem > 0 {
+			out.RetryAfterSec = int((rem + time.Second - 1) / time.Second)
+		}
+	}
+	return out
+}
+
+func (m *HomeCertManager) setWaitStatus(state string, retryAt time.Time) {
+	m.statusMu.Lock()
+	m.waitState = state
+	m.waitRetryAt = retryAt
+	m.statusMu.Unlock()
+}
+
+func (m *HomeCertManager) clearWaitStatus() {
+	m.statusMu.Lock()
+	m.waitState = ""
+	m.waitRetryAt = time.Time{}
+	m.statusMu.Unlock()
+}
+
+func (m *HomeCertManager) precheckDNS(ctx context.Context) error {
+	if m.cfg.DNSProvider != nil || m.cfg.Backend == nil {
+		return nil
+	}
+	pb, ok := m.cfg.Backend.(PrecheckBackend)
+	if !ok {
+		return nil
+	}
+	if err := pb.CheckTXT(ctx, "_acme-challenge."+m.host); err != nil {
+		return precheckRefusalError{err: err}
+	}
+	return nil
+}
 
 // GetCertificate returns the currently active TLS certificate for home.<zone>,
 // updated in memory whenever HomeCertManager issues or renews a certificate.
@@ -817,6 +1003,7 @@ func (m *HomeCertManager) exportFromStorageKeys(ctx context.Context, certKey, pr
 	p := pair
 	m.currentCert = &p
 	m.certMu.Unlock()
+	m.clearWaitStatus()
 	m.lastCertPEM = certPEM
 	m.lastKeyPEM = keyPEM
 	return nil
@@ -889,6 +1076,10 @@ func (m *HomeCertManager) EnsureOnce(ctx context.Context) error {
 		}
 	}
 
+	if err := m.precheckDNS(ctx); err != nil {
+		return err
+	}
+
 	if renewOnly {
 		m.renewWakeIssued = true
 	}
@@ -956,11 +1147,17 @@ func (m *HomeCertManager) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			wait := delay
-			if isDuplicateCertRateLimitErr(err) {
-				wait = duplicateCertRetryDelay(err, time.Now())
+			now := time.Now()
+			wait, state, fixed := retryDelayForAttempt(err, delay, now)
+			m.setWaitStatus(state, now.Add(wait))
+			switch {
+			case isDuplicateCertRateLimitErr(err):
 				m.slog.Error("acme: duplicate-certificate rate limit reached; skipping fallback CA", "host", m.host, "retry_in", wait, "err", err)
-			} else {
+			case state == "capacity_wait":
+				m.slog.Warn("acme: challenge-dns capacity limit reached; deferring ACME order", "host", m.host, "retry_in", wait, "err", err)
+			case isTooManyFailedAuthErr(err):
+				m.slog.Error("acme: CA failed-authorizations rate limit reached; backing off", "host", m.host, "retry_in", wait, "err", err)
+			default:
 				m.slog.Warn("acme: managing certificate failed; retrying", "host", m.host, "retry_in", wait, "err", err)
 			}
 			select {
@@ -968,7 +1165,7 @@ func (m *HomeCertManager) Run(ctx context.Context) {
 				return
 			case <-time.After(wait):
 			}
-			if !isDuplicateCertRateLimitErr(err) {
+			if !fixed {
 				delay *= 2
 				if delay > 5*time.Minute {
 					delay = 5 * time.Minute
@@ -976,6 +1173,7 @@ func (m *HomeCertManager) Run(ctx context.Context) {
 			}
 			continue
 		}
+		m.clearWaitStatus()
 		break
 	}
 
