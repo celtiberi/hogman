@@ -168,9 +168,9 @@ type Service struct {
 	deferredDelMu      sync.Mutex
 	deferredPendingDel map[int64]bool
 
-	serverEABLim   *ratelimit.Window[int64]
-	memberEABLim   *ratelimit.Window[int64]
-	memberTXTLim   *ratelimit.Window[int64]
+	serverEABLim     *ratelimit.Window[int64]
+	memberEABLim     *ratelimit.Window[int64]
+	memberTXTLim     *ratelimit.Window[int64]
 	logger           *slog.Logger
 	nowFn            func() time.Time
 	privateLabelFn   func() (string, error)
