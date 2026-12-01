@@ -756,3 +756,30 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   assert.equal(byId['host-key-warn'].hidden, true);
   section.refresh();
 });
+
+test('portal and join-page HTML/JS contain zero maxlength/maxLength (I-53 / D-56)', () => {
+  const dirs = [
+    new URL('../../portal/', import.meta.url),
+    new URL('../../join-page/', import.meta.url),
+  ];
+  const walk = (dirURL) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dirURL, { withFileTypes: true })) {
+      const child = new URL(ent.name + (ent.isDirectory() ? '/' : ''), dirURL);
+      if (ent.isDirectory()) out.push(...walk(child));
+      else if (/\.(html|js|mjs)$/i.test(ent.name)) out.push(child);
+    }
+    return out;
+  };
+  let checked = 0;
+  for (const d of dirs) {
+    const files = walk(d);
+    assert.ok(files.length > 0, `expected HTML/JS files in ${d.pathname}`);
+    for (const f of files) {
+      checked++;
+      const src = fs.readFileSync(f, 'utf8');
+      assert.doesNotMatch(src, /\bmaxlength\b/i, `${f.pathname} must not use maxlength/maxLength (I-53 / D-56)`);
+    }
+  }
+  assert.ok(checked >= 5);
+});
