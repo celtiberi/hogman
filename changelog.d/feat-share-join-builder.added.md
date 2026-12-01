@@ -1,1 +1,0 @@
-- Added an interactive share command builder on `/join` (`for=share` links) with live site-name, target, `--private-name`, and `--note` validation, and shortened `/start` and `/start.ps1` commands by avoiding repeating the gate URL in the token argument.
