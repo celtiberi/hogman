@@ -239,3 +239,53 @@ func TestOpenHandoffRejectsDNSRebindingCrossSiteAndBadConfig(t *testing.T) {
 		t.Fatalf("localhost:22111 /open = %d, body missing canonical 127.0.0.1 PAC URL", rec.Code)
 	}
 }
+
+func TestOpenHandoffPACFirstForNonHostedZonesI76(t *testing.T) {
+	for _, zone := range []string{
+		"demo.pens.example.test",
+		"pen.custom.example",
+		"pens.hogman.network", // bare suffix without pen subdomain is not a *.pens.hogman.network pen
+	} {
+		a := New(&state.AgentConfig{
+			Zone:      zone,
+			ProxyAddr: "127.0.0.1:22111",
+		}, nil)
+		req := httptest.NewRequest(http.MethodGet, "/open", nil)
+		req.Host = "127.0.0.1:22111"
+		req.Header.Set("Sec-Fetch-Site", "none")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		rec := httptest.NewRecorder()
+		a.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("zone %s: GET /open = %d, want 200", zone, rec.Code)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{
+			`One last step: set your browser's automatic proxy`,
+			`The Hogman browser extension only covers pens on <code>hogman.network</code>`,
+			`<code id="pac-url">http://127.0.0.1:22111/proxy.pac</code>`,
+			`id="copy-pac"`,
+			`macOS (Safari, Chrome, Brave, Edge):`,
+			`Linux / Firefox:`,
+			`Using a VPN on macOS?`,
+			`Stopped checking automatically. Once your automatic proxy URL is set, click Open https://home.` + zone + ` or Check again.`,
+			`Set your automatic proxy URL to <code>http://127.0.0.1:22111/proxy.pac</code>`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("zone %s: /open missing %q:\n%s", zone, want, body)
+			}
+		}
+		for _, forbidden := range []string{
+			`Already installed the Hogman extension?`,
+			openChromeStoreURL,
+			openFirefoxStoreURL,
+			`id="manual-pac"`,
+			`check the box for`,
+		} {
+			if strings.Contains(body, forbidden) {
+				t.Fatalf("zone %s: /open must not contain %q:\n%s", zone, forbidden, body)
+			}
+		}
+	}
+}
