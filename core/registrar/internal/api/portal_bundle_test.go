@@ -287,4 +287,39 @@ func TestPortalBundleRejectsSymlinksEscapesWritableAndWrongOwner(t *testing.T) {
 			t.Fatalf("production PortalHandlerWithBundle accepted non-root bundle: body=%q logs=%s", rec.Body.String(), logBuf.String())
 		}
 	}
+
+	// H. .deactivated marker: INFO once only when current is absent and marker is
+	// regular, properly owned, and non-writable; ignored when current exists.
+	markerPath := filepath.Join(webRoot, ".deactivated")
+	if err := os.WriteFile(markerPath, []byte("reason=core_upgrade old=2026.12.01-aaaaaaa new=2026.12.02-bbbbbbb at=2026-12-02T00:00:00Z\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// While current exists and is broken (dangling), .deactivated MUST be ignored -> ERROR ALERT.
+	logBuf.Reset()
+	atomicSwapCurrent(t, webRoot, "dangling-broken")
+	if rec := get(h, "/"); !strings.Contains(rec.Body.String(), "fallback-safe") || !strings.Contains(logBuf.String(), "level=ERROR") {
+		t.Fatalf("dangling current with .deactivated did not log ERROR:\n%s", logBuf.String())
+	}
+	// Remove current so only valid .deactivated remains -> INFO once, zero ERROR.
+	logBuf.Reset()
+	if err := os.Remove(filepath.Join(webRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	_ = get(h, "/")
+	_ = get(h, "/")
+	if strings.Contains(logBuf.String(), "level=ERROR") {
+		t.Fatalf("valid .deactivated without current emitted ERROR:\n%s", logBuf.String())
+	}
+	if strings.Count(logBuf.String(), "portal: web bundle deactivated") != 1 {
+		t.Fatalf("expected exactly 1 INFO log for deactivated portal bundle, got:\n%s", logBuf.String())
+	}
+	// Group-writable .deactivated MUST NOT silence ERROR ALERT.
+	logBuf.Reset()
+	if err := os.Chmod(markerPath, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	_ = get(h, "/")
+	if !strings.Contains(logBuf.String(), "level=ERROR") {
+		t.Fatalf("group-writable .deactivated silenced ERROR ALERT:\n%s", logBuf.String())
+	}
 }

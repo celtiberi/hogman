@@ -48,7 +48,7 @@ type portalFileServer struct {
 	now              func() time.Time
 
 	mu           sync.Mutex
-	lastState    string // "ok:<ver>" or "err:<msg>"
+	lastState    string // "ok:<ver>", "deactivated", or "err:<msg>"
 	lastErrLogAt time.Time
 }
 
@@ -65,6 +65,7 @@ func newPortalFileServerWithOwner(fallbackDir, bundleDir string, expectedOwnerUI
 		now:              time.Now,
 	}
 	// Probe once on startup so a missing/broken configured bundle logs an Error
+	// (or a single INFO when intentionally deactivated by a core upgrade)
 	// immediately even before the first portal HTTP request arrives.
 	if p.bundleDir != "" {
 		ver, root, err := openPortalBundleRoot(p.bundleDir, p.expectedOwnerUID)
@@ -77,6 +78,8 @@ func newPortalFileServerWithOwner(fallbackDir, bundleDir string, expectedOwnerUI
 	}
 	return p
 }
+
+var errPortalBundleDeactivated = errors.New("web bundle intentionally deactivated")
 
 func (p *portalFileServer) noteHealthy(ver string) {
 	state := "ok:" + ver
@@ -91,6 +94,18 @@ func (p *portalFileServer) noteHealthy(ver string) {
 }
 
 func (p *portalFileServer) noteFallback(err error) {
+	if errors.Is(err, errPortalBundleDeactivated) {
+		p.mu.Lock()
+		changed := p.lastState != "deactivated"
+		p.lastState = "deactivated"
+		p.lastErrLogAt = time.Time{}
+		p.mu.Unlock()
+		if changed {
+			p.logger.Info("portal: web bundle deactivated; serving rootfs portal",
+				"bundle_dir", p.bundleDir, "fallback_dir", p.fallbackDir)
+		}
+		return
+	}
 	now := p.now()
 	errText := err.Error()
 	state := "err:" + errText
@@ -178,6 +193,16 @@ func openPortalBundleRoot(bundleDir string, expectedOwnerUID uint32) (string, *o
 
 	curInfo, err := os.Lstat(curDir)
 	if err != nil {
+		// Only when current is absent (ENOENT) AND a valid root-owned 0644
+		// regular .deactivated marker exists do we log INFO once instead of
+		// ERROR ALERT. Whenever current exists, .deactivated is ignored.
+		if os.IsNotExist(err) {
+			if markerInfo, mErr := os.Lstat(filepath.Join(webRoot, ".deactivated")); mErr == nil &&
+				markerInfo.Mode().IsRegular() &&
+				checkPortalBundleOwnerAndMode(markerInfo, ".deactivated", expectedOwnerUID) == nil {
+				return "", nil, fmt.Errorf("%w: %s", errPortalBundleDeactivated, filepath.Join(webRoot, ".deactivated"))
+			}
+		}
 		return "", nil, fmt.Errorf("stat current symlink: %w", err)
 	}
 	if curInfo.Mode()&os.ModeSymlink == 0 {
