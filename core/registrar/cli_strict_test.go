@@ -76,6 +76,8 @@ func TestCLIStrictFlagsAndArgsI75(t *testing.T) {
 		{"audit", "10", "--json"},
 		{"sync", "--bogus"},
 		{"sync", "--replace-open"},
+		{"sync", "--accept-drift=maybe"},
+		{"member", "list", "--accept-drift"},
 
 		// Missing values on value flags.
 		{"member", "add", "bob", "--role"},

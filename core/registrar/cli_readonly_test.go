@@ -29,6 +29,7 @@ func TestIsReadOnlyCLI(t *testing.T) {
 		{[]string{"name", "claim", "alice", "blog", "1"}, false},
 		{[]string{"name", "release", "blog"}, false},
 		{[]string{"sync"}, false},
+		{[]string{"sync", "--accept-drift"}, false},
 		{[]string{}, false},
 	}
 	for _, tc := range cases {

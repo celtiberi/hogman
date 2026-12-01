@@ -1290,7 +1290,13 @@ func TestEmbeddedHealthzReadinessAndServeModeValidation(t *testing.T) {
 	// 1. /healthz returns 503 not-ready before ready flips true, then 200 ok.
 	t.Setenv("HOME_TLS_DIR", "")
 	var ready atomic.Bool
-	h := embeddedHealthzHandler(&ready, nil)
+	var breakerMu sync.Mutex
+	var breaker registrar.SyncBreakerStatus
+	h := embeddedHealthzHandler(&ready, nil, func() registrar.SyncBreakerStatus {
+		breakerMu.Lock()
+		defer breakerMu.Unlock()
+		return breaker
+	})
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
@@ -1298,7 +1304,33 @@ func TestEmbeddedHealthzReadinessAndServeModeValidation(t *testing.T) {
 		t.Fatalf("unready /healthz = %d %q, want 503 not-ready", rec.Code, rec.Body.String())
 	}
 
+	// Unready + tripped circuit breaker surfaces counts and recovery command (I-33).
+	breakerMu.Lock()
+	breaker = registrar.SyncBreakerStatus{Tripped: true, Drifted: 2, Missing: 1, Live: 4, TripCount: 3}
+	breakerMu.Unlock()
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(rec.Body.String(), "not-ready") ||
+		!strings.Contains(rec.Body.String(), "drifted=2 missing=1 live=4 trips=3") ||
+		!strings.Contains(rec.Body.String(), "registrar sync --accept-drift") {
+		t.Fatalf("unready tripped /healthz = %d %q, want 503 with breaker detail", rec.Code, rec.Body.String())
+	}
+
+	// Ready + tripped circuit breaker still returns 503 degraded with counts (I-33).
 	ready.Store(true)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(rec.Body.String(), "degraded") ||
+		!strings.Contains(rec.Body.String(), "drifted=2 missing=1 live=4 trips=3") {
+		t.Fatalf("ready tripped /healthz = %d %q, want 503 degraded with breaker detail", rec.Code, rec.Body.String())
+	}
+
+	// Clearing the breaker returns /healthz to 200 ok.
+	breakerMu.Lock()
+	breaker.Tripped = false
+	breakerMu.Unlock()
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
 	if rec.Code != http.StatusOK {
@@ -1691,7 +1723,8 @@ func TestSyncDriftCircuitBreakerPreventsMassRetirement(t *testing.T) {
 	if _, err := e.svc.AddMember(ctx, cli, "alice", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.AddMember(ctx, cli, "bob", "member"); err != nil {
+	bob, err := e.svc.AddMember(ctx, cli, "bob", "member")
+	if err != nil {
 		t.Fatal(err)
 	}
 	_, d1 := e.addDevice(t, "alice", "personal", "alice-1", "100.64.0.10", "")
@@ -1707,9 +1740,16 @@ func TestSyncDriftCircuitBreakerPreventsMassRetirement(t *testing.T) {
 	}
 	e.hs.mu.Unlock()
 
-	err := e.svc.Sync(ctx)
-	if err == nil || !strings.Contains(err.Error(), "circuit breaker") {
-		t.Fatalf("mass drift Sync() = %v, want circuit breaker error", err)
+	err = e.svc.Sync(ctx)
+	if err == nil || !strings.Contains(err.Error(), "circuit breaker") || !errors.Is(err, registrar.ErrSyncCircuitBreaker) {
+		t.Fatalf("mass drift Sync() = %v, want ErrSyncCircuitBreaker", err)
+	}
+	st := e.svc.SyncBreakerStatus()
+	if !st.Tripped || st.Drifted != 2 || st.Missing != 0 || st.Live != 3 || st.TripCount != 1 {
+		t.Fatalf("SyncBreakerStatus after mass drift = %+v, want Tripped=true Drifted=2 Missing=0 Live=3 TripCount=1", st)
+	}
+	if !e.svc.NeedsFastSync() {
+		t.Fatal("NeedsFastSync() = false while circuit breaker tripped, want true")
 	}
 	// ALL 3 devices MUST remain live and serving (zero retirements!).
 	live, err := e.st.LiveDevices()
@@ -1723,19 +1763,25 @@ func TestSyncDriftCircuitBreakerPreventsMassRetirement(t *testing.T) {
 			t.Fatalf("device %s stopped serving after circuit breaker: %v", d.Name, err)
 		}
 	}
-	// Audit entry sync.drift_breaker must be recorded.
-	logs, _ := e.st.AuditLog(10)
-	foundBreakerAudit := false
+	// Audit entry sync.drift_breaker must be recorded once and deduplicated on identical repeat trips.
+	if err := e.svc.Sync(ctx); !errors.Is(err, registrar.ErrSyncCircuitBreaker) {
+		t.Fatalf("repeat mass drift Sync() = %v, want ErrSyncCircuitBreaker", err)
+	}
+	if st2 := e.svc.SyncBreakerStatus(); st2.TripCount != 2 {
+		t.Fatalf("repeat TripCount = %d, want 2", st2.TripCount)
+	}
+	logs, _ := e.st.AuditLog(20)
+	breakerAudits := 0
 	for _, entry := range logs {
 		if entry.Action == "sync.drift_breaker" {
-			foundBreakerAudit = true
+			breakerAudits++
 		}
 	}
-	if !foundBreakerAudit {
-		t.Fatalf("missing sync.drift_breaker audit entry: %+v", logs)
+	if breakerAudits != 1 {
+		t.Fatalf("sync.drift_breaker audit count = %d, want 1 (deduplicated): %+v", breakerAudits, logs)
 	}
 
-	// Restore d2 so only 1 device (d1) genuinely drifted: single-device retirement still works!
+	// Restore d2 so only 1 device (d1) genuinely drifted: single-device retirement still works and clears breaker!
 	e.hs.mu.Lock()
 	for i := range e.hs.nodes {
 		if e.hs.nodes[i].ID == d2.HSNodeID {
@@ -1746,11 +1792,265 @@ func TestSyncDriftCircuitBreakerPreventsMassRetirement(t *testing.T) {
 	if err := e.svc.Sync(ctx); err != nil {
 		t.Fatalf("single-device drift Sync() failed: %v", err)
 	}
+	if st3 := e.svc.SyncBreakerStatus(); st3.Tripped {
+		t.Fatalf("SyncBreakerStatus after recovery = %+v, want Tripped=false", st3)
+	}
 	got1, _ := e.st.DeviceByID(d1.ID)
 	got2, _ := e.st.DeviceByID(d2.ID)
 	got3, _ := e.st.DeviceByID(d3.ID)
 	if got1.RemovedAt == nil || got2.RemovedAt != nil || got3.RemovedAt != nil {
 		t.Fatalf("single-device drift result: d1.Removed=%v d2.Removed=%v d3.Removed=%v", got1.RemovedAt, got2.RemovedAt, got3.RemovedAt)
+	}
+
+	// I-33: Mass "no longer in headscale" (empty or truncated Nodes() list) must ALSO trip the breaker
+	// BEFORE any DB writes (including NOT clearing hs_delete_pending on unrelated rows).
+	_, d4 := e.addDevice(t, "bob", "server", "bob-2", "100.64.0.13", "")
+	// Add a 4th device that was self-removed with pending HS delete to verify Phase 2 does NOT run when tripped.
+	_, dPend := e.addDevice(t, "bob", "server", "bob-pend", "100.64.0.14", "")
+	if _, err := e.st.CommitSelfDelete(bob.ID, dPend.ID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	// Now 3 live devices remain: d2, d3, d4.
+	e.hs.mu.Lock()
+	savedNodes := append([]headscale.Node(nil), e.hs.nodes...)
+	// Case A: Empty Nodes() list (e.g. Headscale DB restore / API scope bug) -> 3 of 3 missing.
+	e.hs.nodes = nil
+	e.hs.mu.Unlock()
+
+	err = e.svc.Sync(ctx)
+	if !errors.Is(err, registrar.ErrSyncCircuitBreaker) || !strings.Contains(err.Error(), "missing=3") {
+		t.Fatalf("empty Nodes() Sync() = %v, want ErrSyncCircuitBreaker with missing=3", err)
+	}
+	stEmpty := e.svc.SyncBreakerStatus()
+	if !stEmpty.Tripped || stEmpty.Drifted != 0 || stEmpty.Missing != 3 || stEmpty.Live != 3 {
+		t.Fatalf("SyncBreakerStatus on empty Nodes() = %+v, want Tripped=true Drifted=0 Missing=3 Live=3", stEmpty)
+	}
+	if liveNow, err := e.st.LiveDevices(); err != nil || len(liveNow) != 3 {
+		t.Fatalf("live devices after empty Nodes() breaker = %d (err=%v), want 3", len(liveNow), err)
+	}
+	if stillPend, err := e.st.DeviceHSDeletePending(dPend.ID); err != nil || !stillPend {
+		t.Fatalf("hs_delete_pending was cleared despite tripped empty-list breaker: pending=%v err=%v", stillPend, err)
+	}
+
+	// Case B: Truncated Nodes() list (2 of 3 missing) -> trips breaker, retires none.
+	e.hs.mu.Lock()
+	e.hs.nodes = nil
+	for _, n := range savedNodes {
+		if n.ID == d2.HSNodeID || n.ID == dPend.HSNodeID {
+			e.hs.nodes = append(e.hs.nodes, n)
+		}
+	}
+	e.hs.mu.Unlock()
+	err = e.svc.Sync(ctx)
+	if !errors.Is(err, registrar.ErrSyncCircuitBreaker) || !strings.Contains(err.Error(), "missing=2") {
+		t.Fatalf("truncated Nodes() Sync() = %v, want ErrSyncCircuitBreaker with missing=2", err)
+	}
+	if liveNow, err := e.st.LiveDevices(); err != nil || len(liveNow) != 3 {
+		t.Fatalf("live devices after truncated Nodes() breaker = %d (err=%v), want 3", len(liveNow), err)
+	}
+
+	// Case C: Mixed 1 drifted + 1 missing (2 total retirements) -> trips breaker, retires none.
+	e.hs.mu.Lock()
+	e.hs.nodes = nil
+	for _, n := range savedNodes {
+		if n.ID == d4.HSNodeID {
+			continue // missing
+		}
+		if n.ID == d2.HSNodeID {
+			n.MachineKey = testMachineKey("mixed-drift-d2") // drifted
+		}
+		e.hs.nodes = append(e.hs.nodes, n)
+	}
+	e.hs.mu.Unlock()
+	err = e.svc.Sync(ctx)
+	if !errors.Is(err, registrar.ErrSyncCircuitBreaker) || !strings.Contains(err.Error(), "drifted=1 missing=1") {
+		t.Fatalf("mixed drift+missing Sync() = %v, want ErrSyncCircuitBreaker with drifted=1 missing=1", err)
+	}
+	if liveNow, err := e.st.LiveDevices(); err != nil || len(liveNow) != 3 {
+		t.Fatalf("live devices after mixed breaker = %d (err=%v), want 3", len(liveNow), err)
+	}
+
+	// Case D: Single missing device (d4 only) succeeds and retires only d4.
+	e.hs.mu.Lock()
+	e.hs.nodes = nil
+	for _, n := range savedNodes {
+		if n.ID == d4.HSNodeID {
+			continue
+		}
+		e.hs.nodes = append(e.hs.nodes, n)
+	}
+	e.hs.mu.Unlock()
+	if err := e.svc.Sync(ctx); err != nil {
+		t.Fatalf("single-missing Sync() failed: %v", err)
+	}
+	if stClean := e.svc.SyncBreakerStatus(); stClean.Tripped {
+		t.Fatalf("SyncBreakerStatus after single-missing recovery = %+v, want Tripped=false", stClean)
+	}
+	got2, _ = e.st.DeviceByID(d2.ID)
+	got3, _ = e.st.DeviceByID(d3.ID)
+	got4, _ := e.st.DeviceByID(d4.ID)
+	if got2.RemovedAt != nil || got3.RemovedAt != nil || got4.RemovedAt == nil {
+		t.Fatalf("single-missing result: d2.Removed=%v d3.Removed=%v d4.Removed=%v", got2.RemovedAt, got3.RemovedAt, got4.RemovedAt)
+	}
+}
+
+func TestSyncAcceptDriftOverrideAndTOCTOU(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	cliActor := registrar.Actor{CLI: true}
+
+	alice, err := e.svc.AddMember(ctx, cliActor, "alice", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.AddMember(ctx, cliActor, "bob", "member"); err != nil {
+		t.Fatal(err)
+	}
+	_, d1 := e.addDevice(t, "alice", "personal", "alice-1", "100.64.0.10", "")
+	_, d2 := e.addDevice(t, "alice", "server", "alice-2", "100.64.0.11", "")
+	_, d3 := e.addDevice(t, "bob", "personal", "bob-1", "100.64.0.12", "")
+
+	// Trigger mixed breaker: d1 drifted (tag/binding changed), d2 missing from Headscale.
+	e.hs.mu.Lock()
+	kept := e.hs.nodes[:0]
+	for _, n := range e.hs.nodes {
+		if n.ID == d2.HSNodeID {
+			continue
+		}
+		if n.ID == d1.HSNodeID {
+			n.Tags = []string{"tag:server"} // personal device re-tagged out of band
+		}
+		kept = append(kept, n)
+	}
+	e.hs.nodes = kept
+	e.hs.mu.Unlock()
+
+	if err := e.svc.Sync(ctx); !errors.Is(err, registrar.ErrSyncCircuitBreaker) {
+		t.Fatalf("expected circuit breaker trip, got %v", err)
+	}
+
+	// 1. Non-CLI actor is refused by SyncAcceptDrift (defense-in-depth).
+	plan, err := e.svc.PlanSyncRetirements(ctx)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("PlanSyncRetirements = %+v (err=%v), want 2 entries", plan, err)
+	}
+	if _, err := e.svc.SyncAcceptDrift(ctx, registrar.Actor{Member: alice}, plan); err == nil {
+		t.Fatal("non-CLI SyncAcceptDrift succeeded, want forbidden error")
+	}
+
+	// 2. Non-TTY stdin is refused (lists devices on stderr, retires none).
+	var outBuf, errBuf bytes.Buffer
+	err = cliSyncWithIO(ctx, e.svc, "", nil, map[string]string{"accept-drift": "true"},
+		strings.NewReader(e.svc.PenName()+"\n"), &outBuf, &errBuf, func() bool { return false })
+	var de *registrar.Error
+	if !errors.As(err, &de) || de.Kind != registrar.KindInvalid || !strings.Contains(de.Msg, "interactive terminal") {
+		t.Fatalf("non-TTY --accept-drift = %v, want KindInvalid interactive terminal", err)
+	}
+	if !strings.Contains(errBuf.String(), "alice-1") || !strings.Contains(errBuf.String(), "alice-2") ||
+		!strings.Contains(errBuf.String(), "no longer in headscale") {
+		t.Fatalf("stderr missing retirement table:\n%s", errBuf.String())
+	}
+	if live, _ := e.st.LiveDevices(); len(live) != 3 {
+		t.Fatalf("non-TTY retired devices: live=%d want 3", len(live))
+	}
+
+	// 3. Wrong pen name confirmation is refused (retires none).
+	outBuf.Reset()
+	errBuf.Reset()
+	err = cliSyncWithIO(ctx, e.svc, "", nil, map[string]string{"accept-drift": "true"},
+		strings.NewReader("wrong-pen\n"), &outBuf, &errBuf, func() bool { return true })
+	if !errors.As(err, &de) || de.Kind != registrar.KindInvalid || !strings.Contains(de.Msg, "aborted") {
+		t.Fatalf("wrong pen confirm = %v, want KindInvalid aborted", err)
+	}
+	if live, _ := e.st.LiveDevices(); len(live) != 3 {
+		t.Fatalf("wrong confirm retired devices: live=%d want 3", len(live))
+	}
+
+	// 4. Empty / EOF confirmation is refused (retires none).
+	outBuf.Reset()
+	errBuf.Reset()
+	err = cliSyncWithIO(ctx, e.svc, "", nil, map[string]string{"accept-drift": "true"},
+		strings.NewReader(""), &outBuf, &errBuf, func() bool { return true })
+	if !errors.As(err, &de) || de.Kind != registrar.KindInvalid {
+		t.Fatalf("empty EOF confirm = %v, want KindInvalid", err)
+	}
+
+	// 5. TOCTOU protection: if a 3rd device (d3) ALSO disappears between preview and confirmation,
+	// SyncAcceptDrift must fail closed and retire NONE.
+	e.hs.mu.Lock()
+	savedWithD3 := append([]headscale.Node(nil), e.hs.nodes...)
+	var withoutD3 []headscale.Node
+	for _, n := range e.hs.nodes {
+		if n.ID != d3.HSNodeID {
+			withoutD3 = append(withoutD3, n)
+		}
+	}
+	e.hs.nodes = withoutD3
+	e.hs.mu.Unlock()
+
+	if _, err := e.svc.SyncAcceptDrift(ctx, cliActor, plan); err == nil || !strings.Contains(err.Error(), "changed since confirmation") {
+		t.Fatalf("TOCTOU SyncAcceptDrift = %v, want changed-since-confirmation error", err)
+	}
+	if live, _ := e.st.LiveDevices(); len(live) != 3 {
+		t.Fatalf("TOCTOU retired devices: live=%d want 3", len(live))
+	}
+
+	// Restore d3 so Headscale matches the reviewed 2-device plan.
+	e.hs.mu.Lock()
+	e.hs.nodes = savedWithD3
+	e.hs.mu.Unlock()
+
+	// 6. Exact pen name on TTY succeeds, retires d1+d2 only, keeps d3, writes sync.accept_drift audit,
+	// clears breaker, and normal Sync() succeeds afterward.
+	outBuf.Reset()
+	errBuf.Reset()
+	pen := e.svc.PenName()
+	if pen == "" {
+		t.Fatal("PenName() is empty")
+	}
+	err = cliSyncWithIO(ctx, e.svc, "", nil, map[string]string{"accept-drift": "true"},
+		strings.NewReader(pen+"\n"), &outBuf, &errBuf, func() bool { return true })
+	if err != nil {
+		t.Fatalf("valid --accept-drift failed: %v\nstderr:\n%s", err, errBuf.String())
+	}
+	if !strings.Contains(outBuf.String(), "retired 2 device(s)") {
+		t.Fatalf("unexpected stdout: %q", outBuf.String())
+	}
+	if st := e.svc.SyncBreakerStatus(); st.Tripped {
+		t.Fatalf("breaker still tripped after --accept-drift: %+v", st)
+	}
+	got1, _ := e.st.DeviceByID(d1.ID)
+	got2, _ := e.st.DeviceByID(d2.ID)
+	got3, _ := e.st.DeviceByID(d3.ID)
+	if got1.RemovedAt == nil || got2.RemovedAt == nil || got3.RemovedAt != nil {
+		t.Fatalf("post-override devices: d1.Removed=%v d2.Removed=%v d3.Removed=%v", got1.RemovedAt, got2.RemovedAt, got3.RemovedAt)
+	}
+	logs, _ := e.st.AuditLog(20)
+	foundAcceptAudit := false
+	for _, entry := range logs {
+		if entry.Action == "sync.accept_drift" && entry.Actor == "owner@cli" &&
+			strings.Contains(entry.Detail, "alice/alice-1") && strings.Contains(entry.Detail, "alice/alice-2") {
+			foundAcceptAudit = true
+		}
+	}
+	if !foundAcceptAudit {
+		t.Fatalf("missing sync.accept_drift audit entry: %+v", logs)
+	}
+
+	// Subsequent normal sync succeeds cleanly (d1 stays unauthenticated orphan, d3 stays live).
+	if err := e.svc.Sync(ctx); err != nil {
+		t.Fatalf("post-override normal Sync() failed: %v", err)
+	}
+
+	// Running --accept-drift when nothing would be retired succeeds without prompting.
+	outBuf.Reset()
+	errBuf.Reset()
+	if err := cliSyncWithIO(ctx, e.svc, "", nil, map[string]string{"accept-drift": "true"},
+		strings.NewReader(""), &outBuf, &errBuf, func() bool { return false }); err != nil {
+		t.Fatalf("clean --accept-drift failed: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "no devices retired") {
+		t.Fatalf("unexpected clean --accept-drift stdout: %q", outBuf.String())
 	}
 }
 
