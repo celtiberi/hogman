@@ -47,6 +47,9 @@ jobs:
             go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           fi
           case "$MODULE" in
-            core/join|core/registrar) export GOFLAGS="-tags=ts_omit_peerapiserver" ;;
+            core/join|core/registrar)
+              ts_tags="$(tr -d '\r\n' < build-tags.txt)"
+              export GOFLAGS="-tags=$ts_tags"
+              ;;
           esac
           "$gvc" ./...
