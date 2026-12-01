@@ -1,1 +1,0 @@
-- Added site-card management controls on `home.<pen>` (**Copy URL**, inline **Edit note** via `PATCH /api/names/{name}`, and press-twice **Remove** with scoped permission checks and server-device cleanup).
