@@ -129,11 +129,11 @@ mode). Every few seconds it rebuilds it from the ledger:
 
 ## Test locally
 
-Unit tests (`core/join` and `core/registrar` require `-tags=ts_omit_peerapiserver` at compile time):
+Unit tests (`core/join` and `core/registrar` use the allowlist-generated `build-tags.txt` from `core/build-tags-allowlist.txt`; regenerate with `cd core/join && go run ./cmd/gen-build-tags` after editing the allowlist or bumping `tailscale.com`):
 
 ```bash
-(cd core/join && GOFLAGS="-tags=ts_omit_peerapiserver" go test ./...)
-(cd core/registrar && GOFLAGS="-tags=ts_omit_peerapiserver" go test ./...)
+(cd core/join && GOFLAGS="-tags=$(cat build-tags.txt)" go test ./...)
+(cd core/registrar && GOFLAGS="-tags=$(cat build-tags.txt)" go test ./...)
 ```
 
 End-to-end Docker suite (needs Docker, `jq`, and Linux for Unix-socket challenge DNS mounts). Plays

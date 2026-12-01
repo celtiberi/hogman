@@ -5,16 +5,19 @@
 # fetch the right one.
 FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS test
 WORKDIR /src
-ENV GOFLAGS="-tags=ts_omit_peerapiserver -trimpath"
-COPY go.mod go.sum ./
+COPY go.mod go.sum build-tags.txt ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    TS_TAGS="$(tr -d '\r\n' < build-tags.txt)" && \
+    export GOFLAGS="-tags=$TS_TAGS -trimpath" HOGMAN_VERIFY_BUILD_TAGS=1 && \
     CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test ./...
 
 FROM test AS build
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    TS_TAGS="$(tr -d '\r\n' < build-tags.txt)" && \
+    export GOFLAGS="-tags=$TS_TAGS -trimpath" && \
     mkdir /out && \
     for t in Darwin-arm64:darwin/arm64 Darwin-x86_64:darwin/amd64 \
              Linux-x86_64:linux/amd64 Linux-aarch64:linux/arm64 \

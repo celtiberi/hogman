@@ -53,20 +53,22 @@ export PATH="$TRAP_DIR:$PATH"
 echo "==> 1. Real macOS /bin/zsh check on commands.js and README.md"
 core/test/zsh-commands.sh
 
-echo "==> 2. Darwin go test (-tags ts_omit_peerapiserver -race)"
+echo "==> 2. Darwin go test (core/join/build-tags.txt, -race)"
+JOIN_TS_TAGS="$(tr -d '\r\n' < core/join/build-tags.txt)"
 (
   cd core/join
-  GOFLAGS="-tags=ts_omit_peerapiserver" go test -race -count=1 ./...
+  go run ./cmd/gen-build-tags --check
+  GOFLAGS="-tags=$JOIN_TS_TAGS" HOGMAN_VERIFY_BUILD_TAGS=1 go test -race -count=1 ./...
 )
 
-echo "==> 3. Build Darwin hogman binary (-tags ts_omit_peerapiserver)"
+echo "==> 3. Build Darwin hogman binary (core/join/build-tags.txt)"
 ARCH="$(uname -m)"
 BIN_NAME="hogman-Darwin-${ARCH}"
 BUILD_DIR="$TMP/dl"
 mkdir -p "$BUILD_DIR"
 (
   cd core/join
-  go build -tags ts_omit_peerapiserver -trimpath \
+  go build -tags "$JOIN_TS_TAGS" -trimpath \
     -ldflags="-s -w -X main.version=2026.12.01-mactest" \
     -o "$BUILD_DIR/$BIN_NAME" .
 )
