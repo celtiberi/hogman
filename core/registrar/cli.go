@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -33,6 +35,7 @@ const usage = `registrar: members, invites, devices and names for one Hogman net
   device key <handle> personal|server [--ttl 168h] [--replace-open]
                                          one-time key to join a device (personal: a member's
                                          first device only; there is no account recovery)
+  device keys [--json]                   list open (unused, unrevoked, unexpired) device keys
   device list
   device rm <id>
 
@@ -50,33 +53,53 @@ func cliBad(f string, a ...any) error {
 
 var boolFlags = map[string]bool{
 	"replace-open": true,
+	"json":         true,
 }
 
-// splitFlags pulls "--name value", "--name=value", and known boolean flags out
-// of args, wherever they appear.
-func splitFlags(args []string) (pos []string, flags map[string]string) {
+var valueFlags = map[string]bool{
+	"role": true,
+	"ttl":  true,
+	"note": true,
+}
+
+// splitFlags pulls known "--name value", "--name=value", and boolean flags out
+// of args, wherever they appear. Unknown "--..." flags and value flags missing
+// their value fail closed with a usage error (I-75).
+func splitFlags(args []string) (pos []string, flags map[string]string, err error) {
 	flags = map[string]string{}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
 		if strings.HasPrefix(arg, "--") && len(arg) > 2 {
 			raw := strings.TrimPrefix(arg, "--")
-			if name, val, hasEq := strings.Cut(raw, "="); hasEq {
-				flags[name] = val
-				continue
+			name, val, hasEq := strings.Cut(raw, "=")
+			switch {
+			case boolFlags[name]:
+				if hasEq {
+					flags[name] = val
+				} else {
+					flags[name] = "true"
+				}
+			case valueFlags[name]:
+				if hasEq {
+					flags[name] = val
+				} else if i+1 < len(args) {
+					flags[name] = args[i+1]
+					i++
+				} else {
+					return nil, nil, cliBad("flag --%s requires a value", name)
+				}
+			default:
+				return nil, nil, cliBad("unknown flag --%s", name)
 			}
-			if boolFlags[raw] {
-				flags[raw] = "true"
-				continue
-			}
-			if i+1 < len(args) {
-				flags[raw] = args[i+1]
-				i++
-				continue
-			}
+			continue
 		}
 		pos = append(pos, arg)
 	}
-	return
+	return pos, flags, nil
 }
 
 func need(pos []string, n int, use string) error {
@@ -84,6 +107,49 @@ func need(pos []string, n int, use string) error {
 		return cliBad("usage: registrar %s", use)
 	}
 	return nil
+}
+
+func checkExactArgs(pos []string, n int, use string) error {
+	if len(pos) < n {
+		return cliBad("usage: registrar %s", use)
+	}
+	if len(pos) > n {
+		return cliBad("unexpected argument %q (usage: registrar %s)", pos[n], use)
+	}
+	return nil
+}
+
+func checkAllowedFlags(flags map[string]string, allowed ...string) error {
+	if len(flags) == 0 {
+		return nil
+	}
+	ok := make(map[string]bool, len(allowed))
+	for _, k := range allowed {
+		ok[k] = true
+	}
+	keys := make([]string, 0, len(flags))
+	for k := range flags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !ok[k] {
+			return cliBad("unknown flag --%s", k)
+		}
+	}
+	return nil
+}
+
+func parseBoolFlag(flags map[string]string, name string) (bool, error) {
+	v, ok := flags[name]
+	if !ok {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, cliBad("--%s: %v", name, err)
+	}
+	return b, nil
 }
 
 func table(rows [][]string) {
@@ -108,8 +174,8 @@ func parsePositiveID(raw, kind string) (int64, error) {
 // that can open the SQLite ledger via store.OpenReadOnly without taking a write
 // lock or running migrations.
 func isReadOnlyCLI(args []string) bool {
-	pos, _ := splitFlags(args)
-	if len(pos) < 1 {
+	pos, _, err := splitFlags(args)
+	if err != nil || len(pos) < 1 {
 		return false
 	}
 	sub := ""
@@ -117,8 +183,10 @@ func isReadOnlyCLI(args []string) bool {
 		sub = pos[1]
 	}
 	switch pos[0] {
-	case "member", "invite", "device", "name":
+	case "member", "invite", "name":
 		return sub == "list"
+	case "device":
+		return sub == "list" || sub == "keys"
 	case "audit":
 		return true
 	default:
@@ -128,7 +196,10 @@ func isReadOnlyCLI(args []string) bool {
 
 func cli(ctx context.Context, s *registrar.Service, args []string) error {
 	a := registrar.Actor{CLI: true}
-	pos, flags := splitFlags(args)
+	pos, flags, err := splitFlags(args)
+	if err != nil {
+		return err
+	}
 	if len(pos) < 1 {
 		return cliBad("missing command")
 	}
@@ -141,10 +212,7 @@ func cli(ctx context.Context, s *registrar.Service, args []string) error {
 		rest = pos[2:]
 	}
 
-	var (
-		handled bool
-		err     error
-	)
+	var handled bool
 	switch pos[0] {
 	case "member":
 		handled, err = cliMember(ctx, s, a, sub, rest, flags)
@@ -155,9 +223,9 @@ func cli(ctx context.Context, s *registrar.Service, args []string) error {
 	case "name":
 		handled, err = cliName(s, a, sub, rest, flags)
 	case "audit":
-		return cliAudit(s, sub)
+		return cliAudit(s, sub, rest, flags)
 	case "sync":
-		return cliSync(ctx, s)
+		return cliSync(ctx, s, sub, rest, flags)
 	}
 	if handled {
 		return err
@@ -169,7 +237,10 @@ func cli(ctx context.Context, s *registrar.Service, args []string) error {
 func cliMember(ctx context.Context, s *registrar.Service, a registrar.Actor, sub string, rest []string, flags map[string]string) (bool, error) {
 	switch sub {
 	case "add":
-		if err := need(rest, 1, "member add <handle> [--role r]"); err != nil {
+		if err := checkExactArgs(rest, 1, "member add <handle> [--role owner|admin|member]"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags, "role"); err != nil {
 			return true, err
 		}
 		role := flags["role"]
@@ -182,6 +253,12 @@ func cliMember(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 		}
 		fmt.Printf("added %s (%s)\n", m.Handle, m.Role)
 	case "list":
+		if err := checkExactArgs(rest, 0, "member list"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
+			return true, err
+		}
 		ms, err := s.ListMembers()
 		if err != nil {
 			return true, err
@@ -201,7 +278,10 @@ func cliMember(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 		}
 		table(rows)
 	case "suspend":
-		if err := need(rest, 1, "member suspend <handle> [reason]"); err != nil {
+		if err := need(rest, 1, "member suspend <handle> [reason...]"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
 			return true, err
 		}
 		if err := s.Suspend(ctx, a, rest[0], strings.Join(rest[1:], " ")); err != nil {
@@ -209,7 +289,10 @@ func cliMember(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 		}
 		fmt.Printf("suspended %s\n", rest[0])
 	case "resume":
-		if err := need(rest, 1, "member resume <handle>"); err != nil {
+		if err := checkExactArgs(rest, 1, "member resume <handle>"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
 			return true, err
 		}
 		if err := s.Resume(ctx, a, rest[0]); err != nil {
@@ -217,7 +300,10 @@ func cliMember(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 		}
 		fmt.Printf("resumed %s\n", rest[0])
 	case "kick":
-		if err := need(rest, 1, "member kick <handle> [reason]"); err != nil {
+		if err := need(rest, 1, "member kick <handle> [reason...]"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
 			return true, err
 		}
 		rep, err := s.Kick(ctx, a, rest[0], strings.Join(rest[1:], " "))
@@ -227,7 +313,10 @@ func cliMember(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 		fmt.Printf("removed %s: %d devices deleted, %d keys and %d invites revoked, %d names retired\n",
 			rest[0], rep.Devices, rep.Keys, rep.Invites, rep.NamesRetired)
 	case "role":
-		if err := need(rest, 2, "member role <handle> <role>"); err != nil {
+		if err := checkExactArgs(rest, 2, "member role <handle> <role>"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
 			return true, err
 		}
 		if err := s.SetRole(ctx, a, rest[0], rest[1]); err != nil {
@@ -243,6 +332,12 @@ func cliMember(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 func cliInvite(s *registrar.Service, a registrar.Actor, sub string, rest []string, flags map[string]string) (bool, error) {
 	switch sub {
 	case "create":
+		if err := checkExactArgs(rest, 0, "invite create [--role member|admin] [--ttl 168h] [--note text]"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags, "role", "ttl", "note"); err != nil {
+			return true, err
+		}
 		var ttl time.Duration
 		if v := flags["ttl"]; v != "" {
 			d, err := time.ParseDuration(v)
@@ -259,6 +354,12 @@ func cliInvite(s *registrar.Service, a registrar.Actor, sub string, rest []strin
 		fmt.Printf("token: %s\n", inv.Token)
 		fmt.Printf("link:  %s\n", inv.URL)
 	case "list":
+		if err := checkExactArgs(rest, 0, "invite list"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
+			return true, err
+		}
 		invs, err := s.ListInvites(nil)
 		if err != nil {
 			return true, err
@@ -275,7 +376,10 @@ func cliInvite(s *registrar.Service, a registrar.Actor, sub string, rest []strin
 		}
 		table(rows)
 	case "revoke":
-		if err := need(rest, 1, "invite revoke <id>"); err != nil {
+		if err := checkExactArgs(rest, 1, "invite revoke <id>"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
 			return true, err
 		}
 		id, err := parsePositiveID(rest[0], "invite")
@@ -295,16 +399,11 @@ func cliInvite(s *registrar.Service, a registrar.Actor, sub string, rest []strin
 func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub string, rest []string, flags map[string]string) (bool, error) {
 	switch sub {
 	case "key":
-		if err := need(rest, 2, "device key <handle> personal|server [--ttl 168h] [--replace-open]"); err != nil {
+		if err := checkExactArgs(rest, 2, "device key <handle> personal|server [--ttl 168h] [--replace-open]"); err != nil {
 			return true, err
 		}
-		if len(rest) > 2 {
-			return true, cliBad("unexpected argument %q", rest[2])
-		}
-		for k := range flags {
-			if k != "ttl" && k != "replace-open" {
-				return true, cliBad("unknown flag --%s", k)
-			}
+		if err := checkAllowedFlags(flags, "ttl", "replace-open"); err != nil {
+			return true, err
 		}
 		var opts registrar.DeviceKeyOptions
 		if v, ok := flags["ttl"]; ok {
@@ -317,13 +416,11 @@ func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 			}
 			opts.TTL = d
 		}
-		if v, ok := flags["replace-open"]; ok {
-			b, err := strconv.ParseBool(v)
-			if err != nil {
-				return true, cliBad("--replace-open: %v", err)
-			}
-			opts.ReplaceOpen = b
+		replaceOpen, err := parseBoolFlag(flags, "replace-open")
+		if err != nil {
+			return true, err
 		}
+		opts.ReplaceOpen = replaceOpen
 		key, exp, err := s.IssueDeviceKeyWithOptions(ctx, a, rest[0], rest[1], opts)
 		if err != nil {
 			return true, err
@@ -331,7 +428,40 @@ func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 		fmt.Printf("key:   %s\n", key)
 		fmt.Printf("link:  %s\n", s.DeviceLink(key, rest[1]))
 		fmt.Printf("valid until %s, single use\n", ts(exp))
+	case "keys":
+		if err := checkExactArgs(rest, 0, "device keys [--json]"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags, "json"); err != nil {
+			return true, err
+		}
+		asJSON, err := parseBoolFlag(flags, "json")
+		if err != nil {
+			return true, err
+		}
+		keys, err := s.ListAdminOpenDeviceKeys(a)
+		if err != nil {
+			return true, err
+		}
+		if asJSON {
+			if err := json.NewEncoder(os.Stdout).Encode(keys); err != nil {
+				return true, err
+			}
+			return true, nil
+		}
+		rows := make([][]string, 0, len(keys)+1)
+		rows = append(rows, []string{"ID", "MEMBER", "KIND", "CREATED", "EXPIRES"})
+		for _, k := range keys {
+			rows = append(rows, []string{strconv.FormatInt(k.ID, 10), k.Member, k.Kind, ts(k.CreatedAt), ts(k.ExpiresAt)})
+		}
+		table(rows)
 	case "list":
+		if err := checkExactArgs(rest, 0, "device list"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
+			return true, err
+		}
 		ds, err := s.ListLiveDevices()
 		if err != nil {
 			return true, err
@@ -343,7 +473,10 @@ func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 		}
 		table(rows)
 	case "rm":
-		if err := need(rest, 1, "device rm <id>"); err != nil {
+		if err := checkExactArgs(rest, 1, "device rm <id>"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
 			return true, err
 		}
 		id, err := parsePositiveID(rest[0], "device")
@@ -363,6 +496,12 @@ func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 func cliName(s *registrar.Service, a registrar.Actor, sub string, rest []string, flags map[string]string) (bool, error) {
 	switch sub {
 	case "list":
+		if err := checkExactArgs(rest, 0, "name list"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
+			return true, err
+		}
 		ns, err := s.ListNames()
 		if err != nil {
 			return true, err
@@ -381,7 +520,10 @@ func cliName(s *registrar.Service, a registrar.Actor, sub string, rest []string,
 		}
 		table(rows)
 	case "claim":
-		if err := need(rest, 3, "name claim <handle> <name> <device-id> [--note text]"); err != nil {
+		if err := checkExactArgs(rest, 3, "name claim <handle> <name> <device-id> [--note text]"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags, "note"); err != nil {
 			return true, err
 		}
 		id, err := parsePositiveID(rest[2], "device")
@@ -398,7 +540,10 @@ func cliName(s *registrar.Service, a registrar.Actor, sub string, rest []string,
 		}
 		fmt.Printf("%s -> device %d\n", fqdn, id)
 	case "release":
-		if err := need(rest, 1, "name release <name>"); err != nil {
+		if err := checkExactArgs(rest, 1, "name release <name>"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
 			return true, err
 		}
 		if err := s.Release(a, rest[0]); err != nil {
@@ -411,7 +556,13 @@ func cliName(s *registrar.Service, a registrar.Actor, sub string, rest []string,
 	return true, nil
 }
 
-func cliAudit(s *registrar.Service, sub string) error {
+func cliAudit(s *registrar.Service, sub string, rest []string, flags map[string]string) error {
+	if err := checkAllowedFlags(flags); err != nil {
+		return err
+	}
+	if err := checkExactArgs(rest, 0, "audit [count]"); err != nil {
+		return err
+	}
 	n := 50
 	if sub != "" {
 		var err error
@@ -434,7 +585,16 @@ func cliAudit(s *registrar.Service, sub string) error {
 	return nil
 }
 
-func cliSync(ctx context.Context, s *registrar.Service) error {
+func cliSync(ctx context.Context, s *registrar.Service, sub string, rest []string, flags map[string]string) error {
+	if err := checkAllowedFlags(flags); err != nil {
+		return err
+	}
+	if sub != "" {
+		return cliBad("unexpected argument %q (usage: registrar sync)", sub)
+	}
+	if err := checkExactArgs(rest, 0, "sync"); err != nil {
+		return err
+	}
 	if err := s.Sync(ctx); err != nil {
 		return err
 	}

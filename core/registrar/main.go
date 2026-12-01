@@ -33,12 +33,20 @@ func run(args []string) int {
 	}
 	switch args[0] {
 	case "health":
+		if len(args) > 1 {
+			fmt.Fprintf(os.Stderr, "error: unexpected argument %q (usage: registrar health)\n", args[1])
+			return 1
+		}
 		if err := healthCmd(); err != nil {
 			fmt.Fprintln(os.Stderr, "unhealthy:", err)
 			return 1
 		}
 		return 0
 	case "derp-map":
+		if len(args) > 1 {
+			fmt.Fprintf(os.Stderr, "error: unexpected argument %q (usage: registrar derp-map)\n", args[1])
+			return 1
+		}
 		if err := derpMapCmd(); err != nil {
 			fmt.Fprintln(os.Stderr, "derp-map:", err)
 			return 1
@@ -51,6 +59,10 @@ func run(args []string) int {
 		}
 		return 0
 	case "serve":
+		if len(args) > 1 {
+			fmt.Fprintf(os.Stderr, "error: unexpected argument %q (usage: registrar serve)\n", args[1])
+			return 1
+		}
 		s, closeStore := setupWithMode(false)
 		defer closeStore()
 		serve(s, logger)
