@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/state"
 )
 
@@ -37,6 +39,7 @@ type EndpointDetail struct {
 var LoopbackStatusTransport = &http.Transport{
 	Proxy:             nil,
 	DisableKeepAlives: true,
+	DialContext:       loopbackdns.NewDialContext(&net.Dialer{Timeout: 5 * time.Second}),
 }
 
 // ProbeResult is the full outcome of an authenticated /status probe.

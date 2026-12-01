@@ -3,6 +3,7 @@ package share
 import (
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"hogman/join/internal/link"
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/penapi"
 	"hogman/join/internal/state"
 	"hogman/join/internal/ui"
@@ -55,6 +57,7 @@ func (p *PenConn) MemberClient() (*http.Client, error) {
 			return nil, link.Errorf("invalid local proxy URL %q", p.Proxy)
 		}
 		tr.Proxy = http.ProxyURL(pu)
+		tr.DialContext = loopbackdns.NewDialContext(&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second})
 	}
 	pool, err := penapi.TestACMECAPool()
 	if err != nil {

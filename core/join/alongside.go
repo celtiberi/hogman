@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"hogman/join/internal/agent"
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/nativehost"
 	"hogman/join/internal/penapi"
 	"hogman/join/internal/platform"
@@ -355,6 +357,7 @@ func checkPortalViaCtx(ctx context.Context, portal, proxy string, timeout time.D
 	}
 	c := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{
 		Proxy:           http.ProxyURL(pu),
+		DialContext:     loopbackdns.NewDialContext(&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}),
 		TLSClientConfig: &tls.Config{RootCAs: pool},
 	}}
 	return pollPortalCtx(ctx, c, portal, timeout)
