@@ -358,3 +358,21 @@ func TestAuditKickAndSyncClearHSUserIDWithoutRetryLoop(t *testing.T) {
 		t.Fatalf("deleteUserCalls after 404 clear + follow-up Sync = %d, want 2", finalCalls)
 	}
 }
+
+// TestMintInviteNoteRuneCountI53 verifies server-side MintInvite counts Unicode
+// code points (matching portal JS validation without silent truncation, I-53 / D-56).
+func TestMintInviteNoteRuneCountI53(t *testing.T) {
+	e := newTestEnv(t)
+	cli := registrar.Actor{CLI: true}
+	note256 := strings.Repeat("é", 256)
+	inv, err := e.svc.MintInvite(cli, "member", note256, time.Hour)
+	if err != nil {
+		t.Fatalf("MintInvite 256 runes failed: %v", err)
+	}
+	if inv.Note != note256 {
+		t.Fatalf("MintInvite unexpectedly modified 256-rune note")
+	}
+	if _, err := e.svc.MintInvite(cli, "member", strings.Repeat("é", 257), time.Hour); err == nil {
+		t.Fatal("MintInvite 257 runes unexpectedly succeeded")
+	}
+}

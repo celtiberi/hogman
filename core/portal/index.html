@@ -228,7 +228,7 @@
       <p class="muted hint">A link for one person. They open it, pick a name, and run one command.
         It works once and lasts a week.</p>
       <form id="invite-form" class="row">
-        <input id="invite-note" maxlength="200" aria-label="Who is this invite for?" placeholder="Who is it for? (a note for keepers)" autocomplete="off">
+        <input id="invite-note" aria-label="Who is this invite for?" placeholder="Who is it for? (a note for keepers)" autocomplete="off">
         <button class="primary" id="invite-make" type="submit">Make an invite</button>
       </form>
       <div id="invite-new" class="link-reveal" hidden>
@@ -261,7 +261,7 @@
       again as a new member, give them back their role, then kick the old account (an old owner
       account has to be made an admin first).</p>
     <form class="row search-row" id="herd-form" role="search">
-      <input id="herd-q" type="search" aria-label="Find someone by name" placeholder="Find someone by name" autocomplete="off" maxlength="32">
+      <input id="herd-q" type="search" aria-label="Find someone by name" placeholder="Find someone by name" autocomplete="off">
     </form>
     <ul class="devices" id="members"></ul>
     <p class="more-row"><button id="herd-more" type="button" hidden>Show more</button></p>
@@ -278,7 +278,7 @@
     </div>
     <p class="muted hint" id="all-devices-intro">Every enrolled workstation and server node across this pen. Remove a lost laptop or stale server at any time.</p>
     <div class="filter-bar">
-      <input id="all-devices-q" type="search" aria-label="Filter devices by name, member, or mesh IP" placeholder="Filter by device, member, or mesh IP" autocomplete="off" maxlength="64">
+      <input id="all-devices-q" type="search" aria-label="Filter devices by name, member, or mesh IP" placeholder="Filter by device, member, or mesh IP" autocomplete="off">
       <div class="seg-group" id="all-devices-kind" role="group" aria-label="Device type filter">
         <button type="button" class="seg active" data-kind="all" aria-pressed="true">All</button>
         <button type="button" class="seg" data-kind="personal" aria-pressed="false">Personal</button>
@@ -324,7 +324,7 @@
       <form id="pen-delete-form" class="delete-form" novalidate>
         <label for="pen-delete-input" id="pen-delete-label">Type the pen name to confirm</label>
         <div class="row">
-          <input id="pen-delete-input" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="63" required>
+          <input id="pen-delete-input" autocomplete="off" autocapitalize="none" spellcheck="false" required>
           <button id="pen-delete-go" class="btn-danger" type="submit" disabled>Delete this pen permanently</button>
           <button id="pen-delete-cancel" class="link" type="button">Cancel</button>
         </div>

@@ -308,7 +308,13 @@ export function createAdminDevicesSection({
   }
 
   $('all-devices-q').oninput = () => {
-    filter.q = $('all-devices-q').value.trim().toLowerCase();
+    const raw = $('all-devices-q').value.trim().toLowerCase();
+    if ([...raw].length > 64) {
+      showErrorIn(doc, 'all-devices-err', new Error('Filter query is too long (max 64 characters).'));
+      return;
+    }
+    $('all-devices-err').hidden = true;
+    filter.q = raw;
     render();
   };
   $('all-devices-kind').addEventListener('click', ev => {

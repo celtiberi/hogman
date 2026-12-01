@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"hogman/registrar/internal/store"
 )
@@ -63,7 +64,7 @@ func (s *Service) MintInvite(a Actor, role, note string, ttl time.Duration) (*Mi
 	if ttl > 30*24*time.Hour {
 		return nil, bad("invites can last at most 30 days")
 	}
-	if len(note) > s.cfg.MaxInviteNoteLen {
+	if utf8.RuneCountInString(note) > s.cfg.MaxInviteNoteLen || len(note) > s.cfg.MaxInviteNoteLen*4 {
 		return nil, bad("invite note must be at most %d characters", s.cfg.MaxInviteNoteLen)
 	}
 	note = cleanInviteNote(note)

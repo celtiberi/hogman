@@ -241,8 +241,16 @@ test('renderPenDelete gates submit on pen name match and keeps button disabled o
   byId['pen-delete-open'].onclick();
   assert.equal(byId['pen-delete-go'].disabled, true);
 
+  // Oversize pasted confirmation (>63 code points) shows an explicit error instead of silently truncating (I-53 / D-56).
+  byId['pen-delete-input'].value = 'a'.repeat(70);
+  byId['pen-delete-input'].oninput();
+  assert.equal(byId['pen-delete-err'].hidden, false);
+  assert.match(byId['pen-delete-err'].textContent, /max 63 characters/);
+  assert.equal(byId['pen-delete-go'].disabled, true);
+
   byId['pen-delete-input'].value = 'BOBO';
   byId['pen-delete-input'].oninput();
+  assert.equal(byId['pen-delete-err'].hidden, true);
   assert.equal(byId['pen-delete-go'].disabled, false);
 
   // First attempt fails -> error shown and button re-enabled because input still matches.
@@ -747,4 +755,31 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   assert.equal(byId['host-cmd-box'].hidden, true);
   assert.equal(byId['host-key-warn'].hidden, true);
   section.refresh();
+});
+
+test('portal and join-page HTML/JS contain zero maxlength/maxLength (I-53 / D-56)', () => {
+  const dirs = [
+    new URL('../../portal/', import.meta.url),
+    new URL('../../join-page/', import.meta.url),
+  ];
+  const walk = (dirURL) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dirURL, { withFileTypes: true })) {
+      const child = new URL(ent.name + (ent.isDirectory() ? '/' : ''), dirURL);
+      if (ent.isDirectory()) out.push(...walk(child));
+      else if (/\.(html|js|mjs)$/i.test(ent.name)) out.push(child);
+    }
+    return out;
+  };
+  let checked = 0;
+  for (const d of dirs) {
+    const files = walk(d);
+    assert.ok(files.length > 0, `expected HTML/JS files in ${d.pathname}`);
+    for (const f of files) {
+      checked++;
+      const src = fs.readFileSync(f, 'utf8');
+      assert.doesNotMatch(src, /\bmaxlength\b/i, `${f.pathname} must not use maxlength/maxLength (I-53 / D-56)`);
+    }
+  }
+  assert.ok(checked >= 5);
 });
