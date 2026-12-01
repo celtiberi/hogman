@@ -130,6 +130,11 @@ h1 {
   font-size: 0.94rem;
 }
 
+.step-box .hint {
+  margin-top: 0.65rem;
+  font-size: 0.83rem;
+}
+
 .ext-section {
   margin: 0 0 1.15rem;
 }

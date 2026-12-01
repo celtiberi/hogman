@@ -28,11 +28,12 @@ const (
 )
 
 type openPageData struct {
-	Zone       string
-	HomeURL    string
-	PACURL     string
-	ChromeURL  string
-	FirefoxURL string
+	Zone               string
+	HomeURL            string
+	PACURL             string
+	ChromeURL          string
+	FirefoxURL         string
+	ExtensionSupported bool
 }
 
 // sameLoopbackOrigin reports whether rawURL is an http:// URL whose Host
@@ -126,11 +127,12 @@ func (a *Agent) serveOpenHTML(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	if err := openHTMLTmpl.Execute(&buf, openPageData{
-		Zone:       zone,
-		HomeURL:    homeURL,
-		PACURL:     pacURL,
-		ChromeURL:  openChromeStoreURL,
-		FirefoxURL: openFirefoxStoreURL,
+		Zone:               zone,
+		HomeURL:            homeURL,
+		PACURL:             pacURL,
+		ChromeURL:          openChromeStoreURL,
+		FirefoxURL:         openFirefoxStoreURL,
+		ExtensionSupported: strings.HasSuffix(zone, ".pens.hogman.network"),
 	}); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
