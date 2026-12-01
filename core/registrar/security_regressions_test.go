@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +360,59 @@ func TestAuditKickAndSyncClearHSUserIDWithoutRetryLoop(t *testing.T) {
 	e.hs.mu.Unlock()
 	if finalCalls != 2 {
 		t.Fatalf("deleteUserCalls after 404 clear + follow-up Sync = %d, want 2", finalCalls)
+	}
+}
+
+// TestNoHTMLMaxlengthInPortalAndJoinPageI53 enforces D-56 / I-53: portal and
+// join-page HTML/JS must never use HTML maxlength or DOM .maxLength (which
+// silently truncate pasted text in UTF-16 units); length limits are validated
+// explicitly by code-point count with visible errors and enforced server-side.
+func TestNoHTMLMaxlengthInPortalAndJoinPageI53(t *testing.T) {
+	maxLenRE := regexp.MustCompile(`(?i)\bmaxlength\b`)
+	for _, relDir := range []string{"../portal", "../join-page"} {
+		checked := 0
+		err := filepath.WalkDir(relDir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				return nil
+			}
+			ext := strings.ToLower(filepath.Ext(path))
+			if ext != ".html" && ext != ".js" && ext != ".mjs" {
+				return nil
+			}
+			checked++
+			raw, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return rerr
+			}
+			if maxLenRE.Match(raw) {
+				t.Errorf("%s contains forbidden maxlength/maxLength (I-53 / D-56)", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", relDir, err)
+		}
+		if checked == 0 {
+			t.Fatalf("expected HTML/JS files under %s, checked 0", relDir)
+		}
+	}
+
+	// Verify server-side MintInvite counts Unicode code points (accepts 256 multi-byte
+	// runes matching defaultMaxInviteNoteLen, rejects 257 runes cleanly without truncating).
+	e := newTestEnv(t)
+	cli := registrar.Actor{CLI: true}
+	note256 := strings.Repeat("é", 256)
+	inv, err := e.svc.MintInvite(cli, "member", note256, time.Hour)
+	if err != nil {
+		t.Fatalf("MintInvite 256 runes failed: %v", err)
+	}
+	if inv.Note != note256 {
+		t.Fatalf("MintInvite unexpectedly modified 256-rune note")
+	}
+	if _, err := e.svc.MintInvite(cli, "member", strings.Repeat("é", 257), time.Hour); err == nil {
+		t.Fatal("MintInvite 257 runes unexpectedly succeeded")
 	}
 }

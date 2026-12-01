@@ -38,9 +38,14 @@ export function createInvitesSection({ doc, api, pressTwice, clipboard, getMe })
   $('invite-form').onsubmit = async ev => {
     ev.preventDefault();
     $('invite-err').hidden = true;
+    const note = $('invite-note').value.trim();
+    if ([...note].length > 256) {
+      showErrorIn(doc, 'invite-err', new Error('Invite note must be at most 256 characters.'));
+      return;
+    }
     $('invite-make').disabled = true;
     try {
-      const r = await api('POST', '/invites', { note: $('invite-note').value.trim() });
+      const r = await api('POST', '/invites', { note });
       setQR($('invite-qr'), r.qr_svg, true);
       $('invite-link').textContent = r.url;
       $('invite-exp').textContent = `Works once, until ${formatTimestamp(r.expires_at)}.`;
@@ -252,8 +257,14 @@ export function createHerdSection({
   let searchTimer = null;
   $('herd-q').oninput = () => {
     clearTimeout(searchTimer);
+    const raw = $('herd-q').value.trim().toLowerCase();
+    if ([...raw].length > 32) {
+      showErrorIn(doc, 'herd-err', new Error('Search query is too long (max 32 characters).'));
+      return;
+    }
+    $('herd-err').hidden = true;
     searchTimer = setTimeout(() => {
-      herd.q = $('herd-q').value.trim().toLowerCase();
+      herd.q = raw;
       load(false).catch(e => showErrorIn(doc, 'herd-err', e));
     }, 250);
   };
