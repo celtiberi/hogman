@@ -7,12 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestIsLocalhostName(t *testing.T) {
@@ -86,99 +83,6 @@ func TestLookupIPAddr(t *testing.T) {
 	cancel()
 	if _, err := LookupIPAddr(canceled, "localhost"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("LookupIPAddr(canceled) = %v, want context.Canceled", err)
-	}
-}
-
-func TestBuildDNSResponseAndInMemoryResolver(t *testing.T) {
-	query := func(t *testing.T, name string, qtype dnsmessage.Type) (dnsmessage.Header, []dnsmessage.Resource) {
-		t.Helper()
-		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x1234, RecursionDesired: true})
-		if err := b.StartQuestions(); err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Question(dnsmessage.Question{
-			Name:  dnsmessage.MustNewName(name),
-			Type:  qtype,
-			Class: dnsmessage.ClassINET,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		req, err := b.Finish()
-		if err != nil {
-			t.Fatal(err)
-		}
-		respBytes, err := buildDNSResponse(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var p dnsmessage.Parser
-		hdr, err := p.Start(respBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := p.SkipAllQuestions(); err != nil {
-			t.Fatal(err)
-		}
-		ans, err := p.AllAnswers()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return hdr, ans
-	}
-
-	// localhost. A -> 127.0.0.1
-	hdr, ans := query(t, "localhost.", dnsmessage.TypeA)
-	if hdr.RCode != dnsmessage.RCodeSuccess || hdr.RecursionAvailable {
-		t.Fatalf("localhost. A header = %+v, want NOERROR and RecursionAvailable=false", hdr)
-	}
-	if len(ans) != 1 || ans[0].Body.(*dnsmessage.AResource).A != [4]byte{127, 0, 0, 1} {
-		t.Fatalf("localhost. A answers = %+v", ans)
-	}
-
-	// sub.localhost. AAAA -> ::1
-	hdr, ans = query(t, "sub.localhost.", dnsmessage.TypeAAAA)
-	if hdr.RCode != dnsmessage.RCodeSuccess || len(ans) != 1 {
-		t.Fatalf("sub.localhost. AAAA = (%+v, %+v)", hdr, ans)
-	}
-	if got := netip.AddrFrom16(ans[0].Body.(*dnsmessage.AAAAResource).AAAA); got != netip.MustParseAddr("::1") {
-		t.Fatalf("sub.localhost. AAAA = %v, want ::1", got)
-	}
-
-	// Non-localhost -> NXDOMAIN, zero answers.
-	for _, name := range []string{"localhost.lan.", "example.com.", "notlocalhost."} {
-		hdr, ans := query(t, name, dnsmessage.TypeA)
-		if hdr.RCode != dnsmessage.RCodeNameError || len(ans) != 0 {
-			t.Fatalf("%s A = (rcode=%v, answers=%d), want NXDOMAIN with 0 answers", name, hdr.RCode, len(ans))
-		}
-	}
-
-	// Verify net.Resolver end-to-end (non-forwarding, zero network sockets).
-	r := NewResolver()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	addrs, err := r.LookupIPAddr(ctx, "sub.localhost")
-	if err != nil {
-		t.Fatalf("NewResolver().LookupIPAddr(sub.localhost): %v", err)
-	}
-	var sawV4, sawV6 bool
-	for _, a := range addrs {
-		if a.IP.String() == "127.0.0.1" {
-			sawV4 = true
-		}
-		if a.IP.String() == "::1" {
-			sawV6 = true
-		}
-	}
-	if !sawV4 || !sawV6 {
-		t.Fatalf("NewResolver().LookupIPAddr(sub.localhost) = %v, want both 127.0.0.1 and ::1", addrs)
-	}
-	if _, err := r.LookupIPAddr(ctx, "nonexistent.localhost.lan"); err == nil {
-		t.Fatal("expected NXDOMAIN for nonexistent.localhost.lan")
-	} else {
-		var dnsErr *net.DNSError
-		if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
-			t.Fatalf("expected *net.DNSError IsNotFound for nonexistent.localhost.lan, got %T (%v)", err, err)
-		}
 	}
 }
 

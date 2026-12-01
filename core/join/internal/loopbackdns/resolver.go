@@ -11,16 +11,11 @@ package loopbackdns
 
 import (
 	"context"
-	"encoding/binary"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"strings"
 	"time"
-
-	"golang.org/x/net/dns/dnsmessage"
 )
 
 // IsLocalhostName reports whether host is "localhost" or a valid subdomain of
@@ -29,10 +24,7 @@ func IsLocalhostName(host string) bool {
 	if host == "" {
 		return false
 	}
-	name := host
-	if strings.HasSuffix(name, ".") {
-		name = name[:len(name)-1]
-	}
+	name := strings.TrimSuffix(host, ".")
 	if name == "" || len(name) > 253 {
 		return false
 	}
@@ -129,133 +121,4 @@ func NewDialContext(base *net.Dialer) func(ctx context.Context, network, addr st
 		}
 		return nil, lastErr
 	}
-}
-
-// NewResolver returns a pure-Go *net.Resolver backed by an in-memory
-// non-forwarding DNS responder (zero network sockets). It answers A/AAAA
-// queries for localhost. and *.localhost. with 127.0.0.1 and ::1, and returns
-// NXDOMAIN (RCodeNameError) for all other names. Note that Go's stdlib
-// net.Resolver still checks the OS hosts file before dialing when using
-// files-then-DNS lookup order; callers enforcing strict loopback resolution
-// independent of OS hosts files should use LookupIPAddr or NewDialContext
-// directly.
-func NewResolver() *net.Resolver {
-	return &net.Resolver{
-		PreferGo:     true,
-		StrictErrors: true,
-		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			clientConn, serverConn := net.Pipe()
-			// net.Pipe does not implement net.PacketConn, so Go's net.Resolver
-			// always uses RFC 1035 2-byte length-prefixed stream framing on it.
-			go serveInMemoryDNS(serverConn)
-			return clientConn, nil
-		},
-	}
-}
-
-func serveInMemoryDNS(conn net.Conn) {
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	for {
-		req, err := readDNSFrame(conn)
-		if err != nil {
-			return
-		}
-		resp, err := buildDNSResponse(req)
-		if err != nil {
-			return
-		}
-		if err := writeDNSFrame(conn, resp); err != nil {
-			return
-		}
-	}
-}
-
-func readDNSFrame(r io.Reader) ([]byte, error) {
-	var lenBuf [2]byte
-	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
-		return nil, err
-	}
-	n := int(binary.BigEndian.Uint16(lenBuf[:]))
-	if n == 0 || n > 4096 {
-		return nil, errors.New("invalid DNS frame length")
-	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return nil, err
-	}
-	return buf, nil
-}
-
-func writeDNSFrame(w io.Writer, msg []byte) error {
-	if len(msg) > 65535 {
-		return errors.New("DNS response exceeds uint16 frame size")
-	}
-	var lenBuf [2]byte
-	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(msg)))
-	if _, err := w.Write(lenBuf[:]); err != nil {
-		return err
-	}
-	_, err := w.Write(msg)
-	return err
-}
-
-func buildDNSResponse(req []byte) ([]byte, error) {
-	var p dnsmessage.Parser
-	hdr, err := p.Start(req)
-	if err != nil {
-		return nil, err
-	}
-	q, err := p.Question()
-	if err != nil {
-		return nil, err
-	}
-
-	respHdr := dnsmessage.Header{
-		ID:                 hdr.ID,
-		Response:           true,
-		Authoritative:      true,
-		RecursionDesired:   hdr.RecursionDesired,
-		RecursionAvailable: false,
-		RCode:              dnsmessage.RCodeNameError, // NXDOMAIN by default
-	}
-
-	local := IsLocalhostName(q.Name.String())
-	if local {
-		respHdr.RCode = dnsmessage.RCodeSuccess
-	}
-
-	b := dnsmessage.NewBuilder(make([]byte, 0, 128), respHdr)
-	if err := b.StartQuestions(); err != nil {
-		return nil, err
-	}
-	if err := b.Question(q); err != nil {
-		return nil, err
-	}
-	if local && (q.Class == dnsmessage.ClassINET || q.Class == dnsmessage.ClassANY) {
-		if err := b.StartAnswers(); err != nil {
-			return nil, err
-		}
-		rh := dnsmessage.ResourceHeader{
-			Name:  q.Name,
-			Class: dnsmessage.ClassINET,
-			TTL:   60,
-		}
-		switch q.Type {
-		case dnsmessage.TypeA:
-			rh.Type = dnsmessage.TypeA
-			if err := b.AResource(rh, dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}}); err != nil {
-				return nil, err
-			}
-		case dnsmessage.TypeAAAA:
-			rh.Type = dnsmessage.TypeAAAA
-			if err := b.AAAAResource(rh, dnsmessage.AAAAResource{AAAA: [16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return b.Finish()
 }

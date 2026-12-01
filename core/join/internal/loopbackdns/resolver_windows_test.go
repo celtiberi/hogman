@@ -6,7 +6,10 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,8 +21,8 @@ import (
 // TestWindowsCommentedHostsLocalhostResolution verifies I-86 / #2309 on real
 // Windows runners: even when the Windows hosts file has localhost commented out
 // and Go runs with the pure-Go resolver (GODEBUG=netdns=go), loopbackdns
-// resolves localhost and *.localhost strictly to 127.0.0.1 / ::1 and returns
-// NXDOMAIN for non-localhost / search-domain names without forwarding upstream.
+// resolves and dials localhost and *.localhost strictly on 127.0.0.1 / ::1 and
+// fails closed with NXDOMAIN for non-localhost / search-domain names.
 func TestWindowsCommentedHostsLocalhostResolution(t *testing.T) {
 	if os.Getenv("HOGMAN_LOOPBACKDNS_NETDNS_SUBPROC") == "1" {
 		runWindowsNetdnsGoAssertions(t)
@@ -84,27 +87,43 @@ func runWindowsNetdnsGoAssertions(t *testing.T) {
 		}
 	}
 
-	// 2. Non-forwarding net.Resolver answers localhost and *.localhost under netdns=go
-	//    without reading hosts or forwarding upstream.
-	r := NewResolver()
-	addrs, err := r.LookupIPAddr(ctx, "localhost")
+	// 2. Production NewDialContext dials a real loopback HTTP server via
+	//    localhost and *.localhost under GODEBUG=netdns=go without consulting
+	//    Windows hosts or upstream DNS, and fails closed on search-domain names.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok:"+r.Host)
+	}))
+	defer srv.Close()
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
 	if err != nil {
-		t.Fatalf("NewResolver().LookupIPAddr(localhost): %v", err)
+		t.Fatal(err)
 	}
-	if len(addrs) < 1 {
-		t.Fatal("NewResolver().LookupIPAddr(localhost) returned no addresses")
+	tr := &http.Transport{
+		Proxy:       nil,
+		DialContext: NewDialContext(&net.Dialer{Timeout: 3 * time.Second}),
 	}
-	for _, a := range addrs {
-		if a.IP.String() != "127.0.0.1" && a.IP.String() != "::1" {
-			t.Fatalf("NewResolver().LookupIPAddr(localhost) returned non-loopback %v", a.IP)
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: 3 * time.Second, Transport: tr}
+
+	for _, host := range []string{"localhost", "winapp.localhost"} {
+		resp, err := client.Get("http://" + net.JoinHostPort(host, port))
+		if err != nil {
+			t.Fatalf("GET http://%s:%s failed under netdns=go: %v", host, port, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "ok:") {
+			t.Fatalf("GET http://%s:%s = (%d, %q)", host, port, resp.StatusCode, string(body))
 		}
 	}
-	subAddrs, err := r.LookupIPAddr(ctx, "winapp.localhost")
-	if err != nil || len(subAddrs) != 2 {
-		t.Fatalf("NewResolver().LookupIPAddr(winapp.localhost) = (%v, %v), want 2 loopback addrs", subAddrs, err)
-	}
-	if _, err := r.LookupIPAddr(ctx, "localhost.lan"); err == nil {
-		t.Fatal("NewResolver().LookupIPAddr(localhost.lan) unexpectedly succeeded")
+	if resp, err := client.Get("http://" + net.JoinHostPort("localhost.lan", port)); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("GET http://localhost.lan unexpectedly succeeded")
+	} else {
+		var dnsErr *net.DNSError
+		if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+			t.Fatalf("GET http://localhost.lan err = %T (%v), want NXDOMAIN", err, err)
+		}
 	}
 }
 
