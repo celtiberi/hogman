@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"hogman/join/internal/link"
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/state"
 )
 
@@ -305,6 +307,7 @@ func PenClient(cfg *state.AgentConfig) (*http.Client, error) {
 		Timeout: 8 * time.Second,
 		Transport: &http.Transport{
 			Proxy:           http.ProxyURL(pu),
+			DialContext:     loopbackdns.NewDialContext(&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}),
 			TLSClientConfig: &tls.Config{RootCAs: pool},
 		},
 	}, nil

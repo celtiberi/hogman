@@ -3,12 +3,14 @@ package platform
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/state"
 )
 
@@ -57,7 +59,11 @@ var StaleHogmanPAC = func(raw string) bool {
 	if !HogmanShapedPACURL(raw) {
 		return false
 	}
-	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
+	tr := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		DialContext:       loopbackdns.NewDialContext(&net.Dialer{Timeout: 1500 * time.Millisecond}),
+	}
 	defer tr.CloseIdleConnections()
 	c := &http.Client{
 		Timeout:   1500 * time.Millisecond,
