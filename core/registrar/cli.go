@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"golang.org/x/term"
 
 	"hogman/registrar/internal/registrar"
 )
@@ -44,7 +49,8 @@ const usage = `registrar: members, invites, devices and names for one Hogman net
   name release <name>
 
   audit [count]
-  sync                                   reconcile with headscale now
+  sync [--accept-drift]                  reconcile with headscale now (--accept-drift interactively
+                                         overrides a tripped mass-retirement circuit breaker)
 `
 
 func cliBad(f string, a ...any) error {
@@ -54,6 +60,7 @@ func cliBad(f string, a ...any) error {
 var boolFlags = map[string]bool{
 	"replace-open": true,
 	"json":         true,
+	"accept-drift": true,
 }
 
 var valueFlags = map[string]bool{
@@ -585,20 +592,120 @@ func cliAudit(s *registrar.Service, sub string, rest []string, flags map[string]
 	return nil
 }
 
+func stdinIsTerminal() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+func sanitizeCLICell(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte('?')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func tableTo(w io.Writer, rows [][]string) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, r := range rows {
+		fmt.Fprintln(tw, strings.Join(r, "\t"))
+	}
+	tw.Flush()
+}
+
 func cliSync(ctx context.Context, s *registrar.Service, sub string, rest []string, flags map[string]string) error {
-	if err := checkAllowedFlags(flags); err != nil {
+	return cliSyncWithIO(ctx, s, sub, rest, flags, os.Stdin, os.Stdout, os.Stderr, stdinIsTerminal)
+}
+
+func cliSyncWithIO(
+	ctx context.Context,
+	s *registrar.Service,
+	sub string,
+	rest []string,
+	flags map[string]string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	isTTY func() bool,
+) error {
+	if err := checkAllowedFlags(flags, "accept-drift"); err != nil {
 		return err
 	}
 	if sub != "" {
-		return cliBad("unexpected argument %q (usage: registrar sync)", sub)
+		return cliBad("unexpected argument %q (usage: registrar sync [--accept-drift])", sub)
 	}
-	if err := checkExactArgs(rest, 0, "sync"); err != nil {
+	if err := checkExactArgs(rest, 0, "sync [--accept-drift]"); err != nil {
 		return err
 	}
-	if err := s.Sync(ctx); err != nil {
+	acceptDrift, err := parseBoolFlag(flags, "accept-drift")
+	if err != nil {
 		return err
 	}
-	fmt.Println("in sync")
+	if !acceptDrift {
+		if err := s.Sync(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "in sync")
+		return nil
+	}
+
+	plan, err := s.PlanSyncRetirements(ctx)
+	if err != nil {
+		return err
+	}
+	if len(plan) == 0 {
+		if err := s.Sync(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "in sync (no devices retired)")
+		return nil
+	}
+
+	pen := s.PenName()
+	if pen == "" {
+		return cliBad("cannot determine pen name for confirmation")
+	}
+	fmt.Fprintf(stderr, "WARNING: The following %d live device(s) in pen %s will be retired:\n", len(plan), pen)
+	rows := make([][]string, 0, len(plan)+1)
+	rows = append(rows, []string{"ID", "MEMBER", "NAME", "KIND", "HS_NODE", "IPV4", "REASON"})
+	for _, r := range plan {
+		ip := r.IPv4
+		if ip == "" {
+			ip = "-"
+		}
+		rows = append(rows, []string{
+			strconv.FormatInt(r.DeviceID, 10),
+			sanitizeCLICell(r.Member),
+			sanitizeCLICell(r.Name),
+			sanitizeCLICell(r.Kind),
+			sanitizeCLICell(r.HSNodeID),
+			sanitizeCLICell(ip),
+			sanitizeCLICell(r.Reason),
+		})
+	}
+	tableTo(stderr, rows)
+
+	if isTTY == nil || !isTTY() {
+		return cliBad("sync --accept-drift requires an interactive terminal to confirm retiring %d device(s)", len(plan))
+	}
+	fmt.Fprintf(stderr, "Type the pen name (%s) to confirm: ", pen)
+	line, readErr := bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return fmt.Errorf("read confirmation: %w", readErr)
+	}
+	confirm := strings.TrimRight(line, "\r\n")
+	if confirm != pen {
+		return cliBad("confirmation did not match %q; aborted", pen)
+	}
+	retired, err := s.SyncAcceptDrift(ctx, registrar.Actor{CLI: true}, plan)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "in sync (retired %d device(s))\n", retired)
 	return nil
 }
 

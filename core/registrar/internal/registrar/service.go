@@ -155,12 +155,15 @@ type Service struct {
 	shuttingDown bool
 	bgWG         sync.WaitGroup
 
-	syncMu            sync.Mutex
-	syncFlight        *syncCall
-	lastSyncAt        time.Time
-	lastSyncAttemptAt time.Time
-	lastRenewOnly     bool
-	syncedOnce        bool
+	syncMu                  sync.Mutex
+	syncFlight              *syncCall
+	lastSyncAt              time.Time
+	lastSyncAttemptAt       time.Time
+	lastRenewOnly           bool
+	syncedOnce              bool
+	syncBreaker             SyncBreakerStatus
+	syncBreakerLastAuditSig string
+	syncBreakerLastAlertAt  time.Time
 
 	rotator  *keyRotator
 	presence *presenceCache
@@ -302,6 +305,19 @@ func NewService(cfg Config, st *store.Store, hs *headscale.Client) (*Service, er
 }
 
 func (s *Service) LoginServer() string { return "https://" + s.cfg.PublicHost }
+
+// PenName returns the pen's short name (the first DNS label of Zone) used in
+// destructive operator confirmations.
+func (s *Service) PenName() string {
+	z := strings.TrimSpace(s.cfg.Zone)
+	if z == "" {
+		return ""
+	}
+	if pen, _, ok := strings.Cut(z, "."); ok {
+		return pen
+	}
+	return z
+}
 
 type NetworkInfo struct {
 	Zone        string `json:"zone"`

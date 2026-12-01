@@ -27,8 +27,12 @@ func healthCmd() error {
 	if err != nil {
 		return fmt.Errorf("embedded mesh health: %w", err)
 	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if detail := strings.TrimSpace(string(body)); detail != "" {
+			return fmt.Errorf("embedded mesh health: HTTP %d: %s", resp.StatusCode, detail)
+		}
 		return fmt.Errorf("embedded mesh health: HTTP %d", resp.StatusCode)
 	}
 	pubAddr := env("PUBLIC_ADDR", ":8081")
@@ -106,7 +110,9 @@ func runSyncLoop(ctx context.Context, s *registrar.Service, logger *slog.Logger)
 				continue
 			}
 			if err := s.Sync(ctx); err != nil {
-				logger.Warn("periodic sync failed", "err", err)
+				if !errors.Is(err, registrar.ErrSyncCircuitBreaker) {
+					logger.Warn("periodic sync failed", "err", err)
+				}
 			}
 		}
 	}

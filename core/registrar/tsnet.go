@@ -101,9 +101,18 @@ func (e *embeddedMesh) Shutdown(ctx context.Context) {
 	})
 }
 
-func embeddedHealthzHandler(ready *atomic.Bool, dnsSrv *dns.Server) http.HandlerFunc {
+func embeddedHealthzHandler(ready *atomic.Bool, dnsSrv *dns.Server, breakerFn func() registrar.SyncBreakerStatus) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var breaker registrar.SyncBreakerStatus
+		if breakerFn != nil {
+			breaker = breakerFn()
+		}
 		if !ready.Load() {
+			if breaker.Tripped {
+				http.Error(w, fmt.Sprintf("not-ready: sync circuit breaker tripped (drifted=%d missing=%d live=%d trips=%d): run 'registrar sync --accept-drift'",
+					breaker.Drifted, breaker.Missing, breaker.Live, breaker.TripCount), http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, "not-ready: waiting for initial headscale sync", http.StatusServiceUnavailable)
 			return
 		}
@@ -118,6 +127,11 @@ func embeddedHealthzHandler(ready *atomic.Bool, dnsSrv *dns.Server) http.Handler
 				http.Error(w, "tls: "+err.Error(), http.StatusServiceUnavailable)
 				return
 			}
+		}
+		if breaker.Tripped {
+			http.Error(w, fmt.Sprintf("degraded: sync circuit breaker tripped (drifted=%d missing=%d live=%d trips=%d): run 'registrar sync --accept-drift'",
+				breaker.Drifted, breaker.Missing, breaker.Live, breaker.TripCount), http.StatusServiceUnavailable)
+			return
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
@@ -336,7 +350,7 @@ func startEmbeddedMesh(ctx context.Context, s *registrar.Service, homeMgr *acme.
 	}
 
 	healthMux := http.NewServeMux()
-	healthMux.HandleFunc("/healthz", embeddedHealthzHandler(&em.ready, dnsSrv))
+	healthMux.HandleFunc("/healthz", embeddedHealthzHandler(&em.ready, dnsSrv, s.SyncBreakerStatus))
 	healthMux.HandleFunc("/derp-map", func(w http.ResponseWriter, r *http.Request) {
 		dm, err := lc.CurrentDERPMap(r.Context())
 		if err != nil {
