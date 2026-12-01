@@ -40,9 +40,10 @@ under [AGPL-3.0](LICENSE) with SLSA-attested release binaries.
 2. **Invite your people.** Send each person a single-use invite link. They open it, run one
    command, pick a handle, and browse your pen in Chrome, Safari, or Firefox. Everyone without an
    invite sees nothing.
-3. **Put HTTPS web servers inside it.** Run one command to share a local port, a static folder, or
-   a LAN device's web interface into the pen with its own domain name and a standard browser
-   padlock.
+3. **Share apps from your own computers.** Run one command on your own laptop, Mac mini, Raspberry
+   Pi, NAS, or home server to share a local port, a static folder, or a LAN device's web interface
+   into the pen with its own domain name and a standard browser padlock — your apps and files stay
+   on your own machines, never in a Hogman cloud.
 
 ### Joining a pen
 
