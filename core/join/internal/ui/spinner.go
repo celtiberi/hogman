@@ -11,10 +11,9 @@ import (
 )
 
 const (
-	defaultSpinnerDelay      = 150 * time.Millisecond
-	defaultSpinnerInterval   = 100 * time.Millisecond
-	spinnerElapsedShowAfter  = 3 * time.Second
-	minTruncatedSpinnerRunes = 20
+	defaultSpinnerDelay     = 150 * time.Millisecond
+	defaultSpinnerInterval  = 100 * time.Millisecond
+	spinnerElapsedShowAfter = 3 * time.Second
 )
 
 var (
@@ -189,10 +188,17 @@ func formatSpinnerLine(glyph, msg string, elapsed time.Duration, termWidth int) 
 	}
 	line := "  " + glyph + " " + msg + suffix
 	maxRunes := termWidth - 1
-	if maxRunes < minTruncatedSpinnerRunes {
-		maxRunes = minTruncatedSpinnerRunes
+	// D-56: never truncate labels or identifiers with ellipsis; if the full
+	// label does not fit on one terminal row, omit it and show only the frame
+	// and elapsed time.
+	if maxRunes > 0 && utf8.RuneCountInString(line) > maxRunes {
+		fallback := "  " + glyph + suffix
+		if utf8.RuneCountInString(fallback) <= maxRunes {
+			return fallback
+		}
+		return glyph
 	}
-	return truncateRunes(line, maxRunes)
+	return line
 }
 
 func formatElapsed(d time.Duration) string {
@@ -203,24 +209,4 @@ func formatElapsed(d time.Duration) string {
 	mins := secs / 60
 	rem := secs % 60
 	return fmt.Sprintf("%dm%02ds", mins, rem)
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	if maxRunes == 1 {
-		return "…"
-	}
-	var b strings.Builder
-	count := 0
-	for _, r := range s {
-		if count >= maxRunes-1 {
-			break
-		}
-		b.WriteRune(r)
-		count++
-	}
-	b.WriteRune('…')
-	return b.String()
 }

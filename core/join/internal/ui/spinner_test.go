@@ -126,12 +126,21 @@ func TestSpinnerFormattingWidthAndPlatformFrames(t *testing.T) {
 		t.Fatalf("expected (5s) suffix at 5s: %q", long)
 	}
 
-	clamped := formatSpinnerLine("⠋", strings.Repeat("a", 120), 10*time.Second, 40)
-	if n := utf8.RuneCountInString(clamped); n > 39 {
-		t.Fatalf("expected clamped spinner line <= 39 runes, got %d: %q", n, clamped)
+	// D-56: a long label that doesn't fit must be omitted completely, never truncated.
+	longLabel := "Checking " + strings.Repeat("x", 60) + ".pens.example.com"
+	omitted := formatSpinnerLine("⠋", longLabel, 10*time.Second, 40)
+	if n := utf8.RuneCountInString(omitted); n > 39 {
+		t.Fatalf("expected narrow spinner line <= 39 runes, got %d: %q", n, omitted)
 	}
-	if !strings.HasSuffix(clamped, "…") {
-		t.Fatalf("expected ellipsis on truncated line: %q", clamped)
+	if omitted != "  ⠋ (10s)" {
+		t.Fatalf("expected long label to be omitted cleanly to %q, got %q", "  ⠋ (10s)", omitted)
+	}
+	if strings.Contains(omitted, "Checking") || strings.Contains(omitted, "x") || strings.Contains(omitted, "…") {
+		t.Fatalf("long label must never be partially printed or truncated: %q", omitted)
+	}
+	omittedShort := formatSpinnerLine("⠋", longLabel, 1*time.Second, 40)
+	if omittedShort != "  ⠋" {
+		t.Fatalf("expected long label under 3s to fall back to %q, got %q", "  ⠋", omittedShort)
 	}
 
 	noEnv := func(string) string { return "" }
