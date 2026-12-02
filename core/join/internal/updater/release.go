@@ -22,6 +22,7 @@ import (
 
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
+	"hogman/join/internal/nativehost"
 	"hogman/join/internal/penapi"
 	"hogman/join/internal/state"
 )
@@ -481,7 +482,9 @@ func CompareReleaseVersions(a, b string) (int, bool) {
 // EnsureCanonicalBinary ensures the single canonical managed binary under
 // <configBase>/bin/hogman is up to date atomically, while refusing to let an
 // older CLI binary silently downgrade a newer canonical binary shared by other
-// pens on this computer.
+// pens on this computer. When the canonical binary changes on disk, any
+// running hogman-native-host processes for configBase are restarted so open
+// browser extensions pick up the new binary immediately.
 func EnsureCanonicalBinary(configBase, currentVersion string, note func(string, ...any)) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -495,6 +498,11 @@ func EnsureCanonicalBinary(configBase, currentVersion string, note func(string, 
 		return dst, nil
 	}
 	if _, err := os.Stat(dst); err == nil {
+		if selfHash, errS := fsutil.FileSHA256(self); errS == nil && selfHash != "" {
+			if dstHash, errD := fsutil.FileSHA256(dst); errD == nil && DigestEqualHex(selfHash, dstHash) {
+				return dst, nil
+			}
+		}
 		if existingVer := QueryBinaryVersion(dst); existingVer != "" {
 			if cmp, ok := CompareReleaseVersions(existingVer, currentVersion); ok && cmp > 0 {
 				if note != nil {
@@ -506,6 +514,16 @@ func EnsureCanonicalBinary(configBase, currentVersion string, note func(string, 
 	}
 	if err := fsutil.CopyExecutableAtomic(self, dst); err != nil {
 		return "", err
+	}
+	// On Windows hogman-native-host.exe is a separate copy (not a symlink); keep
+	// an existing native-host binary in sync whenever the canonical binary updates.
+	if nhBin := nativehost.BinaryPath(configBase); !fsutil.SameFilePath(dst, nhBin) {
+		if _, err := os.Lstat(nhBin); err == nil {
+			_ = nativehost.InstallBinary(dst, nhBin)
+		}
+	}
+	if n := nativehost.RestartRunning(configBase); n > 0 && note != nil {
+		note("restarted browser extension host to use updated hogman")
 	}
 	return dst, nil
 }

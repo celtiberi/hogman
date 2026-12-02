@@ -190,6 +190,9 @@ func browserSetupCmd(args []string, o options, u *ui.UI) error {
 	if err != nil {
 		return errorf("could not set up browser extension host: %v", err)
 	}
+	if restarted := nativehost.RestartRunning(base); restarted > 0 {
+		u.Note("restarted browser extension host")
+	}
 	u.Say("✓ Installed Hogman browser native host at %s (%d browser manifest(s) written).", hostPath, n)
 	saved := nativehost.LoadSavedBrowserIDs(base)
 	if len(nativehost.DefaultChromeExtIDs) == 0 && len(saved.ChromeIDs) == 0 && len(nativehost.DefaultFirefoxExtIDs) == 0 && len(saved.FirefoxIDs) == 0 {

@@ -405,3 +405,102 @@ func TestCollectPensReportsRemovedReason(t *testing.T) {
 		t.Fatalf("CollectPens = %+v, want Up=false Squatted=false StatusReason='device removed from pen'", pens)
 	}
 }
+
+func TestServeWatchExitsWhenBinaryReplaced(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(binDir, "hogman")
+	if err := os.WriteFile(binPath, []byte("v1-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	defer inW.Close()
+	defer outR.Close()
+
+	sess := &Session{
+		ConfigBase:      base,
+		WatchBinaryPath: binPath,
+		DetectProxy:     func([]*state.AgentConfig) platform.SystemProxyState { return platform.SystemProxyState{} },
+		Now:             time.Now,
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeWithSessionContext(context.Background(), inR, outW, sess, 25*time.Millisecond)
+		_ = outW.Close()
+	}()
+
+	if err := WriteFrame(inW, Request{Op: "watch"}); err != nil {
+		t.Fatalf("WriteFrame watch: %v", err)
+	}
+	// Read the initial watch snapshot frame.
+	if _, err := ReadFrame(outR); err != nil {
+		t.Fatalf("ReadFrame initial: %v", err)
+	}
+
+	// Atomically replace the watched binary (new inode / content).
+	tmp := binPath + ".new"
+	if err := os.WriteFile(tmp, []byte("v2-binary-updated"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, binPath); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeWithSessionContext returned error on binary change: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeWithSessionContext did not exit after watched binary was replaced")
+	}
+}
+
+func TestServeWatchExitsOnContextCancel(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	defer inW.Close()
+	defer outR.Close()
+
+	sess := &Session{
+		ConfigBase:  base,
+		DetectProxy: func([]*state.AgentConfig) platform.SystemProxyState { return platform.SystemProxyState{} },
+		Now:         time.Now,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeWithSessionContext(ctx, inR, outW, sess, time.Hour)
+		_ = outW.Close()
+	}()
+
+	if err := WriteFrame(inW, Request{Op: "watch"}); err != nil {
+		t.Fatalf("WriteFrame watch: %v", err)
+	}
+	if _, err := ReadFrame(outR); err != nil {
+		t.Fatalf("ReadFrame initial: %v", err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeWithSessionContext returned error on cancel: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeWithSessionContext did not exit promptly after context cancel")
+	}
+}
