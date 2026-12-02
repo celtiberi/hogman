@@ -187,3 +187,81 @@ test("IPC failure renders error banner instead of blank popup", async () => {
   assert.match(byId.banner.textContent, /background worker/i);
   assert.equal(byId.empty.hidden, true);
 });
+
+test("only active, unpaused, valid pens render clickable home links", async () => {
+  const { doc, byId } = makeFakePopupDOM();
+  let paused = false;
+  const entries = [
+    {
+      zone: "good.pens.hogman.network",
+      port: 18000,
+      allowedByProfile: true,
+      squatted: false,
+      routeStatus: "active",
+    },
+    {
+      zone: "off.pens.hogman.network",
+      port: 18001,
+      allowedByProfile: false,
+      squatted: false,
+      routeStatus: "disabled",
+    },
+    {
+      zone: "down.pens.hogman.network",
+      port: 0,
+      allowedByProfile: true,
+      squatted: false,
+      routeStatus: "offline",
+    },
+    {
+      zone: "squat.pens.hogman.network",
+      port: 0,
+      allowedByProfile: true,
+      squatted: true,
+      routeStatus: "squatted",
+    },
+    {
+      zone: "evil.example.com",
+      port: 18002,
+      allowedByProfile: true,
+      squatted: false,
+      routeStatus: "active",
+    },
+  ];
+  const api = {
+    runtime: {
+      async sendMessage() {
+        return {
+          state: {
+            browser: "chrome",
+            paused,
+            nativeError: "",
+            proxyError: "",
+            conflict: "",
+            conflictDetail: "",
+            incognitoAllowed: true,
+            missingHostPermission: false,
+            entries,
+          },
+        };
+      },
+    },
+    storage: { local: { async get() { return {}; }, async set() {} } },
+  };
+
+  const ctrl = createPopupController(doc, api);
+  await ctrl.load();
+
+  const links = collectMatching(byId["pen-list"], (e) => e.tag === "a");
+  assert.equal(links.length, 1, "only active valid pen should render a link");
+  assert.equal(links[0].href, "https://home.good.pens.hogman.network");
+  assert.equal(links[0].target, "_blank");
+  assert.equal(links[0].rel, "noopener noreferrer");
+  assert.equal(links[0].textContent, "good.pens.hogman.network");
+
+  // When paused, no pen should render a clickable link.
+  paused = true;
+  await ctrl.load();
+  const pausedLinks = collectMatching(byId["pen-list"], (e) => e.tag === "a");
+  assert.equal(pausedLinks.length, 0, "paused extension must not render active pen links");
+});

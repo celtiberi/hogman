@@ -105,8 +105,8 @@ export function createHostBuilderSection({
     }
     if (remoteBtn) {
       remoteBtn.textContent = isWork
-        ? 'On an on-site computer (Pi, mini PC, server)'
-        : 'On another computer (Mac mini, Pi, NAS)';
+        ? 'On an on-site computer or server'
+        : 'On another computer';
     }
 
     if (modeHintEl) {
@@ -117,8 +117,8 @@ export function createHostBuilderSection({
           : `Runs directly from this computer${devName} \u2014 already connected to this pen.`;
       } else {
         modeHintEl.textContent = isWork
-          ? 'For an on-site Raspberry Pi, mini PC, or server. It joins strictly as a bridge for this site \u2014 it cannot browse or manage the pen.'
-          : 'For a Mac mini, Raspberry Pi, NAS, or spare computer. It joins strictly as a server for this site \u2014 it cannot browse or manage your pen.';
+          ? 'For another computer or server on your network. It joins strictly as a bridge for this site \u2014 it cannot browse or manage the pen.'
+          : 'For another computer or always-on server. It joins strictly as a server for this site \u2014 it cannot browse or manage your pen.';
       }
     }
 
@@ -333,8 +333,8 @@ export function createHostBuilderSection({
               : 'Open PowerShell on your other computer and paste:';
           } else {
             cmdLeadEl.textContent = isWork
-              ? 'Open Terminal on your on-site computer (e.g. your Raspberry Pi, mini PC, or server) and paste:'
-              : 'Open Terminal on your other computer (e.g. your Mac mini, Pi, or NAS) and paste:';
+              ? 'Open Terminal on your on-site computer and paste:'
+              : 'Open Terminal on your other computer and paste:';
           }
         }
         updateExpiryLabel();

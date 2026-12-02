@@ -1,4 +1,4 @@
-import { HOST_PERMISSION_ORIGINS, STORAGE_KEYS } from "./constants.js";
+import { HOSTED_ZONE_RE, HOST_PERMISSION_ORIGINS, STORAGE_KEYS } from "./constants.js";
 import { describePenDetail } from "./state.js";
 
 // createPopupController isolates popup rendering, storage toggles, and IPC
@@ -101,7 +101,26 @@ export function createPopupController(doc, api) {
 
       const zoneEl = doc.createElement("div");
       zoneEl.className = "pen-zone";
-      zoneEl.textContent = e.zone;
+      const canOpenHome =
+        !st.paused &&
+        e.routeStatus === "active" &&
+        !e.squatted &&
+        Boolean(e.allowedByProfile) &&
+        typeof e.zone === "string" &&
+        HOSTED_ZONE_RE.test(e.zone);
+      if (canOpenHome) {
+        const homeURL = `https://home.${e.zone}`;
+        const link = doc.createElement("a");
+        link.className = "pen-link";
+        link.href = homeURL;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.title = `Open ${homeURL}`;
+        link.textContent = e.zone;
+        zoneEl.appendChild(link);
+      } else {
+        zoneEl.textContent = e.zone;
+      }
 
       const meta = doc.createElement("div");
       meta.className = "pen-meta";

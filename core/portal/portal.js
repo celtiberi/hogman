@@ -9,9 +9,15 @@ import { applyWorkTheme } from './js/theme.js';
 
 export function initPortal({
   doc = document,
+  win = typeof window !== 'undefined' ? window : null,
   fetchFn = fetch,
   clipboard = navigator.clipboard,
   navigate = url => { location.href = url; },
+  setIntervalFn = (fn, ms) => setInterval(fn, ms),
+  clearIntervalFn = id => clearInterval(id),
+  nowFn = () => Date.now(),
+  autoRefreshIntervalMs = 15000,
+  autoRefreshMinGapMs = 2000,
 } = {}) {
   const $ = id => doc.getElementById(id);
   const api = createApiClient(fetchFn);
@@ -21,6 +27,22 @@ export function initPortal({
   let isWork = false;
   let workApplied = false;
   let cachedSites = [];
+  let lastDirectoryJSON = null;
+  let lastMeJSON = null;
+  let autoRefreshTimer = null;
+  let autoRefreshActive = false;
+  let autoRefreshInFlight = false;
+  let lastAutoRefreshAt = 0;
+
+  const isDirectoryBusy = () => Boolean(
+    doc.querySelector && doc.querySelector('#directory [data-editing="1"], #directory .armed'),
+  );
+  const isMyDevicesBusy = () => Boolean(
+    doc.querySelector && doc.querySelector('#mine .armed'),
+  );
+  const isAdminDevicesBusy = () => Boolean(
+    doc.querySelector && doc.querySelector('#all-devices .armed'),
+  );
 
   const refreshOverview = () => renderOverview(doc, {
     me,
@@ -67,9 +89,16 @@ export function initPortal({
     await refreshPendingViews();
   };
 
-  const loadDirectory = async () => {
+  const loadDirectory = async ({ force = true } = {}) => {
     const sites = await api('GET', '/directory');
-    cachedSites = Array.isArray(sites) ? sites : [];
+    const list = Array.isArray(sites) ? sites : [];
+    const snap = JSON.stringify(list);
+    if (!force) {
+      if (snap === lastDirectoryJSON) return false;
+      if (isDirectoryBusy()) return false;
+    }
+    lastDirectoryJSON = snap;
+    cachedSites = list;
     renderDirectory(doc, cachedSites, {
       api,
       pressTwice,
@@ -84,13 +113,23 @@ export function initPortal({
     });
     refreshOverview();
     hostBuilderSection.refresh();
+    return true;
   };
 
-  const refreshMeAndDelete = () => api('GET', '/me').then(fresh => {
+  const refreshMeAndDelete = async ({ force = true } = {}) => {
+    const fresh = await api('GET', '/me');
+    const snap = JSON.stringify(fresh);
+    if (!force) {
+      if (snap === lastMeJSON) return false;
+      if (isMyDevicesBusy()) return false;
+    }
+    lastMeJSON = snap;
     me = fresh;
     renderProfile();
     renderPenDelete({ doc, api, navigate }, me);
-  });
+    refreshOverview();
+    return true;
+  };
 
   const deviceAdder = createDeviceLinkAdder({
     doc,
@@ -178,9 +217,81 @@ export function initPortal({
     },
   });
 
+  const refreshInBackground = async ({ respectGap = true } = {}) => {
+    if (!autoRefreshActive || autoRefreshInFlight) return;
+    if (doc.visibilityState === 'hidden') return;
+    if (me && me.billing && me.billing.state === 'renew_only') return;
+    const now = nowFn();
+    if (respectGap && lastAutoRefreshAt > 0 && now - lastAutoRefreshAt < autoRefreshMinGapMs) return;
+    autoRefreshInFlight = true;
+    lastAutoRefreshAt = now;
+    try {
+      const [dirRes, meRes] = await Promise.allSettled([
+        loadDirectory({ force: false }),
+        refreshMeAndDelete({ force: false }),
+      ]);
+      const changed = (dirRes.status === 'fulfilled' && dirRes.value)
+        || (meRes.status === 'fulfilled' && meRes.value);
+      if (changed && me && me.is_admin && !isAdminDevicesBusy()) {
+        await adminDevicesSection.load().catch(() => {});
+      }
+    } finally {
+      autoRefreshInFlight = false;
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (doc.visibilityState === 'visible') {
+      refreshInBackground({ respectGap: true });
+    }
+  };
+  const onWindowFocus = () => {
+    refreshInBackground({ respectGap: true });
+  };
+  const onPageHide = ev => {
+    if (!ev || !ev.persisted) destroy();
+  };
+  const onPageShow = ev => {
+    if (ev && ev.persisted) {
+      startAutoRefresh();
+      refreshInBackground({ respectGap: true });
+    }
+  };
+
+  const startAutoRefresh = () => {
+    if (autoRefreshActive) return;
+    autoRefreshActive = true;
+    lastAutoRefreshAt = nowFn();
+    if (doc.addEventListener) doc.addEventListener('visibilitychange', onVisibilityChange);
+    if (win && win.addEventListener) {
+      win.addEventListener('focus', onWindowFocus);
+      win.addEventListener('pagehide', onPageHide);
+      win.addEventListener('pageshow', onPageShow);
+    }
+    if (autoRefreshIntervalMs > 0) {
+      autoRefreshTimer = setIntervalFn(() => refreshInBackground({ respectGap: false }), autoRefreshIntervalMs);
+    }
+  };
+
+  const destroy = () => {
+    if (!autoRefreshActive) return;
+    autoRefreshActive = false;
+    if (autoRefreshTimer != null) {
+      clearIntervalFn(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    if (doc.removeEventListener) doc.removeEventListener('visibilitychange', onVisibilityChange);
+    if (win && win.removeEventListener) {
+      win.removeEventListener('focus', onWindowFocus);
+      win.removeEventListener('pagehide', onPageHide);
+      win.removeEventListener('pageshow', onPageShow);
+    }
+  };
+
   async function load() {
     try {
       me = await api('GET', '/me');
+      lastMeJSON = JSON.stringify(me);
       renderProfile();
       renderBillingBanner({ doc, api, navigate }, me, me.billing);
       renderPenDelete({ doc, api, navigate }, me);
@@ -189,6 +300,7 @@ export function initPortal({
       return;
     }
     if (me.billing && me.billing.state === 'renew_only') {
+      destroy();
       ['overview', 'overview-pen-code-badge', 'sites', 'mine', 'invite', 'herd', 'all-devices', 'audit', 'host'].forEach(id => {
         const s = $(id);
         if (s) s.hidden = true;
@@ -199,6 +311,7 @@ export function initPortal({
       $('sites').hidden = false;
       showErrorIn(doc, 'sites-err', e);
     });
+    startAutoRefresh();
     if (!me.devices) return; // a server
     if (me.can_invite) {
       $('invite').hidden = false;
@@ -226,7 +339,7 @@ export function initPortal({
     }
   }
 
-  return { load };
+  return { load, refreshInBackground, destroy };
 }
 
 if (typeof document !== 'undefined') {
