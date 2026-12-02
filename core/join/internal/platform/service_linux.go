@@ -2,6 +2,7 @@ package platform
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -44,6 +45,10 @@ func ShareServiceConfigured(c *state.ShareConfig) bool {
 	return err == nil
 }
 
+// systemctlRun is a test seam for verifying systemd --user unit ownership
+// isolation without touching a host's live user session.
+var systemctlRun = Run
+
 func systemctlBin() string {
 	if p := LinuxSystemTool("systemctl"); p != "" {
 		return p
@@ -52,12 +57,50 @@ func systemctlBin() string {
 }
 
 func haveUserSystemd() bool {
-	sc := LinuxSystemTool("systemctl")
+	sc := systemctlBin()
 	if sc == "" {
 		return false
 	}
-	_, err := Run(sc, "--user", "show-environment")
+	_, err := systemctlRun(sc, "--user", "show-environment")
 	return err == nil
+}
+
+// systemdUnitOwnership checks whether unit (loaded in systemd --user or on disk
+// at unitPath) belongs to dir. Only returns owned=true when the unit's
+// `agent <dir>` / `__share-run <dir>` argument matches dir (or exists at
+// unitPath without a conflicting dir), preventing an alternate-XDG_CONFIG_HOME
+// invocation from stopping another config base's live systemd user service.
+func systemdUnitOwnership(unit, unitPath, dir string) (owned bool, foreignDir string) {
+	if haveUserSystemd() {
+		sc := systemctlBin()
+		var loadedDir string
+		if fragOut, err := systemctlRun(sc, "--user", "show", "-p", "FragmentPath", "--value", unit); err == nil {
+			if fragPath := strings.TrimSpace(fragOut); fragPath != "" {
+				if b, rerr := os.ReadFile(fragPath); rerr == nil {
+					loadedDir = ParseSystemdUnitAgentDir(string(b))
+				}
+			}
+		}
+		if loadedDir == "" {
+			if execOut, err := systemctlRun(sc, "--user", "show", "-p", "ExecStart", "--value", unit); err == nil {
+				loadedDir = ParseSystemctlShowAgentDir(execOut)
+			}
+		}
+		if loadedDir != "" {
+			if fsutil.SameFilePath(loadedDir, dir) {
+				return true, ""
+			}
+			return false, loadedDir
+		}
+	}
+	if b, err := os.ReadFile(unitPath); err == nil {
+		unitDir := ParseSystemdUnitAgentDir(string(b))
+		if unitDir != "" && !fsutil.SameFilePath(unitDir, dir) {
+			return false, unitDir
+		}
+		return true, ""
+	}
+	return false, ""
 }
 
 // installSystemdUnit writes content atomically to path, reloads systemd --user,
@@ -68,23 +111,31 @@ func installSystemdUnit(unit, path, content string, removeOnFail bool) (string, 
 		return "", err
 	}
 	sc := systemctlBin()
-	_, _ = Run(sc, "--user", "daemon-reload")
-	out, err := Run(sc, "--user", "enable", "--now", unit)
+	_, _ = systemctlRun(sc, "--user", "daemon-reload")
+	out, err := systemctlRun(sc, "--user", "enable", "--now", unit)
 	if err != nil && removeOnFail {
 		_ = os.Remove(path)
-		_, _ = Run(sc, "--user", "daemon-reload")
+		_, _ = systemctlRun(sc, "--user", "daemon-reload")
 	}
 	return out, err
 }
 
 // StartAgentService runs the agent as a systemd user service where available,
-// otherwise as a plain background process. Stops any previous agent first.
+// otherwise as a plain background process. A --no-service join never stops or
+// rewrites user services.
 func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
+	if noService {
+		StopDetached(dir)
+		return StartDetached(bin, dir)
+	}
+	if owned, foreignDir := systemdUnitOwnership(UnitName(c.Zone), UnitPath(c.Zone), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s user service alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
+		StopDetached(dir)
+		return StartDetached(bin, dir)
+	}
 	StopAgent(dir, c)
-	if noService || !haveUserSystemd() {
-		if !noService {
-			emitNote(note, "no user service manager here; running in the background until restart")
-		}
+	if !haveUserSystemd() {
+		emitNote(note, "no user service manager here; running in the background until restart")
 		return StartDetached(bin, dir)
 	}
 	unit := RenderSystemdUnit(c.Zone, bin, dir)
@@ -100,6 +151,10 @@ func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, no
 
 func StartExistingBinary(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
 	if noService || !haveUserSystemd() {
+		return StartDetached(bin, dir)
+	}
+	if owned, foreignDir := systemdUnitOwnership(UnitName(c.Zone), UnitPath(c.Zone), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s user service alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
 		return StartDetached(bin, dir)
 	}
 	unit := RenderSystemdUnit(c.Zone, bin, dir)
@@ -120,7 +175,7 @@ func RewriteAgentService(bin, dir string, c *state.AgentConfig) error {
 		return err
 	}
 	if haveUserSystemd() {
-		_, _ = Run(systemctlBin(), "--user", "daemon-reload")
+		_, _ = systemctlRun(systemctlBin(), "--user", "daemon-reload")
 	}
 	return nil
 }
@@ -131,26 +186,41 @@ func RewriteShareService(bin, dir string, c *state.ShareConfig) error {
 		return err
 	}
 	if haveUserSystemd() {
-		_, _ = Run(systemctlBin(), "--user", "daemon-reload")
+		_, _ = systemctlRun(systemctlBin(), "--user", "daemon-reload")
 	}
 	return nil
 }
 
 func StopAgent(dir string, c *state.AgentConfig) {
-	if haveUserSystemd() {
-		sc := systemctlBin()
-		_, _ = Run(sc, "--user", "disable", "--now", UnitName(c.Zone))
-		_ = os.Remove(UnitPath(c.Zone))
-		_, _ = Run(sc, "--user", "daemon-reload")
+	unit := UnitName(c.Zone)
+	unitPath := UnitPath(c.Zone)
+	if owned, foreignDir := systemdUnitOwnership(unit, unitPath, dir); owned {
+		if haveUserSystemd() {
+			sc := systemctlBin()
+			_, _ = systemctlRun(sc, "--user", "disable", "--now", unit)
+			_ = os.Remove(unitPath)
+			_, _ = systemctlRun(sc, "--user", "daemon-reload")
+		} else {
+			_ = os.Remove(unitPath)
+		}
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s user service alone (belongs to %s)\n", c.Zone, foreignDir)
 	}
 	StopDetached(dir)
 }
 
 // StopAgentPreserveService stops the running pen agent WITHOUT removing or
-// disabling its systemd user unit file (used during updates).
+// disabling its systemd user unit file (used during updates). Only stops the
+// systemd user service if it belongs to dir.
 func StopAgentPreserveService(dir string, c *state.AgentConfig) {
-	if haveUserSystemd() {
-		_, _ = Run(systemctlBin(), "--user", "stop", UnitName(c.Zone))
+	unit := UnitName(c.Zone)
+	unitPath := UnitPath(c.Zone)
+	if owned, foreignDir := systemdUnitOwnership(unit, unitPath, dir); owned {
+		if haveUserSystemd() {
+			_, _ = systemctlRun(systemctlBin(), "--user", "stop", unit)
+		}
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s user service alone (belongs to %s)\n", c.Zone, foreignDir)
 	}
 	StopDetached(dir)
 }
@@ -259,6 +329,11 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 		pid, err := SpawnDetached(logPath, bin, "__share-run", dir)
 		return false, pid, err
 	}
+	if owned, foreignDir := systemdUnitOwnership(ShareUnitName(c), ShareUnitPath(c), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s share user service alone (belongs to %s); running in the background until restart", c.FQDN(), foreignDir)
+		pid, serr := SpawnDetached(logPath, bin, "__share-run", dir)
+		return false, pid, serr
+	}
 	unit := RenderShareSystemdUnit(c, bin, dir)
 	if out, err := installSystemdUnit(ShareUnitName(c), ShareUnitPath(c), unit, true); err != nil {
 		if out == "" {
@@ -278,15 +353,21 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 }
 
 func StopShareService(c *state.ShareConfig) {
+	unit := ShareUnitName(c)
 	path := ShareUnitPath(c)
-	if haveUserSystemd() {
-		sc := systemctlBin()
-		_, _ = Run(sc, "--user", "disable", "--now", ShareUnitName(c))
+	dir := state.ShareDir(c.Zone, c.Name)
+	if owned, foreignDir := systemdUnitOwnership(unit, path, dir); owned {
+		if haveUserSystemd() {
+			sc := systemctlBin()
+			_, _ = systemctlRun(sc, "--user", "disable", "--now", unit)
+			_ = os.Remove(path)
+			_, _ = systemctlRun(sc, "--user", "daemon-reload")
+			return
+		}
 		_ = os.Remove(path)
-		_, _ = Run(sc, "--user", "daemon-reload")
-		return
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s share user service alone (belongs to %s)\n", c.FQDN(), foreignDir)
 	}
-	_ = os.Remove(path)
 }
 
 func SetSystemProxy(c *state.AgentConfig, pens []*state.AgentConfig, _ func(string, ...any)) (string, bool, error) {
