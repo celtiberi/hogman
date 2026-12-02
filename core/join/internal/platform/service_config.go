@@ -3,7 +3,7 @@ package platform
 import (
 	"encoding/xml"
 	"io"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"hogman/join/internal/fsutil"
@@ -103,7 +103,7 @@ func serviceDirFromArgs(args []string) string {
 		if args[i] == "agent" || args[i] == "__share-run" {
 			d := strings.TrimSpace(args[i+1])
 			if d != "" {
-				return filepath.Clean(d)
+				return path.Clean(d)
 			}
 		}
 	}
@@ -251,7 +251,7 @@ func ParseSystemctlShowAgentDir(out string) string {
 		if vi := strings.Index(rest, verb); vi >= 0 {
 			d := strings.TrimSpace(rest[vi+len(verb):])
 			if d != "" {
-				return filepath.Clean(d)
+				return path.Clean(d)
 			}
 		}
 	}
