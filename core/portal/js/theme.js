@@ -39,7 +39,7 @@ export function applyWorkTheme(doc) {
   if ($('pen-code-title')) $('pen-code-title').textContent = 'Join code';
   if ($('pen-code-intro')) {
     $('pen-code-intro').textContent =
-      'Reusable code for onboarding a team or class. Off by default \u2014 open it during a session, then close it. Anyone who joins picks their own handle and gets a 15-minute setup window.';
+      'Reusable code for onboarding a team. Off by default \u2014 open it while staff join, then close it. Each person picks their own handle when they join.';
   }
   if ($('pen-code-open-btn')) $('pen-code-open-btn').textContent = 'Open join code';
   if ($('pen-code-qr')) $('pen-code-qr').setAttribute('alt', 'QR code for the join code');

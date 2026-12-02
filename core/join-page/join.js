@@ -481,8 +481,8 @@ export function initJoinPage({
     }
     $('what').textContent = isPenCode
       ? (isWork
-          ? 'Join this private network with a join code. You\'ll pick a handle and connect within 15 minutes.'
-          : 'Join this pen with a pen code. You\'ll pick a handle and connect within 15 minutes.')
+          ? 'Join this private network with a join code. Run the command below and pick a handle.'
+          : 'Join this pen with a pen code. Run the command below and pick a handle.')
       : kind === 'invite'
         ? (isWork ? 'You have been invited to join this private network. This link works once.' : 'You have been invited. This link works once.')
         : kind === 'share'
