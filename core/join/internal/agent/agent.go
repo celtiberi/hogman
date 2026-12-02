@@ -630,6 +630,10 @@ func CurrentHealthy(dir string, c *state.AgentConfig) bool {
 	return err == nil && st.Up
 }
 
+// ErrWaitTimeout is wrapped by WaitUpCtx when the deadline elapses before the
+// pen agent comes online (distinguishing slow reconnects from fatal start errors).
+var ErrWaitTimeout = errors.New("timed out waiting for pen connection")
+
 // WaitUp polls the agent's authenticated /status endpoint until it reports Up
 // or fails with a JoinError or timeout.
 func WaitUp(c *state.AgentConfig, d time.Duration) (*Status, error) {
@@ -639,12 +643,25 @@ func WaitUp(c *state.AgentConfig, d time.Duration) (*Status, error) {
 // WaitUpCtx polls the agent's authenticated /status endpoint until it reports
 // Up, fails fatally, ctx is cancelled, or d elapses.
 func WaitUpCtx(ctx context.Context, c *state.AgentConfig, d time.Duration) (*Status, error) {
+	return WaitUpWithProgress(ctx, c, d, nil)
+}
+
+// WaitUpWithProgress behaves like WaitUpCtx and invokes onPoll (when non-nil)
+// after each status probe so interactive callers can update progress text.
+func WaitUpWithProgress(ctx context.Context, c *state.AgentConfig, d time.Duration, onPoll func(*Status)) (*Status, error) {
 	deadline := time.Now().Add(d)
 	lastStatusErr := ""
 	for {
 		st, err := State(c)
 		if err == nil && st.Up {
 			return st, nil
+		}
+		if onPoll != nil {
+			if err == nil {
+				onPoll(st)
+			} else {
+				onPoll(nil)
+			}
 		}
 		if err == nil && st.Error != "" {
 			// Only abort immediately on a fatal startup error (!Enrolled, e.g.
@@ -662,9 +679,9 @@ func WaitUpCtx(ctx context.Context, c *state.AgentConfig, d time.Duration) (*Sta
 		}
 		if time.Now().After(deadline) {
 			if lastStatusErr != "" {
-				return nil, link.Errorf("enrolled on %s, but the pen connection did not come up within %s (last status: %s).\n  Saved credentials were kept so this device is not orphaned; re-run hogman to retry, or run 'hogman leave %s' to remove it.\n  Log: %s", c.Zone, d, lastStatusErr, c.Zone, filepath.Join(state.StateDir(c.Zone), "agent.log"))
+				return nil, link.WrapErrorf(ErrWaitTimeout, "enrolled on %s, but the pen connection did not come up within %s (last status: %s).\n  Saved credentials were kept so this device is not orphaned; re-run hogman to retry, or run 'hogman leave %s' to remove it.\n  Log: %s", c.Zone, d, lastStatusErr, c.Zone, filepath.Join(state.StateDir(c.Zone), "agent.log"))
 			}
-			return nil, link.Errorf("the pen connection did not come up within %s. Log: %s", d, filepath.Join(state.StateDir(c.Zone), "agent.log"))
+			return nil, link.WrapErrorf(ErrWaitTimeout, "the pen connection did not come up within %s. Log: %s", d, filepath.Join(state.StateDir(c.Zone), "agent.log"))
 		}
 		select {
 		case <-ctx.Done():

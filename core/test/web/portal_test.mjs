@@ -16,6 +16,7 @@ import {
 } from '../../portal/js/dom.js';
 import { createHostBuilderSection } from '../../portal/js/host_builder.js';
 import { createAuditSection, createHerdSection, createPenCodeSection } from '../../portal/js/members.js';
+import { initPortal } from '../../portal/portal.js';
 
 class FakeClassList {
   constructor() {
@@ -56,6 +57,8 @@ class FakeNode {
     this.onsubmit = null;
   }
   setAttribute() {}
+  addEventListener() {}
+  removeEventListener() {}
   remove() { this.isConnected = false; }
   append(...nodes) {
     this.children.push(...nodes);
@@ -1055,4 +1058,130 @@ test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle,
   assert.equal(tags[1].className, 'tag warn');
   assert.equal(tags[2].textContent, 'failed pen-code burst');
   assert.equal(tags[2].className, 'tag warn');
+});
+
+test('initPortal auto-refreshes directory on focus/visibility and poll without clobbering active edits', async () => {
+  const byId = {};
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let dirBusy = false;
+  const doc = {
+    visibilityState: 'visible',
+    documentElement: { dataset: {} },
+    getElementById: id => (byId[id] ||= new FakeNode('div', id)),
+    createElement: tag => new FakeNode(tag),
+    createTextNode: text => ({ textContent: String(text) }),
+    querySelectorAll: () => [],
+    querySelector: sel => (dirBusy && sel.includes('#directory') ? { busy: true } : null),
+    addEventListener: (ev, fn) => docListeners.set(ev, fn),
+    removeEventListener: ev => docListeners.delete(ev),
+  };
+  const win = {
+    addEventListener: (ev, fn) => winListeners.set(ev, fn),
+    removeEventListener: ev => winListeners.delete(ev),
+  };
+
+  let now = 10000;
+  let intervalFn = null;
+  let clearedId = null;
+  let dirRenderCount = 0;
+  const directoryNode = doc.getElementById('directory');
+  const origReplace = directoryNode.replaceChildren.bind(directoryNode);
+  directoryNode.replaceChildren = (...args) => {
+    dirRenderCount++;
+    return origReplace(...args);
+  };
+
+  let sitesResp = [
+    { name: 'blog.bobo.pens.example.com', short_name: 'blog', member: 'alice', online: true, can_manage: true },
+  ];
+  const meResp = {
+    zone: 'bobo.pens.example.com',
+    member: { id: 1, handle: 'alice' },
+    this_device: { id: 1, name: 'laptop', kind: 'personal' },
+    devices: [{ id: 1, name: 'laptop', kind: 'personal' }],
+    is_admin: false,
+    can_invite: false,
+    network: { theme: 'personal' },
+  };
+  const fetches = [];
+  const fetchFn = async url => {
+    fetches.push(url);
+    const body = url === '/api/directory' ? sitesResp : meResp;
+    return { ok: true, status: 200, async json() { return body; } };
+  };
+
+  const portal = initPortal({
+    doc,
+    win,
+    fetchFn,
+    clipboard: { writeText: async () => {} },
+    navigate: () => {},
+    setIntervalFn: fn => { intervalFn = fn; return 42; },
+    clearIntervalFn: id => { clearedId = id; },
+    nowFn: () => now,
+    autoRefreshIntervalMs: 15000,
+    autoRefreshMinGapMs: 2000,
+  });
+
+  await portal.load();
+  // Allow initial non-awaited loadDirectory() microtasks to settle.
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(byId.directory.children.length, 1);
+  assert.equal(dirRenderCount, 1);
+  assert.equal(typeof intervalFn, 'function');
+
+  // Unchanged poll tick does not re-render #directory DOM.
+  now += 15000;
+  await intervalFn();
+  assert.equal(dirRenderCount, 1, 'unchanged directory should not re-render DOM');
+
+  // New site added from another computer appears automatically on tab focus.
+  sitesResp = [
+    ...sitesResp,
+    { name: 'photos.bobo.pens.example.com', short_name: 'photos', member: 'alice', online: true, can_manage: true },
+  ];
+  now += 5000;
+  winListeners.get('focus')();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(byId.directory.children.length, 2);
+  assert.equal(dirRenderCount, 2);
+
+  // Hidden tab skips background poll completely.
+  const fetchesBeforeHidden = fetches.length;
+  doc.visibilityState = 'hidden';
+  await intervalFn();
+  assert.equal(fetches.length, fetchesBeforeHidden, 'hidden tab must not poll');
+
+  // Active inline editor / armed Remove defers background re-render until finished.
+  sitesResp = [
+    ...sitesResp,
+    { name: 'notes.bobo.pens.example.com', short_name: 'notes', member: 'alice', online: true, can_manage: true },
+  ];
+  doc.visibilityState = 'visible';
+  dirBusy = true;
+  now += 5000;
+  docListeners.get('visibilitychange')();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(byId.directory.children.length, 2, 'must not clobber active inline edit');
+  assert.equal(dirRenderCount, 2);
+
+  // Once editing ends, the next tick picks up the deferred change immediately.
+  dirBusy = false;
+  await intervalFn();
+  assert.equal(byId.directory.children.length, 3);
+  assert.equal(dirRenderCount, 3);
+
+  portal.destroy();
+  assert.equal(clearedId, 42);
+  assert.equal(docListeners.size, 0);
+  assert.equal(winListeners.size, 0);
+});
+
+test('portal copy avoids hardware brand lists', () => {
+  const brandRe = /\b(Mac mini|Raspberry Pi|mini PC|NAS)\b/i;
+  for (const rel of ['../../portal/index.html', '../../portal/js/theme.js', '../../portal/js/host_builder.js']) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(brandRe.test(src), false, `${rel} should not list specific hardware brands`);
+  }
 });

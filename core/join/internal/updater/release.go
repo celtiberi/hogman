@@ -22,6 +22,7 @@ import (
 
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
+	"hogman/join/internal/nativehost"
 	"hogman/join/internal/penapi"
 	"hogman/join/internal/state"
 )
@@ -249,6 +250,33 @@ func DigestEqualHex(a, b string) bool {
 }
 
 func DownloadVerifiedBinaryURL(client *http.Client, urlStr, binName, wantHex, tmpDir string) (string, error) {
+	return DownloadVerifiedBinaryURLWithProgress(client, urlStr, binName, wantHex, tmpDir, nil)
+}
+
+type progressReader struct {
+	r        io.Reader
+	total    int64
+	read     int64
+	lastEmit time.Time
+	cb       func(done, total int64)
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.read += int64(n)
+	}
+	if p.cb != nil && p.read > 0 {
+		now := time.Now()
+		if err == io.EOF || (n > 0 && (p.lastEmit.IsZero() || now.Sub(p.lastEmit) >= 100*time.Millisecond)) {
+			p.lastEmit = now
+			p.cb(p.read, p.total)
+		}
+	}
+	return n, err
+}
+
+func DownloadVerifiedBinaryURLWithProgress(client *http.Client, urlStr, binName, wantHex, tmpDir string, onProgress func(done, total int64)) (string, error) {
 	resp, err := client.Get(urlStr)
 	if err != nil {
 		return "", link.Errorf("failed downloading %s: %v", urlStr, err)
@@ -271,7 +299,11 @@ func DownloadVerifiedBinaryURL(client *http.Client, urlStr, binName, wantHex, tm
 	}()
 
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxBinaryBytes+1))
+	var body io.Reader = io.LimitReader(resp.Body, maxBinaryBytes+1)
+	if onProgress != nil {
+		body = &progressReader{r: body, total: resp.ContentLength, cb: onProgress}
+	}
+	n, err := io.Copy(io.MultiWriter(f, h), body)
 	if err != nil {
 		return "", link.Errorf("failed downloading %s: %v", binName, err)
 	}
@@ -481,7 +513,9 @@ func CompareReleaseVersions(a, b string) (int, bool) {
 // EnsureCanonicalBinary ensures the single canonical managed binary under
 // <configBase>/bin/hogman is up to date atomically, while refusing to let an
 // older CLI binary silently downgrade a newer canonical binary shared by other
-// pens on this computer.
+// pens on this computer. When the canonical binary changes on disk, any
+// running hogman-native-host processes for configBase are restarted so open
+// browser extensions pick up the new binary immediately.
 func EnsureCanonicalBinary(configBase, currentVersion string, note func(string, ...any)) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -495,6 +529,11 @@ func EnsureCanonicalBinary(configBase, currentVersion string, note func(string, 
 		return dst, nil
 	}
 	if _, err := os.Stat(dst); err == nil {
+		if selfHash, errS := fsutil.FileSHA256(self); errS == nil && selfHash != "" {
+			if dstHash, errD := fsutil.FileSHA256(dst); errD == nil && DigestEqualHex(selfHash, dstHash) {
+				return dst, nil
+			}
+		}
 		if existingVer := QueryBinaryVersion(dst); existingVer != "" {
 			if cmp, ok := CompareReleaseVersions(existingVer, currentVersion); ok && cmp > 0 {
 				if note != nil {
@@ -506,6 +545,16 @@ func EnsureCanonicalBinary(configBase, currentVersion string, note func(string, 
 	}
 	if err := fsutil.CopyExecutableAtomic(self, dst); err != nil {
 		return "", err
+	}
+	// On Windows hogman-native-host.exe is a separate copy (not a symlink); keep
+	// an existing native-host binary in sync whenever the canonical binary updates.
+	if nhBin := nativehost.BinaryPath(configBase); !fsutil.SameFilePath(dst, nhBin) {
+		if _, err := os.Lstat(nhBin); err == nil {
+			_ = nativehost.InstallBinary(dst, nhBin)
+		}
+	}
+	if n := nativehost.RestartRunning(configBase); n > 0 && note != nil {
+		note("restarted browser extension host to use updated hogman")
 	}
 	return dst, nil
 }

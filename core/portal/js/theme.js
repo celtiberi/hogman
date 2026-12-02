@@ -27,7 +27,7 @@ export function applyWorkTheme(doc) {
   }
   if ($('device-card-host-tip')) {
     $('device-card-host-tip').replaceChildren(
-      doc.createTextNode('Want to bridge equipment from a Raspberry Pi or mini PC instead? Use '),
+      doc.createTextNode('Want to bridge equipment from an on-site computer instead? Use '),
       Object.assign(doc.createElement('a'), {
         href: '#host',
         textContent: 'Add a site or bridge',

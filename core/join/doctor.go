@@ -156,6 +156,17 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 	checks := make([]doctorCheck, 0, len(pens))
 	for _, p := range pens {
 		switch {
+		case p.Squatted && p.LegacyAgent():
+			port := p.ConfiguredPort()
+			if port == 0 {
+				port = p.Port
+			}
+			checks = append(checks, doctorCheck{
+				Name:   "pen:" + p.Zone,
+				Status: "fail",
+				Detail: fmt.Sprintf("running an old hogman version on 127.0.0.1:%d — run '%s update'", port, cliBinaryName()),
+				Fix:    cliBinaryName() + " update",
+			})
 		case p.Squatted:
 			port := p.ConfiguredPort()
 			if port == 0 {
@@ -336,9 +347,14 @@ func doctorCheckExtension(configBase string, sys platform.SystemProxyState) (doc
 
 func doctorCmd(o options, u *ui.UI) error {
 	exePath, _ := fsutil.ResolvedExePath()
+	var sp *ui.Spinner
+	if !o.jsonOut {
+		sp = u.Spin("Running diagnostics")
+	}
 	rep := runDoctorWithProbe(state.ConfigBase(), state.SharesBase(), exePath, func(cfg *state.AgentConfig) penapi.PenStatus {
 		return penapi.ProbePenStatus(cfg.LoginServer, o.controlCA, cfg.ControlCA, 3*time.Second)
 	})
+	sp.Stop()
 	if o.jsonOut {
 		return u.WriteJSON(rep)
 	}

@@ -34,34 +34,127 @@ func ShareServiceConfigured(c *state.ShareConfig) bool {
 	return err == nil
 }
 
+// launchctlRun and launchctlSleep are hooks overridden in tests to exercise
+// bootout polling and bootstrap error-5 retry behavior deterministically.
+var (
+	launchctlRun   = Run
+	launchctlSleep = time.Sleep
+)
+
+const (
+	bootoutPollInterval = 100 * time.Millisecond
+	bootoutPollAttempts = 30 // up to 3s for launchd async teardown
+	bootstrapMaxTries   = 5
+)
+
+func ConfiguredAgentBinary(zone string) string {
+	b, err := os.ReadFile(LaunchPlistPath(zone))
+	if err != nil {
+		return ""
+	}
+	return ParseLaunchPlistProgram(string(b))
+}
+
+// bootoutLaunchAgent unloads domain/label and waits (bounded) for launchd to
+// finish removing the job before a subsequent bootstrap runs, avoiding the
+// macOS async bootout -> immediate bootstrap error 5 race.
+func bootoutLaunchAgent(domain, label string) {
+	target := domain + "/" + label
+	_, _ = launchctlRun("/bin/launchctl", "bootout", target)
+	for i := 0; i < bootoutPollAttempts; i++ {
+		if _, err := launchctlRun("/bin/launchctl", "print", target); err != nil {
+			return
+		}
+		launchctlSleep(bootoutPollInterval)
+	}
+}
+
 // installLaunchAgent writes plist atomically and loads it into the current
-// user's launchd GUI domain, removing the plist if bootstrap fails.
-func installLaunchAgent(label, path, plist string) (string, error) {
+// user's launchd GUI domain. Only removes the plist on failure when removeOnFail
+// is true (fresh joins); updates keep the plist on disk so transient launchd
+// errors or SSH sessions never delete an installed login item.
+func installLaunchAgent(label, path, plist string, removeOnFail bool) (string, error) {
 	if err := fsutil.WriteFileAtomic(path, []byte(plist), 0o644); err != nil {
 		return "", err
 	}
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	_, _ = Run("/bin/launchctl", "bootout", domain+"/"+label)
-	out, err := Run("/bin/launchctl", "bootstrap", domain, path)
-	if err != nil {
-		_ = os.Remove(path)
-		return out, err
+	bootoutLaunchAgent(domain, label)
+	var out string
+	var err error
+	for attempt := 0; attempt < bootstrapMaxTries; attempt++ {
+		out, err = launchctlRun("/bin/launchctl", "bootstrap", domain, path)
+		if err == nil {
+			return out, nil
+		}
+		if attempt+1 < bootstrapMaxTries {
+			launchctlSleep(time.Duration(attempt+1) * 200 * time.Millisecond)
+		}
 	}
-	return out, nil
+	if removeOnFail {
+		_ = os.Remove(path)
+	}
+	return out, err
+}
+
+// launchAgentOwnership checks whether the LaunchAgent label in domain (or on
+// disk at plistPath) belongs to dir. It returns:
+//   - owned=true when the loaded job or plist belongs to dir (safe to stop/replace)
+//   - owned=false, foreignDir!="" when a loaded job or plist belongs to a
+//     DIFFERENT config directory (must leave it alone!)
+//   - owned=false, foreignDir=="" when no loaded job or plist exists
+func launchAgentOwnership(domain, label, plistPath, dir string) (owned bool, foreignDir string) {
+	if out, err := launchctlRun("/bin/launchctl", "print", domain+"/"+label); err == nil {
+		loadedDir := ParseLaunchctlPrintAgentDir(out)
+		if loadedDir == "" {
+			if loadedPath := ParseLaunchctlPrintPath(out); loadedPath != "" {
+				if b, rerr := os.ReadFile(loadedPath); rerr == nil {
+					loadedDir = ParseLaunchPlistAgentDir(string(b))
+				}
+			}
+		}
+		if loadedDir != "" {
+			if fsutil.SameFilePath(loadedDir, dir) {
+				return true, ""
+			}
+			return false, loadedDir
+		}
+		// Loaded job without a parseable dir argument: only claim ownership if
+		// its plist lives under the current $HOME.
+		if _, serr := os.Stat(plistPath); serr == nil {
+			return true, ""
+		}
+		return false, ""
+	}
+	if b, err := os.ReadFile(plistPath); err == nil {
+		plistDir := ParseLaunchPlistAgentDir(string(b))
+		if plistDir != "" && !fsutil.SameFilePath(plistDir, dir) {
+			return false, plistDir
+		}
+		return true, ""
+	}
+	return false, ""
 }
 
 // StartAgentService runs the agent as a per-user LaunchAgent (or detached when
-// noService is true or launchd has no desktop session). Stops any previous agent first.
+// noService is true or launchd has no desktop session). A --no-service join
+// never stops or rewrites login services.
 func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
-	StopAgent(dir, c)
 	if noService {
+		StopDetached(dir)
 		return StartDetached(bin, dir)
 	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	if owned, foreignDir := launchAgentOwnership(domain, LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s login item alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
+		StopDetached(dir)
+		return StartDetached(bin, dir)
+	}
+	StopAgent(dir, c)
 	plist, err := RenderLaunchPlist(LaunchLabel(c.Zone), bin, dir, filepath.Join(dir, "agent.log"))
 	if err != nil {
 		return err
 	}
-	if out, err := installLaunchAgent(LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), plist); err != nil {
+	if out, err := installLaunchAgent(LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), plist, true); err != nil {
 		if out == "" {
 			return err
 		}
@@ -78,12 +171,17 @@ func StartExistingBinary(bin, dir string, c *state.AgentConfig, noService bool, 
 	if noService {
 		return StartDetached(bin, dir)
 	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	if owned, foreignDir := launchAgentOwnership(domain, LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s login item alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
+		return StartDetached(bin, dir)
+	}
 	plist, err := RenderLaunchPlist(LaunchLabel(c.Zone), bin, dir, filepath.Join(dir, "agent.log"))
 	if err != nil {
 		emitNote(note, "could not render login item for %s (%v); running in the background until restart", c.Zone, err)
 		return StartDetached(bin, dir)
 	}
-	if out, err := installLaunchAgent(LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), plist); err != nil {
+	if out, err := installLaunchAgent(LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), plist, false); err != nil {
 		if out != "" {
 			emitNote(note, "could not register login item for %s (%s); running in the background until restart", c.Zone, link.SingleLine(out))
 		} else {
@@ -110,27 +208,50 @@ func RewriteShareService(bin, dir string, c *state.ShareConfig) error {
 	return fsutil.WriteFileAtomic(SharePlistPath(c), []byte(plist), 0o644)
 }
 
+// StopAgent unloads the pen's LaunchAgent, removes its plist, and stops any
+// running agent process. Only touches the LaunchAgent if it belongs to dir so
+// an alternate-HOME invocation never disrupts another config base's live agent.
 func StopAgent(dir string, c *state.AgentConfig) {
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	_, _ = Run("/bin/launchctl", "bootout", domain+"/"+LaunchLabel(c.Zone))
-	_ = os.Remove(LaunchPlistPath(c.Zone))
+	label := LaunchLabel(c.Zone)
+	plistPath := LaunchPlistPath(c.Zone)
+	if owned, foreignDir := launchAgentOwnership(domain, label, plistPath, dir); owned {
+		bootoutLaunchAgent(domain, label)
+		_ = os.Remove(plistPath)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s login item alone (belongs to %s)\n", c.Zone, foreignDir)
+	}
 	StopDetached(dir)
 }
 
-// StopOrphanAgentForDir finds and stops any hogman or legacy hogman-join agent
-// process owned by our UID running `agent <dir>` even if agent.pid is missing
-// or stale.
-func StopOrphanAgentForDir(dir string) {
+// StopAgentPreserveService stops the running pen agent and unloads it from
+// launchd WITHOUT removing its LaunchAgent plist (used during updates so a
+// failed or interrupted restart never deletes an installed pen's job file).
+// Only unloads the LaunchAgent if it belongs to dir.
+func StopAgentPreserveService(dir string, c *state.AgentConfig) {
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	label := LaunchLabel(c.Zone)
+	plistPath := LaunchPlistPath(c.Zone)
+	if owned, foreignDir := launchAgentOwnership(domain, label, plistPath, dir); owned {
+		bootoutLaunchAgent(domain, label)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s login item alone (belongs to %s)\n", c.Zone, foreignDir)
+	}
+	StopDetached(dir)
+}
+
+func orphanAgentPIDsForDir(dir string) []int {
 	cleanDir := filepath.Clean(dir)
 	if cleanDir == "" || cleanDir == "." || cleanDir == "/" {
-		return
+		return nil
 	}
 	out, err := Run("/bin/ps", "-u", strconv.Itoa(os.Getuid()), "-o", "pid=,args=")
 	if err != nil {
-		return
+		return nil
 	}
 	myPID := os.Getpid()
 	needle := " agent " + cleanDir
+	var pids []int
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -157,6 +278,25 @@ func StopOrphanAgentForDir(dir string) {
 		if !strings.HasPrefix(exeBase, "hogman") {
 			continue
 		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// HasLiveAgentForDir reports whether any hogman or legacy hogman-join agent
+// process owned by our UID is currently running for dir.
+func HasLiveAgentForDir(dir string) bool {
+	if pid, _ := ReadLiveHogmanPID(filepath.Join(dir, "agent.pid")); pid > 0 {
+		return true
+	}
+	return len(orphanAgentPIDsForDir(dir)) > 0
+}
+
+// StopOrphanAgentForDir finds and stops any hogman or legacy hogman-join agent
+// process owned by our UID running `agent <dir>` even if agent.pid is missing
+// or stale.
+func StopOrphanAgentForDir(dir string) {
+	for _, pid := range orphanAgentPIDsForDir(dir) {
 		StopProcess(pid, 3*time.Second)
 	}
 }
@@ -167,11 +307,18 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 		pid, err := SpawnDetached(logPath, bin, "__share-run", dir)
 		return false, pid, err
 	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	if owned, foreignDir := launchAgentOwnership(domain, ShareLaunchLabel(c), SharePlistPath(c), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s share login item alone (belongs to %s); running in the background until restart", c.FQDN(), foreignDir)
+		pid, serr := SpawnDetached(logPath, bin, "__share-run", dir)
+		return false, pid, serr
+	}
+	existed := ShareServiceConfigured(c)
 	plist, err := RenderShareLaunchPlist(c, bin, dir)
 	if err != nil {
 		return false, 0, err
 	}
-	if out, err := installLaunchAgent(ShareLaunchLabel(c), SharePlistPath(c), plist); err != nil {
+	if out, err := installLaunchAgent(ShareLaunchLabel(c), SharePlistPath(c), plist, !existed); err != nil {
 		if out == "" {
 			return false, 0, err
 		}
@@ -185,8 +332,15 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 
 func StopShareService(c *state.ShareConfig) {
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	_, _ = Run("/bin/launchctl", "bootout", domain+"/"+ShareLaunchLabel(c))
-	_ = os.Remove(SharePlistPath(c))
+	label := ShareLaunchLabel(c)
+	plistPath := SharePlistPath(c)
+	dir := state.ShareDir(c.Zone, c.Name)
+	if owned, foreignDir := launchAgentOwnership(domain, label, plistPath, dir); owned {
+		bootoutLaunchAgent(domain, label)
+		_ = os.Remove(plistPath)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s share login item alone (belongs to %s)\n", c.FQDN(), foreignDir)
+	}
 }
 
 // networkServices lists the Mac's enabled network services (Wi-Fi, Ethernet...).

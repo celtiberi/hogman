@@ -72,7 +72,9 @@ func join(raw string, o options, u *ui.UI) error {
 	}
 
 	u.Step("Checking the network at %s", l.Host)
+	checkSpin := u.Spin("Checking %s", l.Host)
 	n, err := penapi.FetchNetwork(client, l.Host)
+	checkSpin.Stop()
 	if err != nil {
 		return err
 	}
@@ -129,7 +131,9 @@ func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u 
 			handle = ""
 			continue
 		}
+		redeemSpin := u.Spin("Redeeming %s", kindLabel)
 		en, err := penapi.Redeem(c, l.Host, l.InviteToken, handle)
+		redeemSpin.Stop()
 		var re *penapi.RedeemError
 		if errors.As(err, &re) {
 			isHandleTaken := re.Status == 409 && (re.Code == "handle_taken" || (re.Code == "" && strings.Contains(strings.ToLower(re.Msg), "is taken")))

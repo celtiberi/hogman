@@ -4,6 +4,8 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -192,5 +194,246 @@ func TestDarwinStopOrphanAgentForDir(t *testing.T) {
 
 	if err := otherCmd.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("StopOrphanAgentForDir unexpectedly stopped unrelated child pid %d: %v", otherCmd.Process.Pid, err)
+	}
+}
+
+func TestDarwinBootoutPollsAndBootstrapRetriesError5(t *testing.T) {
+	origRun := launchctlRun
+	origSleep := launchctlSleep
+	t.Cleanup(func() {
+		launchctlRun = origRun
+		launchctlSleep = origSleep
+	})
+
+	var calls []string
+	printChecks := 0
+	bootstrapTries := 0
+	launchctlSleep = func(time.Duration) {}
+	launchctlRun = func(name string, args ...string) (string, error) {
+		if len(args) == 0 {
+			return "", errors.New("unexpected empty args")
+		}
+		calls = append(calls, args[0])
+		switch args[0] {
+		case "bootout":
+			return "", nil
+		case "print":
+			printChecks++
+			if printChecks < 3 {
+				return "job still tearing down", nil
+			}
+			return "", errors.New("Could not find service")
+		case "bootstrap":
+			bootstrapTries++
+			if bootstrapTries < 3 {
+				return "Bootstrap failed: 5: Input/output error", errors.New("exit status 5")
+			}
+			return "", nil
+		default:
+			return "", errors.New("unexpected launchctl subcommand")
+		}
+	}
+
+	dir := t.TempDir()
+	plistPath := filepath.Join(dir, "network.hogman.demo.plist")
+	plist := "<plist version=\"1.0\"><dict></dict></plist>"
+
+	if _, err := installLaunchAgent("network.hogman.demo", plistPath, plist, false); err != nil {
+		t.Fatalf("installLaunchAgent should succeed after error-5 retries, got: %v", err)
+	}
+	if printChecks != 3 {
+		t.Fatalf("expected 3 launchctl print polls before bootstrap, got %d (calls=%v)", printChecks, calls)
+	}
+	if bootstrapTries != 3 {
+		t.Fatalf("expected 3 bootstrap attempts, got %d", bootstrapTries)
+	}
+	if _, err := os.Stat(plistPath); err != nil {
+		t.Fatalf("plist missing after successful install: %v", err)
+	}
+}
+
+func TestDarwinInstallLaunchAgentPreservesPlistOnUpdateFailure(t *testing.T) {
+	origRun := launchctlRun
+	origSleep := launchctlSleep
+	t.Cleanup(func() {
+		launchctlRun = origRun
+		launchctlSleep = origSleep
+	})
+	launchctlSleep = func(time.Duration) {}
+	launchctlRun = func(_ string, args ...string) (string, error) {
+		switch args[0] {
+		case "bootout":
+			return "", nil
+		case "print":
+			return "", errors.New("not found")
+		case "bootstrap":
+			return "Bootstrap failed: 5: Input/output error", errors.New("exit status 5")
+		default:
+			return "", nil
+		}
+	}
+
+	dir := t.TempDir()
+	keepPath := filepath.Join(dir, "keep.plist")
+	if _, err := installLaunchAgent("network.hogman.keep", keepPath, "<plist/>", false); err == nil {
+		t.Fatal("expected error when all bootstrap attempts fail")
+	}
+	if _, err := os.Stat(keepPath); err != nil {
+		t.Fatalf("update install (removeOnFail=false) deleted plist on bootstrap failure: %v", err)
+	}
+
+	rmPath := filepath.Join(dir, "remove.plist")
+	if _, err := installLaunchAgent("network.hogman.rm", rmPath, "<plist/>", true); err == nil {
+		t.Fatal("expected error when all bootstrap attempts fail")
+	}
+	if _, err := os.Stat(rmPath); !os.IsNotExist(err) {
+		t.Fatalf("fresh install (removeOnFail=true) should remove plist on bootstrap failure (err=%v)", err)
+	}
+}
+
+func TestDarwinStopAgentPreserveServiceKeepsPlist(t *testing.T) {
+	origRun := launchctlRun
+	origSleep := launchctlSleep
+	t.Cleanup(func() {
+		launchctlRun = origRun
+		launchctlSleep = origSleep
+	})
+	bootoutSeen := false
+	launchctlSleep = func(time.Duration) {}
+	launchctlRun = func(_ string, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "bootout" {
+			bootoutSeen = true
+			return "", nil
+		}
+		return "", errors.New("not found")
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	zone := "cabin.pens.hogman.network"
+	penDir := filepath.Join(home, "pen")
+	if err := os.MkdirAll(penDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &state.AgentConfig{Zone: zone}
+	if err := RewriteAgentService("/opt/hogman/bin/hogman", penDir, cfg); err != nil {
+		t.Fatalf("RewriteAgentService: %v", err)
+	}
+	plistPath := LaunchPlistPath(zone)
+	if _, err := os.Stat(plistPath); err != nil {
+		t.Fatalf("expected plist at %s: %v", plistPath, err)
+	}
+
+	StopAgentPreserveService(penDir, cfg)
+	if !bootoutSeen {
+		t.Fatal("expected StopAgentPreserveService to call launchctl bootout")
+	}
+	if _, err := os.Stat(plistPath); err != nil {
+		t.Fatalf("StopAgentPreserveService deleted plist %s: %v", plistPath, err)
+	}
+	if got := ConfiguredAgentBinary(zone); got != "/opt/hogman/bin/hogman" {
+		t.Fatalf("ConfiguredAgentBinary = %q, want /opt/hogman/bin/hogman", got)
+	}
+}
+
+func TestDarwinTwoConfigBasesSameZoneIsolation(t *testing.T) {
+	origRun := launchctlRun
+	origSleep := launchctlSleep
+	t.Cleanup(func() {
+		launchctlRun = origRun
+		launchctlSleep = origSleep
+	})
+	launchctlSleep = func(time.Duration) {}
+
+	zone := "cabin.pens.hogman.network"
+	homeA := t.TempDir()
+	homeB := t.TempDir()
+	dirA := filepath.Join(homeA, "Library", "Application Support", "hogman", zone)
+	dirB := filepath.Join(homeB, "Library", "Application Support", "hogman", zone)
+	for _, d := range []string{dirA, dirB} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &state.AgentConfig{Zone: zone}
+
+	// Install homeA's plist and simulate it loaded in gui/<uid>.
+	t.Setenv("HOME", homeA)
+	if err := RewriteAgentService("/opt/hogman/bin/hogman", dirA, cfg); err != nil {
+		t.Fatalf("RewriteAgentService(homeA): %v", err)
+	}
+	plistA := LaunchPlistPath(zone)
+	loaded := true
+	bootoutCalls := 0
+	bootstrapCalls := 0
+	launchctlRun = func(_ string, args ...string) (string, error) {
+		if len(args) == 0 {
+			return "", errors.New("empty")
+		}
+		switch args[0] {
+		case "print":
+			if !loaded {
+				return "", errors.New("Could not find service")
+			}
+			return "gui/501/" + LaunchLabel(zone) + " = {\n\tpath = " + plistA + "\n\targuments = {\n\t\t/opt/hogman/bin/hogman\n\t\tagent\n\t\t" + dirA + "\n\t}\n}\n", nil
+		case "bootout":
+			bootoutCalls++
+			loaded = false
+			return "", nil
+		case "bootstrap":
+			bootstrapCalls++
+			loaded = true
+			return "", nil
+		default:
+			return "", nil
+		}
+	}
+
+	// Switch to alternate config base homeB for the SAME zone.
+	t.Setenv("HOME", homeB)
+	binStub := filepath.Join(homeB, "hogman-stub")
+	if err := os.WriteFile(binStub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. --no-service join in homeB must NEVER bootout or rewrite homeA's LaunchAgent.
+	if err := StartAgentService(binStub, dirB, cfg, true, nil); err != nil {
+		t.Fatalf("StartAgentService(noService=true, dirB): %v", err)
+	}
+	if bootoutCalls != 0 || bootstrapCalls != 0 || !loaded {
+		t.Fatalf("noService=true touched foreign LaunchAgent: bootout=%d bootstrap=%d loaded=%v", bootoutCalls, bootstrapCalls, loaded)
+	}
+
+	// 2. Even noService=false join in homeB must detect foreign owner, note why, and leave homeA alone.
+	var notes []string
+	noteFn := func(f string, a ...any) { notes = append(notes, fmt.Sprintf(f, a...)) }
+	if err := StartAgentService(binStub, dirB, cfg, false, noteFn); err != nil {
+		t.Fatalf("StartAgentService(noService=false, dirB): %v", err)
+	}
+	if bootoutCalls != 0 || bootstrapCalls != 0 || !loaded {
+		t.Fatalf("foreign config base clobbered homeA LaunchAgent: bootout=%d bootstrap=%d loaded=%v", bootoutCalls, bootstrapCalls, loaded)
+	}
+	if len(notes) == 0 || !strings.Contains(strings.Join(notes, "\n"), dirA) {
+		t.Fatalf("expected note explaining why homeA LaunchAgent was left alone, got: %v", notes)
+	}
+
+	// 3. StopAgent & StopAgentPreserveService for dirB must NEVER bootout homeA's LaunchAgent.
+	StopAgentPreserveService(dirB, cfg)
+	StopAgent(dirB, cfg)
+	if bootoutCalls != 0 || !loaded {
+		t.Fatalf("StopAgent(dirB) booted out homeA LaunchAgent: bootout=%d loaded=%v", bootoutCalls, loaded)
+	}
+	if _, err := os.Stat(plistA); err != nil {
+		t.Fatalf("homeA plist deleted by dirB: %v", err)
+	}
+
+	// 4. Switching back to homeA and stopping dirA DOES bootout and remove homeA's own LaunchAgent.
+	t.Setenv("HOME", homeA)
+	StopAgent(dirA, cfg)
+	if bootoutCalls != 1 || loaded {
+		t.Fatalf("StopAgent(dirA) should bootout its own LaunchAgent once: bootout=%d loaded=%v", bootoutCalls, loaded)
+	}
+	if _, err := os.Stat(plistA); !os.IsNotExist(err) {
+		t.Fatalf("expected homeA plist removed by StopAgent(dirA), err=%v", err)
 	}
 }

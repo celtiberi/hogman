@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/term"
 
@@ -21,18 +22,49 @@ const MaxStdinLinkBytes = 16 * 1024
 // UI owns CLI user-facing streams and interactive prompt seams so commands and
 // helpers can be unit-tested in parallel without mutating package globals.
 type UI struct {
-	In             io.Reader
-	Out            io.Writer
-	Err            io.Writer
-	IsTerminalFn   func() bool
-	AskFn          func(prompt string) string
-	ConfirmFn      func(prompt string) bool
-	TypedConfirmFn func(expected, warning string) bool
-	NoteFn         func(f string, a ...any)
+	In              io.Reader
+	Out             io.Writer
+	Err             io.Writer
+	IsTerminalFn    func() bool
+	ErrIsTerminalFn func() bool
+	TermWidthFn     func() int
+	AskFn           func(prompt string) string
+	ConfirmFn       func(prompt string) bool
+	TypedConfirmFn  func(expected, warning string) bool
+	NoteFn          func(f string, a ...any)
+
+	// SpinnerDelay and SpinnerInterval override default spinner timings in tests.
+	SpinnerDelay    time.Duration
+	SpinnerInterval time.Duration
 
 	mu       sync.Mutex
 	readerIn io.Reader
 	reader   *bufio.Reader
+
+	spinMu        sync.Mutex
+	activeSpinner *Spinner
+
+	writeMu          sync.Mutex
+	spinnerLineWidth int
+	spinnerPaused    int
+}
+
+func (u *UI) lockWrite() func() {
+	if u == nil {
+		return func() {}
+	}
+	u.writeMu.Lock()
+	return u.writeMu.Unlock
+}
+
+// clearSpinnerLineLocked erases the transient spinner line on stderr if drawn.
+// Caller must hold u.writeMu (or u == nil).
+func (u *UI) clearSpinnerLineLocked() {
+	if u == nil || u.spinnerLineWidth <= 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(u.ErrWriter(), "\r%s\r", strings.Repeat(" ", u.spinnerLineWidth))
+	u.spinnerLineWidth = 0
 }
 
 // Default returns a UI wired to standard OS streams.
@@ -62,10 +94,16 @@ func (u *UI) ErrWriter() io.Writer {
 }
 
 func (u *UI) Say(f string, a ...any) {
+	unlock := u.lockWrite()
+	defer unlock()
+	u.clearSpinnerLineLocked()
 	fmt.Fprintf(u.OutWriter(), f+"\n", a...)
 }
 
 func (u *UI) Step(f string, a ...any) {
+	unlock := u.lockWrite()
+	defer unlock()
+	u.clearSpinnerLineLocked()
 	fmt.Fprintf(u.ErrWriter(), "\n• "+f+"\n", a...)
 }
 
@@ -74,10 +112,16 @@ func (u *UI) Note(f string, a ...any) {
 		u.NoteFn(f, a...)
 		return
 	}
+	unlock := u.lockWrite()
+	defer unlock()
+	u.clearSpinnerLineLocked()
 	fmt.Fprintf(u.ErrWriter(), "  "+f+"\n", a...)
 }
 
 func (u *UI) WriteJSON(v any) error {
+	unlock := u.lockWrite()
+	defer unlock()
+	u.clearSpinnerLineLocked()
 	enc := json.NewEncoder(u.OutWriter())
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
@@ -93,11 +137,54 @@ func (u *UI) IsTerminal() bool {
 	return false
 }
 
+// ErrIsTerminal reports whether stderr is an interactive terminal suitable for
+// single-line carriage-return progress updates. Unlike IsTerminal (which checks
+// stdin), this remains true when scripts are piped in (e.g. curl ... | sh).
+func (u *UI) ErrIsTerminal() bool {
+	if u != nil && u.ErrIsTerminalFn != nil {
+		return u.ErrIsTerminalFn()
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") || os.Getenv("HOGMAN_NO_SPINNER") == "1" {
+		return false
+	}
+	if f, ok := u.ErrWriter().(*os.File); ok {
+		return term.IsTerminal(int(f.Fd()))
+	}
+	return false
+}
+
+func (u *UI) termWidth() int {
+	if u != nil && u.TermWidthFn != nil {
+		if w := u.TermWidthFn(); w > 0 {
+			return w
+		}
+	}
+	if f, ok := u.ErrWriter().(*os.File); ok {
+		if w, _, err := term.GetSize(int(f.Fd())); err == nil && w > 0 {
+			return w
+		}
+	}
+	return 80
+}
+
 func (u *UI) Ask(prompt string) string {
 	if u != nil && u.AskFn != nil {
 		return u.AskFn(prompt)
 	}
-	fmt.Fprint(u.ErrWriter(), prompt)
+	if u != nil {
+		u.writeMu.Lock()
+		u.spinnerPaused++
+		u.clearSpinnerLineLocked()
+		fmt.Fprint(u.ErrWriter(), prompt)
+		u.writeMu.Unlock()
+		defer func() {
+			u.writeMu.Lock()
+			u.spinnerPaused--
+			u.writeMu.Unlock()
+		}()
+	} else {
+		fmt.Fprint(u.ErrWriter(), prompt)
+	}
 	in := u.in()
 	if u == nil {
 		r := bufio.NewReader(in)

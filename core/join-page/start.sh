@@ -81,9 +81,15 @@ download_and_install() {
   }
   _want="$(awk -v f="$file" '{ sub(/\r$/, "") } $2 == f || $2 == "*" f { print $1; exit }' "$_tmp/SHA256SUMS")"
   [ -n "$_want" ] || { _cleanup_dl; return 2; }
-  curl -fsSL --proto =https --proto-redir =https "$_bin_url" -o "$_tmp/hogman" || {
-    _cleanup_dl; return 3
-  }
+  if [ -t 2 ] && [ "${TERM:-}" != "dumb" ] && [ "${HOGMAN_NO_SPINNER:-}" != "1" ]; then
+    curl -fL --progress-bar --proto =https --proto-redir =https "$_bin_url" -o "$_tmp/hogman" || {
+      _cleanup_dl; return 3
+    }
+  else
+    curl -fsSL --proto =https --proto-redir =https "$_bin_url" -o "$_tmp/hogman" || {
+      _cleanup_dl; return 3
+    }
+  fi
   _got="$(sum "$_tmp/hogman")"
   if [ "$_got" != "$_want" ]; then
     _cleanup_dl

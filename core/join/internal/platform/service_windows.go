@@ -47,8 +47,25 @@ func deleteWindowsRunValue(name string) {
 	}
 }
 
+func getWindowsRunValue(name string) string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, windowsRunRegPath, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	val, _, err := k.GetStringValue(name)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
 func ServiceConfigured(zone string) bool {
 	return hasWindowsRunValue(WindowsRunValueName(zone))
+}
+
+func ConfiguredAgentBinary(zone string) string {
+	return ParseWindowsRunBinary(getWindowsRunValue(WindowsRunValueName(zone)))
 }
 
 func ShareServiceConfigured(c *state.ShareConfig) bool {
@@ -72,15 +89,18 @@ func RewriteShareService(bin, dir string, c *state.ShareConfig) error {
 }
 
 // StartAgentService registers an unprivileged HKCU Run entry (unless noService
-// is true) and launches the agent detached with no console window.
+// is true) and launches the agent detached with no console window. A
+// --no-service join never stops or rewrites login autostart entries.
 func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
+	if noService {
+		StopDetached(dir)
+		return StartDetached(bin, dir)
+	}
 	StopAgent(dir, c)
-	if !noService {
-		if err := RewriteAgentService(bin, dir, c); err != nil {
-			emitNote(note, "could not register Windows login autostart (%v); running in the background until restart", err)
-		} else {
-			emitNote(note, "it will start by itself when you log in")
-		}
+	if err := RewriteAgentService(bin, dir, c); err != nil {
+		emitNote(note, "could not register Windows login autostart (%v); running in the background until restart", err)
+	} else {
+		emitNote(note, "it will start by itself when you log in")
 	}
 	return StartDetached(bin, dir)
 }
@@ -99,6 +119,19 @@ func StartExistingBinary(bin, dir string, c *state.AgentConfig, noService bool, 
 func StopAgent(dir string, c *state.AgentConfig) {
 	deleteWindowsRunValue(WindowsRunValueName(c.Zone))
 	StopDetached(dir)
+}
+
+// StopAgentPreserveService stops the running pen agent WITHOUT removing its
+// HKCU Run login autostart entry (used during updates).
+func StopAgentPreserveService(dir string, _ *state.AgentConfig) {
+	StopDetached(dir)
+}
+
+// HasLiveAgentForDir reports whether a live hogman or legacy hogman-join agent
+// process is currently recorded in dir/agent.pid.
+func HasLiveAgentForDir(dir string) bool {
+	pid, _ := ReadLiveHogmanPID(filepath.Join(dir, "agent.pid"))
+	return pid > 0
 }
 
 func StopOrphanAgentForDir(string) {}

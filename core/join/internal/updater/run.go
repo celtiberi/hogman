@@ -70,7 +70,12 @@ func Run(args []string, o Options, u *ui.UI) error {
 			selfPath, st.pkgMgr, st.pkgUpgradeCmd, o.binaryName())
 	}
 
+	var probeSpin *ui.Spinner
+	if len(plan.Pens) > 0 || len(plan.Shares) > 0 {
+		probeSpin = u.Spin("Checking installed pens")
+	}
 	statuses := ProbePlanStatuses(plan, o, o.ProbeStatus)
+	probeSpin.Stop()
 
 	if !st.anyUpdate() {
 		u.Say("\n✓ %s is already up to date (%s).", o.binaryName(), wantHex)
@@ -110,7 +115,9 @@ func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL,
 	var sumsURL string
 	if plan.FromRelease {
 		u.Step("Checking GitHub Releases for updates (%s)", binName)
+		sp := u.Spin("Checking GitHub Releases")
 		ver, tag, dlBase, err := FetchLatestReleaseTag(metaClient, plan.ReleaseBase)
+		sp.Stop()
 		if err != nil {
 			return "", "", err
 		}
@@ -122,7 +129,9 @@ func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL,
 		sumsURL = plan.BaseURL + "/join/dl/SHA256SUMS"
 		binURL = plan.BaseURL + "/join/dl/" + binName
 	}
+	sumsSpin := u.Spin("Fetching checksums")
 	wantHex, err = FetchExpectedSHA256URL(metaClient, sumsURL, binName)
+	sumsSpin.Stop()
 	if err != nil {
 		return "", "", err
 	}
@@ -131,24 +140,25 @@ func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL,
 }
 
 type updateAssessment struct {
-	selfPath             string
-	selfHash             string
-	selfNeedsUpdate      bool
-	pkgMgr               string
-	pkgUpgradeCmd        string
-	pkgManaged           bool
-	instName             string
-	oldInstName          string
-	canonicalBin         string
-	canonicalNeeded      bool
-	canonicalNeedsUpdate bool
-	nhBin                string
-	nhNeedsUpdate        bool
-	oldBinCanonical      string
-	hasOldBinCanonical   bool
-	anyLegacy            bool
-	anyInterrupted       bool
-	anyStaleAgent        bool
+	selfPath               string
+	selfHash               string
+	selfNeedsUpdate        bool
+	pkgMgr                 string
+	pkgUpgradeCmd          string
+	pkgManaged             bool
+	instName               string
+	oldInstName            string
+	canonicalBin           string
+	canonicalNeeded        bool
+	canonicalNeedsUpdate   bool
+	nhBin                  string
+	nhNeedsUpdate          bool
+	oldBinCanonical        string
+	hasOldBinCanonical     bool
+	anyLegacy              bool
+	anyInterrupted         bool
+	anyStaleAgent          bool
+	anyNonCanonicalService bool
 }
 
 func (a *updateAssessment) legacyCopyIn(dir string) string {
@@ -166,7 +176,7 @@ func (a *updateAssessment) legacyCopyIn(dir string) string {
 
 func (a *updateAssessment) anyUpdate() bool {
 	return a.selfNeedsUpdate || a.canonicalNeedsUpdate || a.nhNeedsUpdate ||
-		a.anyLegacy || a.anyInterrupted || a.anyStaleAgent
+		a.anyLegacy || a.anyInterrupted || a.anyStaleAgent || a.anyNonCanonicalService
 }
 
 func assessUpdateState(plan *Plan, configBase, selfPath, wantHex string) updateAssessment {
@@ -239,6 +249,9 @@ func assessUpdateState(plan *Plan, configBase, selfPath, wantHex string) updateA
 		if AgentRunningStaleBinary(&plan.Pens[i], wantHex) {
 			st.anyStaleAgent = true
 		}
+		if platform.AgentServiceNeedsCanonical(plan.Pens[i].Zone, canonicalBin) {
+			st.anyNonCanonicalService = true
+		}
 	}
 	for i := range plan.Shares {
 		if st.legacyCopyIn(plan.Shares[i].Dir) != "" {
@@ -283,6 +296,8 @@ func printDryRun(plan *Plan, st *updateAssessment, statuses map[string]penapi.Pe
 		}
 		if legacy := st.legacyCopyIn(p.Dir); legacy != "" {
 			u.Note("consolidate %s -> %s", legacy, st.canonicalBin)
+		} else if platform.AgentServiceNeedsCanonical(p.Zone, st.canonicalBin) {
+			u.Note("migrate %s login item -> %s", p.Zone, st.canonicalBin)
 		} else if AgentRunningStaleBinary(p, wantHex) {
 			u.Note("restart stale %s agent onto %s", p.Zone, st.canonicalBin)
 		}
@@ -344,7 +359,21 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 			return err
 		}
 		u.Step("Downloading and verifying %s", binName)
-		verifiedSrc, err = DownloadVerifiedBinaryURL(dlClient, binURL, binName, wantHex, tmpDir)
+		dlSpin := u.Spin("Downloading %s", binName)
+		verifiedSrc, err = DownloadVerifiedBinaryURLWithProgress(dlClient, binURL, binName, wantHex, tmpDir, func(done, total int64) {
+			doneMB := float64(done) / (1024 * 1024)
+			if total > 0 {
+				totalMB := float64(total) / (1024 * 1024)
+				pct := int(done * 100 / total)
+				if pct > 100 {
+					pct = 100
+				}
+				dlSpin.Update("Downloading %s (%.1f / %.1f MB, %d%%)", binName, doneMB, totalMB, pct)
+			} else {
+				dlSpin.Update("Downloading %s (%.1f MB)", binName, doneMB)
+			}
+		})
+		dlSpin.Stop()
 		if err != nil {
 			return err
 		}
@@ -354,6 +383,8 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 		}
 		u.Note("updated %s", selfPath)
 	}
+
+	nhTargetChanged := st.selfNeedsUpdate && (fsutil.SameFilePath(selfPath, st.canonicalBin) || fsutil.SameFilePath(selfPath, st.nhBin))
 
 	if st.canonicalNeedsUpdate {
 		if !plan.FromRelease {
@@ -371,6 +402,7 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 			return link.Errorf("could not update %s: %v", st.canonicalBin, err)
 		}
 		u.Note("updated %s", st.canonicalBin)
+		nhTargetChanged = true
 	}
 
 	if st.nhNeedsUpdate {
@@ -382,6 +414,12 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 			u.Note("could not update %s: %v", st.nhBin, err)
 		} else {
 			u.Note("updated %s", st.nhBin)
+			nhTargetChanged = true
+		}
+	}
+	if nhTargetChanged || st.anyStaleAgent || st.anyNonCanonicalService {
+		if n := nativehost.RestartRunning(configBase); n > 0 {
+			u.Note("restarted browser extension host")
 		}
 	}
 	return nil
@@ -467,4 +505,59 @@ func FormatDigest(h string) string {
 		return "missing"
 	}
 	return h
+}
+
+// MigrateNonCanonicalPens scans other installed pens under configBase (skipping
+// skipZone) and migrates any pen whose login job still points to a non-canonical
+// binary or still carries a legacy per-pen hogman / hogman-join binary copy onto
+// canonicalBin (used after joining a new pen so pre-canonical pens upgrade too).
+func MigrateNonCanonicalPens(configBase, skipZone, canonicalBin, selfPath string, o Options, u *ui.UI) {
+	if configBase == "" || canonicalBin == "" {
+		return
+	}
+	scanned := state.ScanInstalledPens(configBase)
+	instName := state.InstalledBinaryName(runtime.GOOS)
+	oldInstName := state.LegacyBinaryName(runtime.GOOS)
+	legacyIn := func(dir string) string {
+		for _, name := range []string{instName, oldInstName} {
+			p := filepath.Join(dir, name)
+			if fsutil.SameFilePath(p, selfPath) || fsutil.SameFilePath(p, canonicalBin) {
+				continue
+			}
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+		return ""
+	}
+	var targets []PenTarget
+	for _, sp := range scanned.Pens {
+		if sp.Zone == "" || sp.Zone == skipZone || sp.Config == nil {
+			continue
+		}
+		if legacyIn(sp.Dir) != "" || platform.AgentServiceNeedsCanonical(sp.Zone, canonicalBin) {
+			targets = append(targets, PenTarget{Zone: sp.Zone, Dir: sp.Dir, Cfg: sp.Config})
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	statuses := ProbePlanStatuses(&Plan{Pens: targets}, o, o.ProbeStatus)
+	ops := DefaultPenOps(u)
+	byLogin := make(map[string]penapi.PenStatus, len(statuses))
+	for i := range targets {
+		if targets[i].Cfg != nil && targets[i].Cfg.LoginServer != "" {
+			if stVal, ok := statuses[targets[i].Zone]; ok {
+				byLogin[targets[i].Cfg.LoginServer] = stVal
+			}
+		}
+	}
+	fallbackProbe := o.probeStatusFn()
+	ops.ProbeStatus = func(loginServer, controlCA string, opts Options) penapi.PenStatus {
+		if cached, ok := byLogin[loginServer]; ok {
+			return cached
+		}
+		return fallbackProbe(loginServer, controlCA, opts)
+	}
+	MigratePens(targets, canonicalBin, selfPath, legacyIn, false, o, ops, u)
 }

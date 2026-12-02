@@ -52,6 +52,8 @@ type statusOutputJSON struct {
 
 func penStateLabel(p nativehost.PenEntry) string {
 	switch {
+	case p.Squatted && p.LegacyAgent():
+		return "running an old hogman version — run update"
 	case p.Squatted:
 		return "port squatted by another process"
 	case p.Up:
@@ -110,7 +112,10 @@ func statusCmd(o options, u *ui.UI) error {
 	if o.jsonOut {
 		return u.WriteJSON(buildStatusOutput(base, state.SharesBase()))
 	}
+	sp := u.Spin("Checking pen status")
 	pens, configs := nativehost.CollectPens(base)
+	sys := platform.DetectSystemProxyState(configs)
+	sp.Stop()
 	if len(pens) == 0 {
 		u.Say("No pens installed on this computer.")
 		if shares := state.AllShares(""); len(shares) > 0 {
@@ -130,7 +135,6 @@ func statusCmd(o options, u *ui.UI) error {
 		u.Say("\n! Unreadable or invalid pen settings in %s: %s", base, strings.Join(bad, ", "))
 	}
 
-	sys := platform.DetectSystemProxyState(configs)
 	_, hostErr := os.Stat(nativehost.BinaryPath(base))
 	if line := extensionHostLine(hostErr == nil, nativehost.ExtensionRecentlySeen(base, 7*24*time.Hour), sys.VPNOverride); line != "" {
 		u.Say("\n%s", line)
@@ -189,6 +193,9 @@ func browserSetupCmd(args []string, o options, u *ui.UI) error {
 	hostPath, n, err := nativehost.Install(base, ensureBin, extraChrome, extraFirefox, u.Note)
 	if err != nil {
 		return errorf("could not set up browser extension host: %v", err)
+	}
+	if restarted := nativehost.RestartRunning(base); restarted > 0 {
+		u.Note("restarted browser extension host")
 	}
 	u.Say("✓ Installed Hogman browser native host at %s (%d browser manifest(s) written).", hostPath, n)
 	saved := nativehost.LoadSavedBrowserIDs(base)
