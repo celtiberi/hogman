@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026.12.02-73ac4d0] - 2026-12-02
+
+### Added
+- Added opt-in reusable **Pen codes** (labeled **Join codes** on Work pens) for group onboarding: admins can open, extend, rotate, or close a time- and use-limited 60-bit Crockford base32 code in the portal (with QR code, `#c=` join link, CLI command, open-door overview banner, member provenance tags, and press-twice bulk leak-containment removal), and members can join via `hogman join <pen>/<code>` or the `/join#c=...` page.
+
+### Changed
+- `core/join`, `core/registrar`: replaced hand-maintained `ts_omit_*` build tag lists with an allowlist-driven generator (`core/build-tags-allowlist.txt` -> `core/{join,registrar}/build-tags.txt` via `core/join/cmd/gen-build-tags`) and CI drift checks, pruning 71 unused Tailscale subsystems from both the `hogman` client and `registrar` binaries while enforcing compile-time and test guards for `peerapiserver`, `logtail`, `bakedroots`, and `acme`.
+
+### Fixed
+- Resolve `localhost` and `*.localhost` via an in-process non-forwarding loopback resolver (`internal/loopbackdns`) across local proxy, PAC, status probe, and share upstream dialers so Windows clients with stock commented-out `hosts` files never leak `localhost` lookups to upstream DNS or DHCP search domains.
+
 ## [2026.12.01-89644aa] - 2026-12-01
 
 ### Security
