@@ -269,8 +269,18 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	pidFile := filepath.Join(dir, "share.pid")
 	_ = fsutil.WritePIDFile(pidFile)
 	defer fsutil.RemovePIDFile(pidFile)
-	state.WriteShareStatus(dir, "starting", "")
-	fail := func(err error) error { state.WriteShareStatus(dir, "error", err.Error()); return err }
+	sp := u.Spin("Connecting to %s", c.Zone)
+	defer sp.Stop()
+	setPhase := func(detail string) {
+		state.WriteShareStatusDetail(dir, "starting", detail, "")
+		sp.Update("%s", detail)
+	}
+	setPhase("Connecting to the pen")
+	fail := func(err error) error {
+		sp.Stop()
+		state.WriteShareStatus(dir, "error", err.Error())
+		return err
+	}
 
 	legacyACMEDir := filepath.Join(dir, "acme")
 	fresh := isFreshShare(dir) // never got as far as a certificate
@@ -281,6 +291,7 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	defer node.Close()
 
 	// Name ourselves (allocating a private random label if needed).
+	setPhase("Claiming site name")
 	hadName := c.Name != ""
 	lastCode, err := ClaimName(ctx, hc, c, dir)
 	if err != nil {
@@ -342,6 +353,7 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 		return fail(err)
 	}
 	defer cm.Close()
+	setPhase("Getting HTTPS certificate")
 	if err := cm.EnsureWithBackoff(ctx); err != nil {
 		_ = ln443.Close()
 		permanent := IsNonRetryableCertErr(err) && ctx.Err() == nil
@@ -370,6 +382,7 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	go func() { _ = tlsSrv.ServeTLS(ln443, "", "") }()
 	defer tlsSrv.Close()
 	state.WriteShareStatus(dir, "up", "")
+	sp.Stop()
 	if ready != nil {
 		ready(c)
 	}

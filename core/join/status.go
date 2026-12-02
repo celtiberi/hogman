@@ -112,7 +112,10 @@ func statusCmd(o options, u *ui.UI) error {
 	if o.jsonOut {
 		return u.WriteJSON(buildStatusOutput(base, state.SharesBase()))
 	}
+	sp := u.Spin("Checking pen status")
 	pens, configs := nativehost.CollectPens(base)
+	sys := platform.DetectSystemProxyState(configs)
+	sp.Stop()
 	if len(pens) == 0 {
 		u.Say("No pens installed on this computer.")
 		if shares := state.AllShares(""); len(shares) > 0 {
@@ -132,7 +135,6 @@ func statusCmd(o options, u *ui.UI) error {
 		u.Say("\n! Unreadable or invalid pen settings in %s: %s", base, strings.Join(bad, ", "))
 	}
 
-	sys := platform.DetectSystemProxyState(configs)
 	_, hostErr := os.Stat(nativehost.BinaryPath(base))
 	if line := extensionHostLine(hostErr == nil, nativehost.ExtensionRecentlySeen(base, 7*24*time.Hour), sys.VPNOverride); line != "" {
 		u.Say("\n%s", line)

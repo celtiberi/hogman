@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -276,24 +277,38 @@ func ReportNonActivePenStatuses(plan *Plan, statuses map[string]penapi.PenStatus
 func RestartPenAgent(p *PenTarget, binPath string, hadService bool, o Options, u *ui.UI) error {
 	noService := o.NoService || !hadService
 	logPath := filepath.Join(p.Dir, "agent.log")
+	sp := u.Spin("Starting %s agent", p.Zone)
+	defer sp.Stop()
 	if err := platform.StartExistingBinary(binPath, p.Dir, p.Cfg, noService, u.Note); err != nil {
+		sp.Stop()
 		return link.Errorf("updated %s, but its new agent could not start: %v.\n"+
 			"  Log: %s\n"+
 			"  To get back on: run 'hogman update' again, or re-run hogman with your link.",
 			p.Zone, err, logPath)
 	}
-	if _, err := agent.WaitUp(p.Cfg, 60*time.Second); err != nil {
+	sp.Update("Waiting for %s to come online", p.Zone)
+	if _, err := agent.WaitUpWithProgress(context.Background(), p.Cfg, 60*time.Second, func(s *agent.Status) {
+		if s == nil {
+			sp.Update("Waiting for %s agent to start", p.Zone)
+		} else {
+			sp.Update("Waiting for %s to come online", p.Zone)
+		}
+	}); err != nil {
+		sp.Stop()
 		return link.WrapErrorf(err, "updated %s, but its new agent did not come online: %v.\n"+
 			"  Log: %s\n"+
 			"  To get back on: fix what the log shows and run 'hogman agent %s', or re-run hogman with your link.",
 			p.Zone, err, logPath, p.Dir)
 	}
+	sp.Stop()
 	u.Note("%s agent restarted", p.Zone)
 	return nil
 }
 
 func RestartOldPenAgent(p *PenTarget, binPath string, hadService bool, o Options, u *ui.UI) error {
 	noService := o.NoService || !hadService
+	sp := u.Spin("Restarting previous %s agent", p.Zone)
+	defer sp.Stop()
 	if err := platform.StartExistingBinary(binPath, p.Dir, p.Cfg, noService, u.Note); err != nil {
 		return err
 	}

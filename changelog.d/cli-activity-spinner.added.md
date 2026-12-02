@@ -1,0 +1,1 @@
+- Show a live terminal activity spinner (with elapsed time, download progress, and startup phases) on `stderr` during slow `hogman` CLI operations (`join`, `update`, `share`, `status`, `doctor`, `leave`) and a download progress bar in the `start.sh` / `start.ps1` installers when attached to a terminal (auto-suppressed on pipes, `--json`, `TERM=dumb`, or `HOGMAN_NO_SPINNER=1`).

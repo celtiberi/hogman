@@ -70,7 +70,12 @@ func Run(args []string, o Options, u *ui.UI) error {
 			selfPath, st.pkgMgr, st.pkgUpgradeCmd, o.binaryName())
 	}
 
+	var probeSpin *ui.Spinner
+	if len(plan.Pens) > 0 || len(plan.Shares) > 0 {
+		probeSpin = u.Spin("Checking installed pens")
+	}
 	statuses := ProbePlanStatuses(plan, o, o.ProbeStatus)
+	probeSpin.Stop()
 
 	if !st.anyUpdate() {
 		u.Say("\n✓ %s is already up to date (%s).", o.binaryName(), wantHex)
@@ -110,7 +115,9 @@ func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL,
 	var sumsURL string
 	if plan.FromRelease {
 		u.Step("Checking GitHub Releases for updates (%s)", binName)
+		sp := u.Spin("Checking GitHub Releases")
 		ver, tag, dlBase, err := FetchLatestReleaseTag(metaClient, plan.ReleaseBase)
+		sp.Stop()
 		if err != nil {
 			return "", "", err
 		}
@@ -122,7 +129,9 @@ func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL,
 		sumsURL = plan.BaseURL + "/join/dl/SHA256SUMS"
 		binURL = plan.BaseURL + "/join/dl/" + binName
 	}
+	sumsSpin := u.Spin("Fetching checksums")
 	wantHex, err = FetchExpectedSHA256URL(metaClient, sumsURL, binName)
+	sumsSpin.Stop()
 	if err != nil {
 		return "", "", err
 	}
@@ -350,7 +359,21 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 			return err
 		}
 		u.Step("Downloading and verifying %s", binName)
-		verifiedSrc, err = DownloadVerifiedBinaryURL(dlClient, binURL, binName, wantHex, tmpDir)
+		dlSpin := u.Spin("Downloading %s", binName)
+		verifiedSrc, err = DownloadVerifiedBinaryURLWithProgress(dlClient, binURL, binName, wantHex, tmpDir, func(done, total int64) {
+			doneMB := float64(done) / (1024 * 1024)
+			if total > 0 {
+				totalMB := float64(total) / (1024 * 1024)
+				pct := int(done * 100 / total)
+				if pct > 100 {
+					pct = 100
+				}
+				dlSpin.Update("Downloading %s (%.1f / %.1f MB, %d%%)", binName, doneMB, totalMB, pct)
+			} else {
+				dlSpin.Update("Downloading %s (%.1f MB)", binName, doneMB)
+			}
+		})
+		dlSpin.Stop()
 		if err != nil {
 			return err
 		}

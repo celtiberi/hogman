@@ -196,9 +196,11 @@ func bootstrapPrivateShareDir(cfg *state.ShareConfig, key string, o StartOptions
 		u.Say("%s", FormatPrivateNoteTip())
 	}
 	u.Step("Claiming a private hostname on %s", cfg.Zone)
+	claimSpin := u.Spin("Claiming private hostname on %s", cfg.Zone)
 	bctx, bstop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err = ClaimPrivateNameBootstrap(bctx, stagingDir, cfg)
 	bstop()
+	claimSpin.Stop()
 	if err != nil {
 		_ = os.RemoveAll(stagingDir)
 		return "", err
@@ -384,7 +386,9 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 		return nil, "", err
 	}
 	u.Step("Checking the network at %s", l.Host)
+	checkSpin := u.Spin("Checking %s", l.Host)
 	n, err := penapi.FetchNetwork(client, l.Host)
+	checkSpin.Stop()
 	if err != nil {
 		return nil, "", err
 	}
@@ -413,8 +417,11 @@ func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, 
 		return nil, "", err
 	}
 	var me penapi.MeView
-	if _, err := penapi.HomeAPI(c, p.Zone, "GET", "/me", nil, &me); err != nil {
-		return nil, "", link.Errorf("could not reach home.%s as you: %v", p.Zone, err)
+	meSpin := u.Spin("Checking membership on %s", p.Zone)
+	_, meErr := penapi.HomeAPI(c, p.Zone, "GET", "/me", nil, &me)
+	meSpin.Stop()
+	if meErr != nil {
+		return nil, "", link.Errorf("could not reach home.%s as you: %v", p.Zone, meErr)
 	}
 	if me.Network == nil || me.Network.DNSServer == "" {
 		return nil, "", link.Errorf("this pen's server is too old for sharing; ask its keeper to upgrade it")
@@ -444,8 +451,11 @@ func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, 
 	var dk struct {
 		AuthKey string `json:"auth_key"`
 	}
-	if _, err := penapi.HomeAPI(c, p.Zone, "POST", "/devices", map[string]string{"kind": "server"}, &dk); err != nil {
-		return nil, "", link.Errorf("the pen would not add a server: %v", err)
+	devSpin := u.Spin("Registering server on %s", p.Zone)
+	_, devErr := penapi.HomeAPI(c, p.Zone, "POST", "/devices", map[string]string{"kind": "server"}, &dk)
+	devSpin.Stop()
+	if devErr != nil {
+		return nil, "", link.Errorf("the pen would not add a server: %v", devErr)
 	}
 	return cfg, dk.AuthKey, nil
 }
@@ -493,9 +503,12 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 	start := time.Now()
 	deadline := start.Add(timeout)
 	warnedNoStatus := false
+	sp := u.Spin("Starting %s", c.URL())
+	defer sp.Stop()
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
+			sp.Stop()
 			if stopFn != nil {
 				stopFn()
 			}
@@ -503,7 +516,11 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 		case <-time.After(poll):
 		}
 		st := state.ReadShareStatus(dir)
+		if st.State == "starting" && st.Detail != "" {
+			sp.Update("%s", st.Detail)
+		}
 		if (!managed || pid > 0) && st.State != "up" && st.State != "error" && !platform.ProcessIsHogman(pid, "") {
+			sp.Stop()
 			if stopFn != nil {
 				stopFn()
 			}
@@ -515,6 +532,7 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 		}
 		switch st.State {
 		case "up":
+			sp.Stop()
 			mode := shareBackgroundDetached
 			if managed {
 				mode = shareBackgroundManaged
@@ -522,12 +540,14 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 			printReady(u, c, mode)
 			return nil
 		case "error":
+			sp.Stop()
 			if stopFn != nil {
 				stopFn()
 			}
 			return link.Errorf("%s", st.Error)
 		}
 	}
+	sp.Stop()
 	if stopFn != nil {
 		stopFn()
 	}
@@ -754,7 +774,10 @@ func StopCmd(name, pen string, force bool, u *ui.UI) error {
 		return err
 	}
 	u.Step("Taking down %s", c.URL())
-	if err := RemoveWithOptions(dir, c, 30*time.Second, force, u); err != nil {
+	stopSpin := u.Spin("Stopping %s", c.URL())
+	err = RemoveWithOptions(dir, c, 30*time.Second, force, u)
+	stopSpin.Stop()
+	if err != nil {
 		return err
 	}
 	if c.PrivateName {

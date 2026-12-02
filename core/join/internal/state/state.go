@@ -149,12 +149,17 @@ func (c *ShareConfig) Save(dir string) error {
 }
 
 type ShareStatus struct {
-	State string `json:"state"`
-	Error string `json:"error,omitempty"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 func WriteShareStatus(dir, state, msg string) {
-	b, _ := json.Marshal(ShareStatus{State: state, Error: msg})
+	WriteShareStatusDetail(dir, state, "", msg)
+}
+
+func WriteShareStatusDetail(dir, state, detail, msg string) {
+	b, _ := json.Marshal(ShareStatus{State: state, Detail: detail, Error: msg})
 	_ = fsutil.WriteFileAtomic(filepath.Join(dir, "status.json"), b, 0o600)
 }
 
