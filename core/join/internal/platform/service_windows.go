@@ -89,15 +89,18 @@ func RewriteShareService(bin, dir string, c *state.ShareConfig) error {
 }
 
 // StartAgentService registers an unprivileged HKCU Run entry (unless noService
-// is true) and launches the agent detached with no console window.
+// is true) and launches the agent detached with no console window. A
+// --no-service join never stops or rewrites login autostart entries.
 func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
+	if noService {
+		StopDetached(dir)
+		return StartDetached(bin, dir)
+	}
 	StopAgent(dir, c)
-	if !noService {
-		if err := RewriteAgentService(bin, dir, c); err != nil {
-			emitNote(note, "could not register Windows login autostart (%v); running in the background until restart", err)
-		} else {
-			emitNote(note, "it will start by itself when you log in")
-		}
+	if err := RewriteAgentService(bin, dir, c); err != nil {
+		emitNote(note, "could not register Windows login autostart (%v); running in the background until restart", err)
+	} else {
+		emitNote(note, "it will start by itself when you log in")
 	}
 	return StartDetached(bin, dir)
 }

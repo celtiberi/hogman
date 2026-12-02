@@ -73,3 +73,46 @@ func TestIsKnownLegacyHogmanBinary(t *testing.T) {
 		}
 	}
 }
+
+func TestParseServiceAgentDirs(t *testing.T) {
+	t.Parallel()
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>ProgramArguments</key><array>
+    <string>/opt/home/alice/Library/Application Support/hogman/bin/hogman</string>
+    <string>agent</string>
+    <string>/opt/home/alice/Library/Application Support/hogman/north-barn.pens.hogman.network</string>
+  </array>
+</dict></plist>`
+	wantDarwin := "/opt/home/alice/Library/Application Support/hogman/north-barn.pens.hogman.network"
+	if got := ParseLaunchPlistAgentDir(plist); got != wantDarwin {
+		t.Fatalf("ParseLaunchPlistAgentDir = %q, want %q", got, wantDarwin)
+	}
+
+	printOut := `gui/501/network.hogman.north-barn.pens.hogman.network = {
+	path = /opt/home/alice/Library/LaunchAgents/network.hogman.north-barn.pens.hogman.network.plist
+	state = running
+	arguments = {
+		/opt/home/alice/Library/Application Support/hogman/bin/hogman
+		agent
+		/opt/home/alice/Library/Application Support/hogman/north-barn.pens.hogman.network
+	}
+}`
+	if got := ParseLaunchctlPrintAgentDir(printOut); got != wantDarwin {
+		t.Fatalf("ParseLaunchctlPrintAgentDir = %q, want %q", got, wantDarwin)
+	}
+	if got := ParseLaunchctlPrintPath(printOut); got != "/opt/home/alice/Library/LaunchAgents/network.hogman.north-barn.pens.hogman.network.plist" {
+		t.Fatalf("ParseLaunchctlPrintPath = %q", got)
+	}
+
+	unit := "[Unit]\nDescription=test\n[Service]\nExecStart=\"/home/alice/.config/hogman/bin/hogman\" \"agent\" \"/home/alice/.config/hogman/north-barn.pens.hogman.network\"\n"
+	wantLinux := "/home/alice/.config/hogman/north-barn.pens.hogman.network"
+	if got := ParseSystemdUnitAgentDir(unit); got != wantLinux {
+		t.Fatalf("ParseSystemdUnitAgentDir = %q, want %q", got, wantLinux)
+	}
+
+	showOut := "{ path=/home/alice/.config/hogman/bin/hogman ; argv[]=/home/alice/.config/hogman/bin/hogman agent /home/alice/.config/hogman/north-barn.pens.hogman.network ; ignore_errors=no ; start_time=[n/a] }"
+	if got := ParseSystemctlShowAgentDir(showOut); got != wantLinux {
+		t.Fatalf("ParseSystemctlShowAgentDir = %q, want %q", got, wantLinux)
+	}
+}

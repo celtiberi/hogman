@@ -3,23 +3,24 @@ package platform
 import (
 	"encoding/xml"
 	"io"
+	"path"
 	"strings"
 
 	"hogman/join/internal/fsutil"
 )
 
-// ParseLaunchPlistProgram extracts the executable path (ProgramArguments[0] or
-// Program) from a macOS LaunchAgent plist XML document.
-func ParseLaunchPlistProgram(plistXML string) string {
+// ParseLaunchPlistArgs extracts all <string> entries from ProgramArguments in a
+// macOS LaunchAgent plist XML document.
+func ParseLaunchPlistArgs(plistXML string) []string {
 	dec := xml.NewDecoder(strings.NewReader(plistXML))
 	inKey := false
 	lastKey := ""
 	inProgArgs := false
-	inProg := false
+	var args []string
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF || err != nil {
-			return ""
+			return args
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -34,10 +35,48 @@ func ParseLaunchPlistProgram(plistXML string) string {
 				if inProgArgs {
 					var val string
 					if err := dec.DecodeElement(&val, &t); err == nil {
-						return strings.TrimSpace(val)
+						args = append(args, strings.TrimSpace(val))
 					}
-					return ""
 				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "key":
+				inKey = false
+			case "array":
+				if inProgArgs {
+					return args
+				}
+			}
+		case xml.CharData:
+			if inKey {
+				lastKey = strings.TrimSpace(string(t))
+			}
+		}
+	}
+}
+
+// ParseLaunchPlistProgram extracts the executable path (ProgramArguments[0] or
+// Program) from a macOS LaunchAgent plist XML document.
+func ParseLaunchPlistProgram(plistXML string) string {
+	if args := ParseLaunchPlistArgs(plistXML); len(args) > 0 && args[0] != "" {
+		return args[0]
+	}
+	dec := xml.NewDecoder(strings.NewReader(plistXML))
+	inKey := false
+	lastKey := ""
+	inProg := false
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF || err != nil {
+			return ""
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "key":
+				inKey = true
+			case "string":
 				if inProg {
 					var val string
 					if err := dec.DecodeElement(&val, &t); err == nil {
@@ -47,13 +86,8 @@ func ParseLaunchPlistProgram(plistXML string) string {
 				}
 			}
 		case xml.EndElement:
-			switch t.Name.Local {
-			case "key":
+			if t.Name.Local == "key" {
 				inKey = false
-			case "array":
-				if inProgArgs {
-					return ""
-				}
 			}
 		case xml.CharData:
 			if inKey {
@@ -64,9 +98,67 @@ func ParseLaunchPlistProgram(plistXML string) string {
 	}
 }
 
-// ParseSystemdUnitExecBinary extracts the executable path from ExecStart= in a
-// systemd unit file (handling optional systemd command prefixes and quoting).
-func ParseSystemdUnitExecBinary(unitContent string) string {
+func serviceDirFromArgs(args []string) string {
+	for i := 1; i+1 < len(args); i++ {
+		if args[i] == "agent" || args[i] == "__share-run" {
+			d := strings.TrimSpace(args[i+1])
+			if d != "" {
+				return path.Clean(d)
+			}
+		}
+	}
+	return ""
+}
+
+// ParseLaunchPlistAgentDir extracts the state directory passed to `agent <dir>`
+// or `__share-run <dir>` from a macOS LaunchAgent plist XML document.
+func ParseLaunchPlistAgentDir(plistXML string) string {
+	return serviceDirFromArgs(ParseLaunchPlistArgs(plistXML))
+}
+
+// ParseLaunchctlPrintArgs extracts the argument lines inside `arguments = { ... }`
+// from `launchctl print gui/<uid>/<label>` output.
+func ParseLaunchctlPrintArgs(out string) []string {
+	inArgs := false
+	var args []string
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !inArgs {
+			if line == "arguments = {" {
+				inArgs = true
+			}
+			continue
+		}
+		if line == "}" {
+			break
+		}
+		if line != "" {
+			args = append(args, line)
+		}
+	}
+	return args
+}
+
+// ParseLaunchctlPrintPath extracts the `path = <plist>` field from `launchctl print`.
+func ParseLaunchctlPrintPath(out string) string {
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "path = ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "path = "))
+		}
+	}
+	return ""
+}
+
+// ParseLaunchctlPrintAgentDir extracts the `agent <dir>` / `__share-run <dir>`
+// state directory from `launchctl print` output.
+func ParseLaunchctlPrintAgentDir(out string) string {
+	return serviceDirFromArgs(ParseLaunchctlPrintArgs(out))
+}
+
+// ParseSystemdUnitExecArgs splits the first ExecStart= line in a systemd unit
+// file into arguments, handling optional command prefixes and double-quoting.
+func ParseSystemdUnitExecArgs(unitContent string) []string {
 	for _, rawLine := range strings.Split(unitContent, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if !strings.HasPrefix(line, "ExecStart=") {
@@ -76,36 +168,92 @@ func ParseSystemdUnitExecBinary(unitContent string) string {
 		if val == "" {
 			continue
 		}
-		val = strings.TrimLeft(val, "-@+!:")
-		val = strings.TrimSpace(val)
+		val = strings.TrimSpace(strings.TrimLeft(val, "-@+!:"))
 		if val == "" {
 			continue
 		}
-		if strings.HasPrefix(val, "\"") {
-			var b strings.Builder
-			escaped := false
-			for i := 1; i < len(val); i++ {
-				ch := val[i]
-				if escaped {
-					b.WriteByte(ch)
-					escaped = false
-					continue
-				}
-				if ch == '\\' {
-					escaped = true
-					continue
-				}
-				if ch == '"' {
-					return strings.TrimSpace(b.String())
-				}
-				b.WriteByte(ch)
+		var args []string
+		for i := 0; i < len(val); {
+			for i < len(val) && (val[i] == ' ' || val[i] == '\t') {
+				i++
 			}
-			return strings.TrimSpace(b.String())
+			if i >= len(val) {
+				break
+			}
+			var b strings.Builder
+			if val[i] == '"' {
+				i++
+				escaped := false
+				for i < len(val) {
+					ch := val[i]
+					i++
+					if escaped {
+						b.WriteByte(ch)
+						escaped = false
+						continue
+					}
+					if ch == '\\' {
+						escaped = true
+						continue
+					}
+					if ch == '"' {
+						break
+					}
+					b.WriteByte(ch)
+				}
+			} else {
+				for i < len(val) && val[i] != ' ' && val[i] != '\t' {
+					b.WriteByte(val[i])
+					i++
+				}
+			}
+			if tok := strings.TrimSpace(b.String()); tok != "" {
+				args = append(args, tok)
+			}
 		}
-		if sp := strings.IndexAny(val, " \t"); sp >= 0 {
-			return strings.TrimSpace(val[:sp])
+		if len(args) > 0 {
+			return args
 		}
-		return val
+	}
+	return nil
+}
+
+// ParseSystemdUnitExecBinary extracts the executable path from ExecStart= in a
+// systemd unit file (handling optional systemd command prefixes and quoting).
+func ParseSystemdUnitExecBinary(unitContent string) string {
+	if args := ParseSystemdUnitExecArgs(unitContent); len(args) > 0 {
+		return args[0]
+	}
+	return ""
+}
+
+// ParseSystemdUnitAgentDir extracts the `agent <dir>` / `__share-run <dir>`
+// state directory from a systemd unit file.
+func ParseSystemdUnitAgentDir(unitContent string) string {
+	return serviceDirFromArgs(ParseSystemdUnitExecArgs(unitContent))
+}
+
+// ParseSystemctlShowAgentDir extracts the `agent <dir>` / `__share-run <dir>`
+// state directory from `systemctl --user show -p ExecStart --value <unit>`.
+func ParseSystemctlShowAgentDir(out string) string {
+	idx := strings.Index(out, "argv[]=")
+	if idx < 0 {
+		return ""
+	}
+	rest := out[idx+len("argv[]="):]
+	if semi := strings.Index(rest, " ;"); semi >= 0 {
+		rest = rest[:semi]
+	} else if end := strings.Index(rest, "}"); end >= 0 {
+		rest = rest[:end]
+	}
+	rest = strings.TrimSpace(rest)
+	for _, verb := range []string{" agent ", " __share-run "} {
+		if vi := strings.Index(rest, verb); vi >= 0 {
+			d := strings.TrimSpace(rest[vi+len(verb):])
+			if d != "" {
+				return path.Clean(d)
+			}
+		}
 	}
 	return ""
 }

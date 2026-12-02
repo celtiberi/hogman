@@ -96,13 +96,60 @@ func installLaunchAgent(label, path, plist string, removeOnFail bool) (string, e
 	return out, err
 }
 
+// launchAgentOwnership checks whether the LaunchAgent label in domain (or on
+// disk at plistPath) belongs to dir. It returns:
+//   - owned=true when the loaded job or plist belongs to dir (safe to stop/replace)
+//   - owned=false, foreignDir!="" when a loaded job or plist belongs to a
+//     DIFFERENT config directory (must leave it alone!)
+//   - owned=false, foreignDir=="" when no loaded job or plist exists
+func launchAgentOwnership(domain, label, plistPath, dir string) (owned bool, foreignDir string) {
+	if out, err := launchctlRun("/bin/launchctl", "print", domain+"/"+label); err == nil {
+		loadedDir := ParseLaunchctlPrintAgentDir(out)
+		if loadedDir == "" {
+			if loadedPath := ParseLaunchctlPrintPath(out); loadedPath != "" {
+				if b, rerr := os.ReadFile(loadedPath); rerr == nil {
+					loadedDir = ParseLaunchPlistAgentDir(string(b))
+				}
+			}
+		}
+		if loadedDir != "" {
+			if fsutil.SameFilePath(loadedDir, dir) {
+				return true, ""
+			}
+			return false, loadedDir
+		}
+		// Loaded job without a parseable dir argument: only claim ownership if
+		// its plist lives under the current $HOME.
+		if _, serr := os.Stat(plistPath); serr == nil {
+			return true, ""
+		}
+		return false, ""
+	}
+	if b, err := os.ReadFile(plistPath); err == nil {
+		plistDir := ParseLaunchPlistAgentDir(string(b))
+		if plistDir != "" && !fsutil.SameFilePath(plistDir, dir) {
+			return false, plistDir
+		}
+		return true, ""
+	}
+	return false, ""
+}
+
 // StartAgentService runs the agent as a per-user LaunchAgent (or detached when
-// noService is true or launchd has no desktop session). Stops any previous agent first.
+// noService is true or launchd has no desktop session). A --no-service join
+// never stops or rewrites login services.
 func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
-	StopAgent(dir, c)
 	if noService {
+		StopDetached(dir)
 		return StartDetached(bin, dir)
 	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	if owned, foreignDir := launchAgentOwnership(domain, LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s login item alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
+		StopDetached(dir)
+		return StartDetached(bin, dir)
+	}
+	StopAgent(dir, c)
 	plist, err := RenderLaunchPlist(LaunchLabel(c.Zone), bin, dir, filepath.Join(dir, "agent.log"))
 	if err != nil {
 		return err
@@ -122,6 +169,11 @@ func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, no
 // StartExistingBinary starts an already-installed binary as a login item (used during updates).
 func StartExistingBinary(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
 	if noService {
+		return StartDetached(bin, dir)
+	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	if owned, foreignDir := launchAgentOwnership(domain, LaunchLabel(c.Zone), LaunchPlistPath(c.Zone), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s login item alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
 		return StartDetached(bin, dir)
 	}
 	plist, err := RenderLaunchPlist(LaunchLabel(c.Zone), bin, dir, filepath.Join(dir, "agent.log"))
@@ -157,20 +209,34 @@ func RewriteShareService(bin, dir string, c *state.ShareConfig) error {
 }
 
 // StopAgent unloads the pen's LaunchAgent, removes its plist, and stops any
-// running agent process. Used for leave, uninstall, and fresh service setup.
+// running agent process. Only touches the LaunchAgent if it belongs to dir so
+// an alternate-HOME invocation never disrupts another config base's live agent.
 func StopAgent(dir string, c *state.AgentConfig) {
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	bootoutLaunchAgent(domain, LaunchLabel(c.Zone))
-	_ = os.Remove(LaunchPlistPath(c.Zone))
+	label := LaunchLabel(c.Zone)
+	plistPath := LaunchPlistPath(c.Zone)
+	if owned, foreignDir := launchAgentOwnership(domain, label, plistPath, dir); owned {
+		bootoutLaunchAgent(domain, label)
+		_ = os.Remove(plistPath)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s login item alone (belongs to %s)\n", c.Zone, foreignDir)
+	}
 	StopDetached(dir)
 }
 
 // StopAgentPreserveService stops the running pen agent and unloads it from
 // launchd WITHOUT removing its LaunchAgent plist (used during updates so a
 // failed or interrupted restart never deletes an installed pen's job file).
+// Only unloads the LaunchAgent if it belongs to dir.
 func StopAgentPreserveService(dir string, c *state.AgentConfig) {
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	bootoutLaunchAgent(domain, LaunchLabel(c.Zone))
+	label := LaunchLabel(c.Zone)
+	plistPath := LaunchPlistPath(c.Zone)
+	if owned, foreignDir := launchAgentOwnership(domain, label, plistPath, dir); owned {
+		bootoutLaunchAgent(domain, label)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s login item alone (belongs to %s)\n", c.Zone, foreignDir)
+	}
 	StopDetached(dir)
 }
 
@@ -241,6 +307,12 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 		pid, err := SpawnDetached(logPath, bin, "__share-run", dir)
 		return false, pid, err
 	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	if owned, foreignDir := launchAgentOwnership(domain, ShareLaunchLabel(c), SharePlistPath(c), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s share login item alone (belongs to %s); running in the background until restart", c.FQDN(), foreignDir)
+		pid, serr := SpawnDetached(logPath, bin, "__share-run", dir)
+		return false, pid, serr
+	}
 	existed := ShareServiceConfigured(c)
 	plist, err := RenderShareLaunchPlist(c, bin, dir)
 	if err != nil {
@@ -260,8 +332,15 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 
 func StopShareService(c *state.ShareConfig) {
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	bootoutLaunchAgent(domain, ShareLaunchLabel(c))
-	_ = os.Remove(SharePlistPath(c))
+	label := ShareLaunchLabel(c)
+	plistPath := SharePlistPath(c)
+	dir := state.ShareDir(c.Zone, c.Name)
+	if owned, foreignDir := launchAgentOwnership(domain, label, plistPath, dir); owned {
+		bootoutLaunchAgent(domain, label)
+		_ = os.Remove(plistPath)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s share login item alone (belongs to %s)\n", c.FQDN(), foreignDir)
+	}
 }
 
 // networkServices lists the Mac's enabled network services (Wi-Fi, Ethernet...).
