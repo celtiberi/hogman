@@ -569,7 +569,7 @@ test('initJoinPage renders mobile QR pen-code card on phones and desktop pen-cod
     assert.equal(elems.get('unix-existing-box').hidden, false);
     assert.equal(elems.get('cmd-existing').textContent, '~/hogman join example/k7m4-p9x2-q3w8');
     assert.equal(elems.get('pen-code-device-note').hidden, false);
-    assert.match(elems.get('what').textContent, /join code.*15 minutes/i);
+    assert.match(elems.get('what').textContent, /join code.*pick a handle/i);
     assert.match(elems.get('key-warn').textContent, /reusable join code/i);
     await elems.get('copy-existing').onclick();
     assert.equal(copied, '~/hogman join example/k7m4-p9x2-q3w8');
