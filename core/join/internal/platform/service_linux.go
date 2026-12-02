@@ -31,6 +31,14 @@ func ServiceConfigured(zone string) bool {
 	return err == nil
 }
 
+func ConfiguredAgentBinary(zone string) string {
+	b, err := os.ReadFile(UnitPath(zone))
+	if err != nil {
+		return ""
+	}
+	return ParseSystemdUnitExecBinary(string(b))
+}
+
 func ShareServiceConfigured(c *state.ShareConfig) bool {
 	_, err := os.Stat(ShareUnitPath(c))
 	return err == nil
@@ -138,20 +146,27 @@ func StopAgent(dir string, c *state.AgentConfig) {
 	StopDetached(dir)
 }
 
-// StopOrphanAgentForDir finds and stops any hogman or legacy hogman-join agent
-// process owned by our UID running `agent <dir>` even if agent.pid is missing
-// or stale.
-func StopOrphanAgentForDir(dir string) {
+// StopAgentPreserveService stops the running pen agent WITHOUT removing or
+// disabling its systemd user unit file (used during updates).
+func StopAgentPreserveService(dir string, c *state.AgentConfig) {
+	if haveUserSystemd() {
+		_, _ = Run(systemctlBin(), "--user", "stop", UnitName(c.Zone))
+	}
+	StopDetached(dir)
+}
+
+func orphanAgentPIDsForDir(dir string) []int {
 	cleanDir := filepath.Clean(dir)
 	if cleanDir == "" || cleanDir == "." || cleanDir == "/" {
-		return
+		return nil
 	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return
+		return nil
 	}
 	myPID := os.Getpid()
 	myUID := uint32(os.Getuid())
+	var pids []int
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -179,9 +194,35 @@ func StopOrphanAgentForDir(dir string) {
 		if !strings.HasPrefix(exeBase, "hogman") {
 			continue
 		}
-		if string(parts[1]) != "agent" || filepath.Clean(string(parts[2])) != cleanDir {
+		matched := false
+		for i := 1; i+1 < len(parts); i++ {
+			if string(parts[i]) == "agent" && filepath.Clean(string(parts[i+1])) == cleanDir {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// HasLiveAgentForDir reports whether any hogman or legacy hogman-join agent
+// process owned by our UID is currently running for dir.
+func HasLiveAgentForDir(dir string) bool {
+	if pid, _ := ReadLiveHogmanPID(filepath.Join(dir, "agent.pid")); pid > 0 {
+		return true
+	}
+	return len(orphanAgentPIDsForDir(dir)) > 0
+}
+
+// StopOrphanAgentForDir finds and stops any hogman or legacy hogman-join agent
+// process owned by our UID running `agent <dir>` even if agent.pid is missing
+// or stale.
+func StopOrphanAgentForDir(dir string) {
+	for _, pid := range orphanAgentPIDsForDir(dir) {
 		StopProcess(pid, 3*time.Second)
 	}
 }

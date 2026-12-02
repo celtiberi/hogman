@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -76,9 +77,9 @@ type Request struct {
 	Op string `json:"op"`
 }
 
-// PenEntry is a discovered pen returned over Native Messaging. configuredPort
-// and statusReason remain unexported so json.Marshal never exposes them on the
-// wire while local CLI commands (status, doctor) can inspect them via accessors.
+// PenEntry is a discovered pen returned over Native Messaging. configuredPort,
+// statusReason, and legacyAgent remain unexported so json.Marshal never exposes
+// them on the wire while local CLI commands (status, doctor) can inspect them.
 type PenEntry struct {
 	Zone           string `json:"zone"`
 	Port           int    `json:"port"`
@@ -87,10 +88,12 @@ type PenEntry struct {
 	Squatted       bool   `json:"squatted,omitempty"`
 	configuredPort int
 	statusReason   string
+	legacyAgent    bool
 }
 
 func (e PenEntry) ConfiguredPort() int  { return e.configuredPort }
 func (e PenEntry) StatusReason() string { return e.statusReason }
+func (e PenEntry) LegacyAgent() bool    { return e.legacyAgent }
 
 type Response struct {
 	OK              bool       `json:"ok"`
@@ -344,11 +347,37 @@ func serveWatch(ctx context.Context, in io.Reader, out io.Writer, sess *Session,
 	}
 }
 
+func isLegacyHogmanJob(canonicalBin, zone, penDir string, cfgBinFn func(string) string, liveAgentFn func(string) bool) bool {
+	if cfgBinFn == nil || liveAgentFn == nil {
+		return false
+	}
+	svcBin := cfgBinFn(zone)
+	if svcBin == "" || !platform.IsKnownLegacyHogmanBinary(svcBin) {
+		return false
+	}
+	if fsutil.SameFilePath(svcBin, canonicalBin) {
+		return false
+	}
+	return liveAgentFn(penDir)
+}
+
+func hasLiveHogmanAgent(penDir string) bool {
+	if pid, _ := platform.ReadLiveHogmanPID(filepath.Join(penDir, "agent.pid")); pid > 0 {
+		return true
+	}
+	return platform.HasLiveAgentForDir(penDir)
+}
+
 // CollectPens enumerates installed pens strictly: directory basename must equal
 // config.json's canonical zone, ProxyAddr must be 127.0.0.1:17000-26999, and
 // live ports are cryptographically verified via status.token challenge-response.
 func CollectPens(configBase string) ([]PenEntry, []*state.AgentConfig) {
+	return collectPensWith(configBase, platform.ConfiguredAgentBinary, hasLiveHogmanAgent)
+}
+
+func collectPensWith(configBase string, cfgBinFn func(string) string, liveAgentFn func(string) bool) ([]PenEntry, []*state.AgentConfig) {
 	scanned := state.ScanInstalledPens(configBase)
+	canonicalBin := state.CanonicalBinaryPath(configBase)
 	pens := make([]PenEntry, 0, len(scanned.Pens))
 	var configs []*state.AgentConfig
 	for _, p := range scanned.Pens {
@@ -370,6 +399,10 @@ func CollectPens(configBase string) ([]PenEntry, []*state.AgentConfig) {
 		if st == agent.EndpointSquatted {
 			entry.Port = 0
 			entry.Squatted = true
+			if (detail.HTTPStatus == http.StatusForbidden || detail.HTTPStatus == http.StatusOK) &&
+				isLegacyHogmanJob(canonicalBin, p.Zone, p.Dir, cfgBinFn, liveAgentFn) {
+				entry.legacyAgent = true
+			}
 		}
 		pens = append(pens, entry)
 	}

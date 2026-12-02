@@ -22,9 +22,14 @@ import (
 	"hogman/join/internal/state"
 )
 
+var nextTestPort atomic.Int32
+
 func listenInHogmanRange(t *testing.T) (net.Listener, int) {
 	t.Helper()
-	for port := state.PortMin + 500; port <= state.PortMax; port++ {
+	span := state.PortMax - (state.PortMin + 500) + 1
+	startOff := int(nextTestPort.Add(1)-1) % span
+	for i := 0; i < span; i++ {
+		port := state.PortMin + 500 + ((startOff + i) % span)
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
 			t.Cleanup(func() { _ = ln.Close() })
@@ -502,5 +507,101 @@ func TestServeWatchExitsOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("ServeWithSessionContext did not exit promptly after context cancel")
+	}
+}
+
+func TestCollectPensLegacyHogman403VsUnknownSquatter(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	canonBin := state.CanonicalBinaryPath(base)
+	if err := os.MkdirAll(filepath.Dir(canonBin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(canonBin, []byte("canon"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	make403Pen := func(zone string) string {
+		ln, port := listenInHogmanRange(t)
+		srv := &httptest.Server{
+			Listener: ln,
+			Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+			})},
+		}
+		srv.Start()
+		t.Cleanup(srv.Close)
+
+		dir := filepath.Join(base, zone)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &state.AgentConfig{Zone: zone, ProxyAddr: fmt.Sprintf("127.0.0.1:%d", port)}
+		if err := cfg.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := state.WriteStatusToken(dir); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	legacyLiveZone := "old1.pens.hogman.network"
+	legacyDeadZone := "old2.pens.hogman.network"
+	canonZone := "canon1.pens.hogman.network"
+	unknownZone := "unk1.pens.hogman.network"
+	foreignZone := "for1.pens.hogman.network"
+
+	legacyLiveDir := make403Pen(legacyLiveZone)
+	legacyDeadDir := make403Pen(legacyDeadZone)
+	make403Pen(canonZone)
+	make403Pen(unknownZone)
+	make403Pen(foreignZone)
+
+	cfgBinFn := func(zone string) string {
+		switch zone {
+		case legacyLiveZone:
+			return filepath.Join(legacyLiveDir, "hogman-join")
+		case legacyDeadZone:
+			return filepath.Join(legacyDeadDir, "hogman-join")
+		case canonZone:
+			return canonBin
+		case foreignZone:
+			return "/usr/bin/python3"
+		default:
+			return ""
+		}
+	}
+	liveAgentFn := func(dir string) bool {
+		return dir == legacyLiveDir
+	}
+
+	pens, _ := collectPensWith(base, cfgBinFn, liveAgentFn)
+	byZone := map[string]PenEntry{}
+	for _, p := range pens {
+		byZone[p.Zone] = p
+	}
+
+	// Live legacy hogman-join job answering 403 -> LegacyAgent()=true, while wire JSON
+	// stays strictly fail-closed (port=0, squatted=true, no legacyAgent field).
+	lp := byZone[legacyLiveZone]
+	if !lp.Squatted || lp.Port != 0 || !lp.LegacyAgent() {
+		t.Fatalf("legacyLiveZone = %+v (LegacyAgent=%v), want Squatted=true Port=0 LegacyAgent=true", lp, lp.LegacyAgent())
+	}
+	wire, err := json.Marshal(lp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"squatted":true`) || !strings.Contains(string(wire), `"port":0`) || strings.Contains(string(wire), "legacy") {
+		t.Fatalf("unexpected wire JSON for legacy pen: %s", wire)
+	}
+
+	// Stopped legacy job with foreign listener, canonical job, unknown job, and
+	// foreign job answering 403 -> pure squatter (LegacyAgent()=false).
+	for _, z := range []string{legacyDeadZone, canonZone, unknownZone, foreignZone} {
+		p := byZone[z]
+		if !p.Squatted || p.Port != 0 || p.LegacyAgent() {
+			t.Fatalf("%s = %+v (LegacyAgent=%v), want Squatted=true Port=0 LegacyAgent=false", z, p, p.LegacyAgent())
+		}
 	}
 }

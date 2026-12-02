@@ -320,6 +320,12 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 	if _, _, err := nativehost.Install(state.ConfigBase(), ensureBin, nil, nil, u.Note); err != nil {
 		u.Note("could not register browser extension host: %v", err)
 	}
+	if selfPath, err := fsutil.ResolvedExePath(); err == nil {
+		updater.MigrateNonCanonicalPens(state.ConfigBase(), cfg.Zone, canonicalBin, selfPath, updater.Options{
+			NoService: o.noService,
+			ControlCA: o.controlCA,
+		}, u)
+	}
 	browsers := "set your browser's automatic proxy configuration to " + cfg.PACURL()
 	if !o.noSystemProxy {
 		if msg, _, err := platform.SetSystemProxy(cfg, pens, u.Note); err != nil {

@@ -4,6 +4,7 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -192,5 +193,144 @@ func TestDarwinStopOrphanAgentForDir(t *testing.T) {
 
 	if err := otherCmd.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("StopOrphanAgentForDir unexpectedly stopped unrelated child pid %d: %v", otherCmd.Process.Pid, err)
+	}
+}
+
+func TestDarwinBootoutPollsAndBootstrapRetriesError5(t *testing.T) {
+	origRun := launchctlRun
+	origSleep := launchctlSleep
+	t.Cleanup(func() {
+		launchctlRun = origRun
+		launchctlSleep = origSleep
+	})
+
+	var calls []string
+	printChecks := 0
+	bootstrapTries := 0
+	launchctlSleep = func(time.Duration) {}
+	launchctlRun = func(name string, args ...string) (string, error) {
+		if len(args) == 0 {
+			return "", errors.New("unexpected empty args")
+		}
+		calls = append(calls, args[0])
+		switch args[0] {
+		case "bootout":
+			return "", nil
+		case "print":
+			printChecks++
+			if printChecks < 3 {
+				return "job still tearing down", nil
+			}
+			return "", errors.New("Could not find service")
+		case "bootstrap":
+			bootstrapTries++
+			if bootstrapTries < 3 {
+				return "Bootstrap failed: 5: Input/output error", errors.New("exit status 5")
+			}
+			return "", nil
+		default:
+			return "", errors.New("unexpected launchctl subcommand")
+		}
+	}
+
+	dir := t.TempDir()
+	plistPath := filepath.Join(dir, "network.hogman.demo.plist")
+	plist := "<plist version=\"1.0\"><dict></dict></plist>"
+
+	if _, err := installLaunchAgent("network.hogman.demo", plistPath, plist, false); err != nil {
+		t.Fatalf("installLaunchAgent should succeed after error-5 retries, got: %v", err)
+	}
+	if printChecks != 3 {
+		t.Fatalf("expected 3 launchctl print polls before bootstrap, got %d (calls=%v)", printChecks, calls)
+	}
+	if bootstrapTries != 3 {
+		t.Fatalf("expected 3 bootstrap attempts, got %d", bootstrapTries)
+	}
+	if _, err := os.Stat(plistPath); err != nil {
+		t.Fatalf("plist missing after successful install: %v", err)
+	}
+}
+
+func TestDarwinInstallLaunchAgentPreservesPlistOnUpdateFailure(t *testing.T) {
+	origRun := launchctlRun
+	origSleep := launchctlSleep
+	t.Cleanup(func() {
+		launchctlRun = origRun
+		launchctlSleep = origSleep
+	})
+	launchctlSleep = func(time.Duration) {}
+	launchctlRun = func(_ string, args ...string) (string, error) {
+		switch args[0] {
+		case "bootout":
+			return "", nil
+		case "print":
+			return "", errors.New("not found")
+		case "bootstrap":
+			return "Bootstrap failed: 5: Input/output error", errors.New("exit status 5")
+		default:
+			return "", nil
+		}
+	}
+
+	dir := t.TempDir()
+	keepPath := filepath.Join(dir, "keep.plist")
+	if _, err := installLaunchAgent("network.hogman.keep", keepPath, "<plist/>", false); err == nil {
+		t.Fatal("expected error when all bootstrap attempts fail")
+	}
+	if _, err := os.Stat(keepPath); err != nil {
+		t.Fatalf("update install (removeOnFail=false) deleted plist on bootstrap failure: %v", err)
+	}
+
+	rmPath := filepath.Join(dir, "remove.plist")
+	if _, err := installLaunchAgent("network.hogman.rm", rmPath, "<plist/>", true); err == nil {
+		t.Fatal("expected error when all bootstrap attempts fail")
+	}
+	if _, err := os.Stat(rmPath); !os.IsNotExist(err) {
+		t.Fatalf("fresh install (removeOnFail=true) should remove plist on bootstrap failure (err=%v)", err)
+	}
+}
+
+func TestDarwinStopAgentPreserveServiceKeepsPlist(t *testing.T) {
+	origRun := launchctlRun
+	origSleep := launchctlSleep
+	t.Cleanup(func() {
+		launchctlRun = origRun
+		launchctlSleep = origSleep
+	})
+	bootoutSeen := false
+	launchctlSleep = func(time.Duration) {}
+	launchctlRun = func(_ string, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "bootout" {
+			bootoutSeen = true
+			return "", nil
+		}
+		return "", errors.New("not found")
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	zone := "cabin.pens.hogman.network"
+	penDir := filepath.Join(home, "pen")
+	if err := os.MkdirAll(penDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &state.AgentConfig{Zone: zone}
+	if err := RewriteAgentService("/opt/hogman/bin/hogman", penDir, cfg); err != nil {
+		t.Fatalf("RewriteAgentService: %v", err)
+	}
+	plistPath := LaunchPlistPath(zone)
+	if _, err := os.Stat(plistPath); err != nil {
+		t.Fatalf("expected plist at %s: %v", plistPath, err)
+	}
+
+	StopAgentPreserveService(penDir, cfg)
+	if !bootoutSeen {
+		t.Fatal("expected StopAgentPreserveService to call launchctl bootout")
+	}
+	if _, err := os.Stat(plistPath); err != nil {
+		t.Fatalf("StopAgentPreserveService deleted plist %s: %v", plistPath, err)
+	}
+	if got := ConfiguredAgentBinary(zone); got != "/opt/hogman/bin/hogman" {
+		t.Fatalf("ConfiguredAgentBinary = %q, want /opt/hogman/bin/hogman", got)
 	}
 }

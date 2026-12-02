@@ -47,8 +47,25 @@ func deleteWindowsRunValue(name string) {
 	}
 }
 
+func getWindowsRunValue(name string) string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, windowsRunRegPath, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	val, _, err := k.GetStringValue(name)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
 func ServiceConfigured(zone string) bool {
 	return hasWindowsRunValue(WindowsRunValueName(zone))
+}
+
+func ConfiguredAgentBinary(zone string) string {
+	return ParseWindowsRunBinary(getWindowsRunValue(WindowsRunValueName(zone)))
 }
 
 func ShareServiceConfigured(c *state.ShareConfig) bool {
@@ -99,6 +116,19 @@ func StartExistingBinary(bin, dir string, c *state.AgentConfig, noService bool, 
 func StopAgent(dir string, c *state.AgentConfig) {
 	deleteWindowsRunValue(WindowsRunValueName(c.Zone))
 	StopDetached(dir)
+}
+
+// StopAgentPreserveService stops the running pen agent WITHOUT removing its
+// HKCU Run login autostart entry (used during updates).
+func StopAgentPreserveService(dir string, _ *state.AgentConfig) {
+	StopDetached(dir)
+}
+
+// HasLiveAgentForDir reports whether a live hogman or legacy hogman-join agent
+// process is currently recorded in dir/agent.pid.
+func HasLiveAgentForDir(dir string) bool {
+	pid, _ := ReadLiveHogmanPID(filepath.Join(dir, "agent.pid"))
+	return pid > 0
 }
 
 func StopOrphanAgentForDir(string) {}
