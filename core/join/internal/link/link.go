@@ -32,8 +32,9 @@ func UsageErrorf(f string, a ...any) error { return &UsageError{Msg: fmt.Sprintf
 
 // Link is what a person is handed:
 //
-//	invite: https://<host>/join#t=<invite token>
-//	device: https://<host>/join#k=<device key>
+//	invite:   https://<host>/join#t=<invite token>
+//	pen code: https://<host>/join#c=<pen code>  (or <pen>/<code> or <host>/<code>)
+//	device:   https://<host>/join#k=<device key>
 //
 // The fragment never leaves this machine except as the redeem request.
 type Link struct {
@@ -41,22 +42,198 @@ type Link struct {
 	InviteToken string
 	DeviceKey   string
 	ForShare    bool // a server link: only for `hogman share`, never a whole-computer join
+	IsPenCode   bool // true when parsed from a reusable pen code (#c= or <pen>/<code>)
 }
 
-// TrimMatchingQuotes removes a single pair of matching surrounding single or double quotes.
+const (
+	// DefaultGateDomain is appended to bare "<pen>/<code>" join targets.
+	DefaultGateDomain = "gate.hogman.network"
+	// PenCodeAlphabet is true 32-symbol lowercase Crockford base32.
+	PenCodeAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+	// PenCodeLength is the canonical character length (12 * 5 = 60 bits).
+	PenCodeLength = 12
+	// PenCodeTokenPrefix is prepended to canonical pen codes on /hogman/v1/redeem.
+	PenCodeTokenPrefix = "hmp_"
+)
+
+var penCodeAlphaIndex [256]int8
+
+func init() {
+	for i := range penCodeAlphaIndex {
+		penCodeAlphaIndex[i] = -1
+	}
+	for i := 0; i < len(PenCodeAlphabet); i++ {
+		penCodeAlphaIndex[PenCodeAlphabet[i]] = int8(i)
+	}
+}
+
+// CanonicalizePenCode normalizes a human-entered pen code (stripping whitespace
+// and ASCII/Unicode hyphens, lowercasing, and decoding Crockford confusables
+// o->0, i/l->1) and verifies it is exactly 12 valid Crockford base32 symbols.
+func CanonicalizePenCode(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	var out [PenCodeLength]byte
+	n := 0
+	for _, r := range s {
+		switch r {
+		case '-', '\u2013', '\u2014':
+			continue
+		}
+		if r > 0x7f {
+			return "", false
+		}
+		b := byte(r)
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		switch b {
+		case 'o':
+			b = '0'
+		case 'i', 'l':
+			b = '1'
+		}
+		if penCodeAlphaIndex[b] < 0 || n >= PenCodeLength {
+			return "", false
+		}
+		out[n] = b
+		n++
+	}
+	if n != PenCodeLength {
+		return "", false
+	}
+	return string(out[:]), true
+}
+
+// FormatPenCode formats a 12-character canonical pen code as xxxx-xxxx-xxxx.
+func FormatPenCode(canonical string) string {
+	if len(canonical) != PenCodeLength {
+		return canonical
+	}
+	return canonical[0:4] + "-" + canonical[4:8] + "-" + canonical[8:12]
+}
+
+// TrimMatchingQuotes removes a single pair of matching surrounding single,
+// double, or curly quotes.
 func TrimMatchingQuotes(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) >= 2 {
-		if (s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"') {
-			return strings.TrimSpace(s[1 : len(s)-1])
+	runes := []rune(s)
+	if len(runes) >= 2 {
+		first, last := runes[0], runes[len(runes)-1]
+		if (first == '\'' && last == '\'') ||
+			(first == '"' && last == '"') ||
+			(first == '\u2018' && last == '\u2019') ||
+			(first == '\u201c' && last == '\u201d') {
+			return strings.TrimSpace(string(runes[1 : len(runes)-1]))
 		}
 	}
 	return s
 }
 
-// Parse parses and validates a Hogman invite or device join link.
+// LooksLikePenCode reports whether raw looks like a short "<pen>/<code>",
+// "<host[:port]>/<code>", or mis-typed "<pen>\<code>" pen code argument (as
+// opposed to a filesystem path, URL, or subcommand name).
+func LooksLikePenCode(raw string) bool {
+	s := TrimMatchingQuotes(raw)
+	if s == "" || strings.Contains(s, "://") || strings.ContainsAny(s, " \t\r\n?#@%") {
+		return false
+	}
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "~") || strings.HasPrefix(s, "-") {
+		return false
+	}
+	sep := "/"
+	if !strings.Contains(s, "/") && strings.Contains(s, `\`) {
+		sep = `\`
+	}
+	if strings.Count(s, sep) != 1 {
+		return false
+	}
+	head, code, _ := strings.Cut(s, sep)
+	if head == "" || code == "" {
+		return false
+	}
+	_, ok := CanonicalizePenCode(code)
+	return ok
+}
+
+func validateShortPenHost(head, gateDomain string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(head))
+	if h == "" || strings.ContainsAny(h, " \t\r\n@?#%/\\") {
+		return "", fmt.Errorf("invalid pen or host %q", head)
+	}
+	if strings.Contains(h, ":") {
+		hostPart, portPart, err := net.SplitHostPort(h)
+		if err != nil || hostPart == "" || portPart == "" {
+			return "", fmt.Errorf("invalid host:port %q", head)
+		}
+		if !ValidPublicDNSName(hostPart) {
+			return "", fmt.Errorf("invalid gate hostname %q", head)
+		}
+		return hostPart + ":" + portPart, nil
+	}
+	if strings.Contains(h, ".") {
+		if !ValidPublicDNSName(h) {
+			return "", fmt.Errorf("invalid gate hostname %q", head)
+		}
+		return h, nil
+	}
+	if !dnsLabelRE.MatchString(h) {
+		return "", fmt.Errorf("invalid pen name %q (use letters, digits, and dashes)", head)
+	}
+	gd := strings.ToLower(strings.TrimSpace(gateDomain))
+	if gd == "" {
+		gd = strings.ToLower(strings.TrimSpace(os.Getenv("HOGMAN_GATE_DOMAIN")))
+	}
+	if gd == "" {
+		gd = DefaultGateDomain
+	}
+	gd = strings.TrimPrefix(strings.TrimSuffix(gd, "."), ".")
+	if !ValidPublicDNSName(gd) {
+		return "", fmt.Errorf("invalid gate domain %q", gd)
+	}
+	return h + "." + gd, nil
+}
+
+// Parse parses and validates a Hogman invite, pen code, or device join link.
 func Parse(raw string) (*Link, error) {
-	u, err := url.Parse(TrimMatchingQuotes(raw))
+	return ParseWithGateDomain(raw, "")
+}
+
+// ParseWithGateDomain parses a Hogman join URL or short "<pen>/<code>" pen code,
+// resolving bare pen labels under gateDomain (or HOGMAN_GATE_DOMAIN / gate.hogman.network).
+func ParseWithGateDomain(raw, gateDomain string) (*Link, error) {
+	cleaned := TrimMatchingQuotes(raw)
+	if cleaned == "" {
+		return nil, errors.New("empty join link or pen code")
+	}
+	if !strings.Contains(cleaned, "://") {
+		if strings.Contains(cleaned, `\`) && !strings.Contains(cleaned, "/") {
+			return nil, errors.New("use '/' instead of '\\' in a pen code (for example: bobo/k7m4-p9x2-q3w8)")
+		}
+		if strings.Count(cleaned, "/") == 1 && !strings.HasPrefix(cleaned, "/") && !strings.HasPrefix(cleaned, ".") {
+			head, rawCode, _ := strings.Cut(cleaned, "/")
+			if strings.ContainsAny(cleaned, " \t\r\n@?#%") {
+				return nil, errors.New("invalid pen code (expected <pen>/<code>, for example: bobo/k7m4-p9x2-q3w8)")
+			}
+			host, err := validateShortPenHost(head, gateDomain)
+			if err != nil {
+				return nil, err
+			}
+			canon, ok := CanonicalizePenCode(rawCode)
+			if !ok {
+				return nil, errors.New("invalid pen code (expected 12 characters like k7m4-p9x2-q3w8)")
+			}
+			return &Link{
+				Host:        host,
+				InviteToken: PenCodeTokenPrefix + canon,
+				IsPenCode:   true,
+			}, nil
+		}
+	}
+
+	u, err := url.Parse(cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("not a link: %w", err)
 	}
@@ -64,7 +241,7 @@ func Parse(raw string) (*Link, error) {
 		return nil, errors.New("the link must not contain credentials")
 	}
 	if u.Scheme != "https" || u.Host == "" {
-		return nil, errors.New("the link must start with https://")
+		return nil, errors.New("the link must start with https:// (or use a pen code like bobo/k7m4-p9x2-q3w8)")
 	}
 	if strings.TrimSuffix(u.Path, "/") != "/join" {
 		return nil, errors.New("this is not a join link (expected https://<host>/join#...)")
@@ -76,19 +253,47 @@ func Parse(raw string) (*Link, error) {
 	if q.Get("fp") != "" {
 		return nil, errors.New("this link is from an older release (carries fp=) and is no longer supported; ask whoever sent it for a fresh one")
 	}
-	l := &Link{
+	tokT := q.Get("t")
+	tokC := q.Get("c")
+	tokK := q.Get("k")
+	forShare := q.Get("for") == "share"
+
+	present := 0
+	if tokT != "" {
+		present++
+	}
+	if tokC != "" {
+		present++
+	}
+	if tokK != "" {
+		present++
+	}
+	if present == 0 {
+		return nil, errors.New("the link has no invite, pen code, or device key in it; was it copied whole?")
+	}
+	if present > 1 {
+		return nil, errors.New("the link has more than one join credential in it")
+	}
+	if tokC != "" {
+		if forShare {
+			return nil, errors.New("pen codes cannot be used with for=share")
+		}
+		canon, ok := CanonicalizePenCode(tokC)
+		if !ok {
+			return nil, errors.New("the pen code in this link is invalid; ask the admin for a fresh one")
+		}
+		return &Link{
+			Host:        strings.ToLower(u.Host),
+			InviteToken: PenCodeTokenPrefix + canon,
+			IsPenCode:   true,
+		}, nil
+	}
+	return &Link{
 		Host:        strings.ToLower(u.Host),
-		InviteToken: q.Get("t"),
-		DeviceKey:   q.Get("k"),
-		ForShare:    q.Get("for") == "share",
-	}
-	switch {
-	case l.InviteToken == "" && l.DeviceKey == "":
-		return nil, errors.New("the link has no invite or device key in it; was it copied whole?")
-	case l.InviteToken != "" && l.DeviceKey != "":
-		return nil, errors.New("the link has both an invite and a device key")
-	}
-	return l, nil
+		InviteToken: tokT,
+		DeviceKey:   tokK,
+		ForShare:    forShare,
+	}, nil
 }
 
 var (

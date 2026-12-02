@@ -69,6 +69,8 @@
     </div>
   </section>
 
+  <a id="overview-pen-code-badge" class="pen-code-door-banner" href="#invite" hidden></a>
+
   <section id="sites" class="panel" hidden>
     <div class="section-head">
       <h2 id="sites-title">Sites in this pen</h2>
@@ -222,9 +224,89 @@
 
   <section id="invite" class="panel" hidden>
     <div class="section-head">
-      <h2>Invite someone</h2>
+      <h2 id="invite-title">Invite someone</h2>
     </div>
+    <div id="pen-code-card" class="card pen-code-card" hidden>
+      <div class="card-head pen-code-head">
+        <strong id="pen-code-title">Pen code</strong>
+        <span id="pen-code-badge" class="tag">Closed</span>
+      </div>
+      <p class="muted hint" id="pen-code-intro">Reusable code for onboarding a group. Off by default — open it while people join, then close it. Anyone who joins picks their own handle and gets a 15-minute setup window.</p>
+
+      <div id="pen-code-closed">
+        <form id="pen-code-open-form" class="pen-code-form" novalidate>
+          <label class="pen-code-field">
+            <span>Duration</span>
+            <select id="pen-code-ttl">
+              <option value="1h">1 hour</option>
+              <option value="24h" selected>24 hours</option>
+              <option value="7d">7 days</option>
+            </select>
+          </label>
+          <label class="pen-code-field">
+            <span>Max joins</span>
+            <input id="pen-code-max-uses" type="number" min="1" max="100" value="10">
+          </label>
+          <button class="primary" id="pen-code-open-btn" type="submit">Open pen code</button>
+        </form>
+        <p class="muted small pen-code-cap" id="pen-code-closed-cap" hidden></p>
+      </div>
+
+      <div id="pen-code-open" hidden>
+        <p class="pen-code-meta" id="pen-code-meta"></p>
+        <p class="muted small pen-code-cap" id="pen-code-cap-note" hidden></p>
+
+        <p class="callout warn" id="pen-code-restart-note" hidden></p>
+
+        <div id="pen-code-active-wrap" class="link-reveal" hidden>
+          <div class="qr">
+            <img id="pen-code-qr" alt="QR code for the pen code">
+            <div class="info">
+              <p id="pen-code-url-label">Share this link or QR code:</p>
+              <div class="linkbox" id="pen-code-url"></div>
+              <p class="copy-row">
+                <button id="pen-code-copy-url" type="button">Copy link</button>
+                <button id="pen-code-copy-code" type="button">Copy code</button>
+              </p>
+              <p class="pen-code-cli-label">Or for someone who already has Hogman:</p>
+              <div class="linkbox" id="pen-code-cli"></div>
+              <p class="copy-row">
+                <button id="pen-code-copy-cli" type="button">Copy command</button>
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="pen-code-actions">
+          <div class="pen-code-extend-group">
+            <select id="pen-code-extend-ttl" aria-label="Extend duration">
+              <option value="1h">1 hour</option>
+              <option value="24h" selected>24 hours</option>
+              <option value="7d">7 days</option>
+            </select>
+            <button id="pen-code-extend-btn" type="button">Extend</button>
+          </div>
+          <button id="pen-code-rotate-btn" class="link" type="button">Rotate</button>
+          <button id="pen-code-close-btn" class="link danger" type="button">Close</button>
+        </div>
+      </div>
+
+      <div id="pen-code-leak" class="pen-code-leak" hidden>
+        <p class="small" id="pen-code-leak-summary"></p>
+        <p class="muted small" id="pen-code-leak-skipped" hidden></p>
+        <p class="btn-row">
+          <button id="pen-code-revoke-btn" class="link danger" type="button">Remove members</button>
+        </p>
+      </div>
+
+      <p class="muted small" id="pen-code-info" role="status" aria-live="polite" hidden></p>
+      <p class="error" id="pen-code-err" hidden></p>
+    </div>
+
     <div class="card">
+      <div class="card-head">
+        <strong id="single-invite-title">Single-use invite link</strong>
+      </div>
       <p class="muted hint">A link for one person. They open it, pick a name, and run one command.
         It works once and lasts a week.</p>
       <form id="invite-form" class="row">

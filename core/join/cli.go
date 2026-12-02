@@ -227,11 +227,11 @@ func newRootCmd(h cliHandlers) *cobra.Command {
 
 	binName := cliBinaryName()
 	root := &cobra.Command{
-		Use:   binName + " [options] '<link>'",
+		Use:   binName + " [options] '<pen/code or link>'",
 		Short: "Join this device to a Hogman private network",
 		Long: binName + ": join this device to a Hogman private network\n\n" +
-			"Quote the link when passing it as an argument: it contains '#' and '&'.\n" +
-			"Or run '" + binName + " join' with no arguments to paste it interactively.",
+			"Pass a pen code (for example: " + binName + " join bobo/k7m4-p9x2-q3w8) or a quoted join link.\n" +
+			"Or run '" + binName + " join' with no arguments to enter it interactively.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.ArbitraryArgs,
@@ -257,7 +257,7 @@ func newRootCmd(h cliHandlers) *cobra.Command {
 			}
 			if len(args) == 1 {
 				trimmed := link.TrimMatchingQuotes(args[0])
-				if strings.Contains(trimmed, "://") {
+				if strings.Contains(trimmed, "://") || link.LooksLikePenCode(trimmed) {
 					if o.linkStdin {
 						return usageErrorf("cannot pass both a join link argument and --link-stdin")
 					}

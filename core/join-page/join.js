@@ -134,14 +134,56 @@ export function initJoinPage({
     return Promise.resolve();
   }
 
-  // Phones can't run the join command. Say so plainly instead of showing it.
+  // Phones can't run the join command. For a pen code (typically scanned from a QR),
+  // show the short join code with Copy buttons instead of a dead-end red error.
   if (/iPhone|iPad|iPod|Android/i.test(nav.userAgent)) {
+    if (parsed.kind === 'pen_code' && $('mobile-pen-code')) {
+      const mobileCode = parsed.shortJoin || parsed.code || '';
+      if ($('mobile-pen-code-val')) $('mobile-pen-code-val').textContent = mobileCode;
+      if ($('mobile-pen-code-cmd-arg')) $('mobile-pen-code-cmd-arg').textContent = mobileCode;
+      $('what').textContent = 'Use this pen code on a Mac, Linux, or Windows computer.';
+      $('mobile-pen-code').hidden = false;
+      if ($('mobile-copy-code')) {
+        $('mobile-copy-code').onclick = async () => {
+          try {
+            await nav.clipboard.writeText(mobileCode);
+            if ($('mobile-copied')) $('mobile-copied').textContent = 'Code copied.';
+          } catch (_) {
+            if ($('mobile-copied')) $('mobile-copied').textContent = 'Copy failed — select the code above.';
+          }
+        };
+      }
+      if ($('mobile-copy-link')) {
+        $('mobile-copy-link').onclick = async () => {
+          try {
+            await nav.clipboard.writeText(parsed.cleanLink);
+            if ($('mobile-copied')) $('mobile-copied').textContent = 'Link copied.';
+          } catch (_) {
+            if ($('mobile-copied')) $('mobile-copied').textContent = 'Copy failed — copy the link from your browser.';
+          }
+        };
+      }
+      return fetchFn('/hogman/v1/network').then(r => (r.ok ? r.json() : null)).then(n => {
+        if (!n || !n.zone) return;
+        const isWork = n.theme === 'work';
+        $('title').textContent = 'Join ' + n.zone;
+        if (isWork) {
+          applyWorkTheme(doc, n.zone, false);
+          $('what').textContent = 'Use this join code on a Mac, Linux, or Windows computer.';
+          if ($('mobile-pen-code-lead')) {
+            $('mobile-pen-code-lead').textContent =
+              'Phones can\'t join directly yet — the Hogman phone app is coming soon. Open this link on your computer, or enter this join code with Hogman:';
+          }
+        }
+      }).catch(() => {});
+    }
     err('Phones can\'t join yet: the Hogman phone app is coming soon. ' +
         'For now, open this link on a macOS, Linux, or Windows computer.');
     return Promise.resolve();
   }
 
   const { kind, forShare, cleanLink } = parsed;
+  const isPenCode = kind === 'pen_code';
   const host = loc.host;
   let isWorkTheme = false;
   let penZone = '';
@@ -162,8 +204,10 @@ export function initJoinPage({
   const touched = { name: false, target: false, note: false };
   let unixCmd = '';
   let longCmd = '';
+  let existingCmd = '';
   let winStartCmd = '';
   let winManualCmd = '';
+  let winExistingCmd = '';
   let commandReady = true;
 
   const setFieldErr = (el, msg) => {
@@ -192,17 +236,26 @@ export function initJoinPage({
 
   const renderCommands = () => {
     if (!hasShareBuilder) {
-      ({
-        startCmd: unixCmd,
-        manualCmd: longCmd,
-        winStartCmd,
-        winManualCmd,
-      } = buildJoinCommands({ host, cleanLink, forShare, isWork: isWorkTheme }));
+      const built = buildJoinCommands({ host, cleanLink, forShare, isWork: isWorkTheme });
+      unixCmd = built.startCmd;
+      longCmd = built.manualCmd;
+      existingCmd = built.existingCmd || '';
+      winStartCmd = built.winStartCmd;
+      winManualCmd = built.winManualCmd;
+      winExistingCmd = built.winExistingCmd || '';
       commandReady = true;
       $('cmd').textContent = unixCmd;
       $('cmd-manual').textContent = longCmd;
       if ($('win-cmd')) $('win-cmd').textContent = winStartCmd;
       if ($('win-cmd-manual')) $('win-cmd-manual').textContent = winManualCmd;
+      if ($('unix-existing-box')) {
+        $('unix-existing-box').hidden = !(isPenCode && existingCmd);
+        if ($('cmd-existing')) $('cmd-existing').textContent = existingCmd;
+      }
+      if ($('win-existing-box')) {
+        $('win-existing-box').hidden = !(isPenCode && winExistingCmd);
+        if ($('win-cmd-existing')) $('win-cmd-existing').textContent = winExistingCmd;
+      }
       setCopyDisabled(false);
       return;
     }
@@ -363,7 +416,31 @@ export function initJoinPage({
       }
     };
   }
-  $('redeem').textContent = kind === 'invite' ? 'asks you to pick your name, validates' : 'verifies';
+  if ($('copy-existing')) {
+    $('copy-existing').onclick = async () => {
+      if (!existingCmd) return;
+      try {
+        await nav.clipboard.writeText(existingCmd);
+        if ($('copied-existing')) $('copied-existing').textContent = 'Copied.';
+      } catch (_) {
+        if ($('copied-existing')) $('copied-existing').textContent = 'Copy failed — select the command above.';
+      }
+    };
+  }
+  if ($('win-copy-existing')) {
+    $('win-copy-existing').onclick = async () => {
+      if (!winExistingCmd) return;
+      try {
+        await nav.clipboard.writeText(winExistingCmd);
+        if ($('win-copied-existing')) $('win-copied-existing').textContent = 'Copied.';
+      } catch (_) {
+        if ($('win-copied-existing')) $('win-copied-existing').textContent = 'Copy failed — select the command above.';
+      }
+    };
+  }
+  $('redeem').textContent = isPenCode
+    ? 'confirms the pen, asks you to pick your name, and validates'
+    : (kind === 'invite' ? 'asks you to pick your name, validates' : 'verifies');
 
   return fetchFn('/hogman/v1/network').then(r => {
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -385,13 +462,34 @@ export function initJoinPage({
     updateSharePlaceholders();
     renderCommands();
     updateLead();
-    $('what').textContent = kind === 'invite'
-      ? (isWork ? 'You have been invited to join this private network. This link works once.' : 'You have been invited. This link works once.')
-      : kind === 'share'
-        ? (isWork
-            ? 'Bridge a local LAN controller or internal web app into this pen. This link works once, for an hour.'
-            : 'Put an app or folder into this pen from this computer. This link works once, for an hour.')
-        : 'Add another device. This link works once, for an hour.';
+    if (isPenCode) {
+      const warnCopy = isWork
+        ? 'This command embeds a reusable join code — only share it with people who belong in this network.'
+        : 'This command embeds a reusable pen code — only share it with people who belong in this pen.';
+      if ($('key-warn')) $('key-warn').textContent = warnCopy;
+      if ($('win-key-warn')) $('win-key-warn').textContent = warnCopy;
+      if ($('pen-code-device-note')) {
+        $('pen-code-device-note').hidden = false;
+        if (isWork) {
+          $('pen-code-device-note').replaceChildren(
+            doc.createTextNode('Already a member adding another workstation for yourself? Use '),
+            Object.assign(doc.createElement('strong'), { textContent: 'Add a device' }),
+            doc.createTextNode(' in the portal instead.'),
+          );
+        }
+      }
+    }
+    $('what').textContent = isPenCode
+      ? (isWork
+          ? 'Join this private network with a join code. You\'ll pick a handle and connect within 15 minutes.'
+          : 'Join this pen with a pen code. You\'ll pick a handle and connect within 15 minutes.')
+      : kind === 'invite'
+        ? (isWork ? 'You have been invited to join this private network. This link works once.' : 'You have been invited. This link works once.')
+        : kind === 'share'
+          ? (isWork
+              ? 'Bridge a local LAN controller or internal web app into this pen. This link works once, for an hour.'
+              : 'Put an app or folder into this pen from this computer. This link works once, for an hour.')
+          : 'Add another device. This link works once, for an hour.';
     if (n.cert_mode && n.cert_mode !== 'public') {
       err('This network returned an unrecognized certificate mode.');
       return;

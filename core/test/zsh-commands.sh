@@ -34,8 +34,10 @@ import { buildJoinCommands } from "./core/join-page/commands.js";
 const host = process.argv[1];
 const link = process.argv[2];
 const shareLink = `${link}&for=share`;
+const penCodeLink = `https://${host}/join#c=k7m4-p9x2-q3w8`;
 for (const opts of [
   { host, cleanLink: link, forShare: false, isWork: false },
+  { host, cleanLink: penCodeLink, forShare: false, isWork: false },
   { host, cleanLink: shareLink, forShare: true, isWork: false },
   { host, cleanLink: shareLink, forShare: true, isWork: true },
   {

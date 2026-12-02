@@ -20,6 +20,30 @@ die() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
 # A terminal we can really open (/dev/tty exists even where opening it fails).
 have_tty() { (exec </dev/tty) 2>/dev/null; }
 
+# Validate and canonicalize a 12-char Crockford base32 pen code into xxxx-xxxx-xxxx.
+# Sets _pen_code_fmt on success; returns 1 on invalid input.
+canon_pen_code() {
+  _raw="$1"
+  _stripped="$(printf '%s' "$_raw" | tr -d '-')"
+  case "$_stripped" in
+    ""|*[!0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*) return 1 ;;
+  esac
+  _canon="$(printf '%s' "$_stripped" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz' | tr 'oil' '011')"
+  case "$_canon" in
+    *[!0123456789abcdefghjkmnpqrstvwxyz]*) return 1 ;;
+  esac
+  case "$_canon" in
+    ????????????) ;;
+    *) return 1 ;;
+  esac
+  _p1="${_canon%????????}"
+  _rest="${_canon#????}"
+  _p2="${_rest%????}"
+  _p3="${_canon#????????}"
+  _pen_code_fmt="${_p1}-${_p2}-${_p3}"
+  return 0
+}
+
 case "$(uname -s)" in
   Darwin) os="Darwin"; config_base="$HOME/Library/Application Support/hogman" ;;
   Linux)  os="Linux";  config_base="${XDG_CONFIG_HOME:-$HOME/.config}/hogman" ;;
@@ -156,8 +180,10 @@ if [ -z "$link" ]; then
 fi
 link="$(printf '%s' "$link" | tr -d ' \r\n\t')"
 
-# Compact token form (t=<tok>, k=<key>, k=<key>&for=share) avoids repeating
-# the gate hostname when HOGMAN_EXPECTED_HOST is already pinned.
+# Compact token form (t=<tok>, k=<key>, k=<key>&for=share, c=<code>) avoids
+# repeating the gate hostname when HOGMAN_EXPECTED_HOST is already pinned.
+# Short pen-code form (<pen>/<code>) hard-pins to <pen>.gate.hogman.network;
+# explicit <host>/<code> fails closed unless HOGMAN_EXPECTED_HOST matches <host>.
 case "$link" in
   t=*|k=*)
     if [ -z "${HOGMAN_EXPECTED_HOST:-}" ]; then
@@ -184,9 +210,61 @@ case "$link" in
     esac
     link="https://$HOGMAN_EXPECTED_HOST/join#$_frag"
     ;;
+  c=*)
+    if [ -z "${HOGMAN_EXPECTED_HOST:-}" ]; then
+      die "short pen code requires HOGMAN_EXPECTED_HOST; paste the full https://<host>/join#c=... link or <pen>/<code> instead"
+    fi
+    case "$HOGMAN_EXPECTED_HOST" in
+      ""|*[!a-zA-Z0-9.:-]*) die "unexpected host: $HOGMAN_EXPECTED_HOST" ;;
+    esac
+    if ! canon_pen_code "${link#c=}"; then
+      die "that doesn't look like a Hogman pen code (invalid code)"
+    fi
+    link="https://$HOGMAN_EXPECTED_HOST/join#c=$_pen_code_fmt"
+    ;;
+  https://*|http://*)
+    ;;
+  */*)
+    _left="${link%%/*}"
+    _right="${link#*/}"
+    case "$_right" in
+      */*) ;;
+      *)
+        if canon_pen_code "$_right"; then
+          case "$_left" in
+            *.*|*:*)
+              if [ -z "${HOGMAN_EXPECTED_HOST:-}" ]; then
+                die "short pen code with an explicit host requires HOGMAN_EXPECTED_HOST; paste the full https://<host>/join#c=... link instead"
+              fi
+              case "$_left" in
+                ""|*[!a-zA-Z0-9.:-]*) die "the link's address looks wrong: $_left" ;;
+              esac
+              _left_lc="$(printf '%s' "$_left" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+              _exp_lc="$(printf '%s' "$HOGMAN_EXPECTED_HOST" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+              if [ "$_left_lc" != "$_exp_lc" ]; then
+                die "refusing link for $_left (expected $HOGMAN_EXPECTED_HOST)"
+              fi
+              link="https://$HOGMAN_EXPECTED_HOST/join#c=$_pen_code_fmt"
+              ;;
+            *)
+              _pen="$(printf '%s' "$_left" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+              case "$_pen" in
+                ""|-*|*-|*[!0123456789abcdefghijklmnopqrstuvwxyz-]*)
+                  die "that doesn't look like a Hogman pen code (invalid pen name)" ;;
+              esac
+              if [ "${#_pen}" -gt 63 ]; then
+                die "that doesn't look like a Hogman pen code (pen name too long)"
+              fi
+              link="https://${_pen}.gate.hogman.network/join#c=$_pen_code_fmt"
+              ;;
+          esac
+        fi
+        ;;
+    esac
+    ;;
 esac
 
-# https://<host>/join#t=... (an invite) or #k=... (a device link).
+# https://<host>/join#t=... (invite), #k=... (device link), or #c=... (pen code).
 case "$link" in
   https://*) ;;
   *) die "that doesn't look like a Hogman invite link (it starts https:// and contains /join#)" ;;
@@ -196,15 +274,25 @@ host="${host%%/*}"
 case "$host" in
   ""|*[!a-zA-Z0-9.:-]*) die "the link's address looks wrong: $host" ;;
 esac
-# Anchor the path strictly to non-empty /join#t=... or /join#k=... on that exact host.
+# Anchor the path strictly to non-empty /join#t=..., /join#k=..., or /join#c=... on that exact host.
 case "$link" in
   "https://$host/join#t=&"*|"https://$host/join#k=&"*)
     die "that doesn't look like a Hogman invite link (empty token)" ;;
   "https://$host/join#t="?*|"https://$host/join#k="?*) ;;
-  *) die "that doesn't look like a Hogman invite link (expected https://<host>/join#t=... or #k=...)" ;;
+  "https://$host/join#c="?*)
+    if ! canon_pen_code "${link#https://$host/join#c=}"; then
+      die "that doesn't look like a Hogman pen code (invalid code)"
+    fi
+    link="https://$host/join#c=$_pen_code_fmt"
+    ;;
+  *) die "that doesn't look like a Hogman invite link (expected https://<host>/join#t=..., #k=..., or #c=...)" ;;
 esac
-if [ -n "${HOGMAN_EXPECTED_HOST:-}" ] && [ "$host" != "$HOGMAN_EXPECTED_HOST" ]; then
-  die "refusing link for $host (expected $HOGMAN_EXPECTED_HOST)"
+if [ -n "${HOGMAN_EXPECTED_HOST:-}" ]; then
+  _host_lc="$(printf '%s' "$host" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+  _exp_lc="$(printf '%s' "$HOGMAN_EXPECTED_HOST" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+  if [ "$_host_lc" != "$_exp_lc" ]; then
+    die "refusing link for $host (expected $HOGMAN_EXPECTED_HOST)"
+  fi
 fi
 
 rc=0

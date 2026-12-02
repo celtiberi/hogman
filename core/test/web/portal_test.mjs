@@ -5,7 +5,7 @@ import test from 'node:test';
 import { createApiClient } from '../../portal/js/api.js';
 import { renderBillingBanner, renderPenDelete } from '../../portal/js/billing.js';
 import { createDeviceLinkAdder, renderMyDevices, renderPendingDeviceKeys } from '../../portal/js/devices.js';
-import { renderDirectory } from '../../portal/js/directory.js';
+import { renderDirectory, renderOverview } from '../../portal/js/directory.js';
 import {
   createPressTwice,
   formatDuration,
@@ -15,6 +15,7 @@ import {
   relativeTime,
 } from '../../portal/js/dom.js';
 import { createHostBuilderSection } from '../../portal/js/host_builder.js';
+import { createAuditSection, createHerdSection, createPenCodeSection } from '../../portal/js/members.js';
 
 class FakeClassList {
   constructor() {
@@ -782,4 +783,276 @@ test('portal and join-page HTML/JS contain zero maxlength/maxLength (I-53 / D-56
     }
   }
   assert.ok(checked >= 5);
+});
+
+test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle, and enforces press-twice leak containment', async () => {
+  const ids = [
+    'pen-code-card', 'pen-code-title', 'pen-code-badge', 'pen-code-intro',
+    'pen-code-closed', 'pen-code-open-form', 'pen-code-ttl', 'pen-code-max-uses',
+    'pen-code-open-btn', 'pen-code-closed-cap',
+    'pen-code-open', 'pen-code-meta', 'pen-code-cap-note', 'pen-code-restart-note',
+    'pen-code-active-wrap', 'pen-code-qr', 'pen-code-url', 'pen-code-copy-url',
+    'pen-code-copy-code', 'pen-code-cli', 'pen-code-copy-cli',
+    'pen-code-extend-ttl', 'pen-code-extend-btn', 'pen-code-rotate-btn', 'pen-code-close-btn',
+    'pen-code-leak', 'pen-code-leak-summary', 'pen-code-leak-skipped', 'pen-code-revoke-btn',
+    'pen-code-info', 'pen-code-err',
+  ];
+  const { byId, doc } = makeFakeDoc(ids);
+  byId['pen-code-qr'].removeAttribute = () => {};
+  byId['pen-code-ttl'].value = '24h';
+  byId['pen-code-max-uses'].value = '5';
+  byId['pen-code-extend-ttl'].value = '7d';
+
+  let me = { is_admin: false, pen_code_supported: false };
+  let isWork = false;
+  const apiCalls = [];
+  let serverState = {
+    open: false,
+    members_used: 2,
+    members_max: 25,
+    devices_used: 4,
+    devices_max: 50,
+    remaining_capacity: 23,
+    capacity_bottleneck: 'member_cap',
+  };
+
+  const api = async (method, path, body) => {
+    apiCalls.push({ method, path, body });
+    if (method === 'GET' && path === '/admin/pen-code') return serverState;
+    if (method === 'POST' && path === '/admin/pen-code') {
+      serverState = {
+        open: true,
+        id: 7,
+        code: 'k7m4-p9x2-q3w8',
+        short_join: 'bobo/k7m4-p9x2-q3w8',
+        url: 'https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8',
+        qr_svg: '<svg/>',
+        expires_at: 1_700_100_000,
+        use_count: 2,
+        max_uses: body.max_uses,
+        members_used: 4,
+        members_max: 500,
+        devices_used: 499,
+        devices_max: 500,
+        remaining_capacity: 1,
+        capacity_bottleneck: 'device_cap',
+        removable_handles: ['bob', 'carol'],
+        skipped_admin_handles: ['dave'],
+      };
+      return serverState;
+    }
+    if (method === 'POST' && path === '/admin/pen-code/extend') {
+      serverState = { ...serverState, expires_at: 1_700_700_000 };
+      return serverState;
+    }
+    if (method === 'DELETE' && path === '/admin/pen-code') {
+      serverState = {
+        open: false,
+        members_used: 4,
+        members_max: 500,
+        devices_used: 499,
+        devices_max: 500,
+        remaining_capacity: 1,
+        capacity_bottleneck: 'device_cap',
+        recent_closed: {
+          id: 7,
+          closed_at: 1_700_050_000,
+          close_reason: 'manual',
+          use_count: 2,
+          removable_handles: ['bob', 'carol'],
+          skipped_admin_handles: ['dave'],
+        },
+      };
+      return serverState;
+    }
+    if (method === 'POST' && path === '/admin/pen-code/revoke-members') {
+      serverState = {
+        open: false,
+        members_used: 2,
+        members_max: 500,
+        devices_used: 497,
+        devices_max: 500,
+        remaining_capacity: 3,
+        capacity_bottleneck: 'device_cap',
+      };
+      return { pen_code_id: body.pen_code_id, closed: true, removed: ['bob', 'carol'], skipped: ['dave'] };
+    }
+    throw new Error(`unexpected api call ${method} ${path}`);
+  };
+
+  let auditRefreshes = 0;
+  let memberRevokes = 0;
+  const copied = [];
+  const pressTwice = createPressTwice({ setTimer: () => 1, clearTimer() {} });
+  const section = createPenCodeSection({
+    doc,
+    api,
+    pressTwice,
+    clipboard: { writeText: async t => copied.push(t) },
+    getMe: () => me,
+    getIsWork: () => isWork,
+    onAuditChanged: () => { auditRefreshes += 1; },
+    onMembersRevoked: async () => { memberRevokes += 1; },
+  });
+
+  // 1. Non-admin (or rollout skew where pen_code_supported is absent) makes ZERO API calls and stays hidden.
+  await section.load();
+  assert.equal(apiCalls.length, 0);
+  assert.equal(byId['pen-code-card'].hidden, true);
+
+  me = { is_admin: true, pen_code_supported: false };
+  await section.load();
+  assert.equal(apiCalls.length, 0);
+  assert.equal(byId['pen-code-card'].hidden, true);
+
+  // 2. Admin with pen_code_supported loads closed state.
+  me = { is_admin: true, pen_code_supported: true };
+  await section.load();
+  assert.equal(apiCalls.length, 1);
+  assert.equal(byId['pen-code-card'].hidden, false);
+  assert.equal(byId['pen-code-closed'].hidden, false);
+  assert.equal(byId['pen-code-open'].hidden, true);
+  assert.equal(byId['pen-code-badge'].textContent, 'Closed');
+
+  // 3. Invalid max_uses shows client error without hitting API.
+  byId['pen-code-max-uses'].value = '500';
+  await byId['pen-code-open-form'].onsubmit({ preventDefault() {} });
+  assert.equal(byId['pen-code-err'].hidden, false);
+  assert.equal(apiCalls.length, 1);
+
+  // 4. Open pen code shows QR, link, CLI command, device-cap bottleneck note, and leak panel.
+  byId['pen-code-max-uses'].value = '5';
+  await byId['pen-code-open-form'].onsubmit({ preventDefault() {} });
+  assert.deepEqual(apiCalls[1], { method: 'POST', path: '/admin/pen-code', body: { ttl: '24h', max_uses: 5 } });
+  assert.equal(byId['pen-code-badge'].textContent, 'Open');
+  assert.equal(byId['pen-code-url'].textContent, 'https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8');
+  assert.equal(byId['pen-code-cli'].textContent, '~/hogman join bobo/k7m4-p9x2-q3w8');
+  assert.equal(byId['pen-code-cap-note'].hidden, false);
+  assert.match(byId['pen-code-cap-note'].textContent, /499\/500 devices used/);
+  assert.equal(byId['pen-code-leak'].hidden, false);
+  assert.match(byId['pen-code-leak-summary'].textContent, /bob, carol/);
+  assert.match(byId['pen-code-leak-skipped'].textContent, /dave/);
+  assert.equal(byId['pen-code-revoke-btn'].textContent, 'Close & remove 2 members');
+
+  // Copy buttons work cleanly.
+  await byId['pen-code-copy-url'].onclick();
+  await byId['pen-code-copy-code'].onclick();
+  await byId['pen-code-copy-cli'].onclick();
+  assert.deepEqual(copied, [
+    'https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8',
+    'bobo/k7m4-p9x2-q3w8',
+    '~/hogman join bobo/k7m4-p9x2-q3w8',
+  ]);
+
+  // 5. Extend and press-twice Rotate.
+  await byId['pen-code-extend-btn'].onclick();
+  assert.deepEqual(apiCalls[2], { method: 'POST', path: '/admin/pen-code/extend', body: { ttl: '7d' } });
+
+  await byId['pen-code-rotate-btn'].onclick();
+  assert.equal(apiCalls.length, 3, 'first click on Rotate must only arm');
+  await byId['pen-code-rotate-btn'].onclick();
+  assert.deepEqual(apiCalls[3], { method: 'POST', path: '/admin/pen-code', body: { ttl: '7d', max_uses: 5 } });
+
+  // 6. Close keeps post-close leak containment visible via recent_closed.
+  await byId['pen-code-close-btn'].onclick();
+  assert.deepEqual(apiCalls[4], { method: 'DELETE', path: '/admin/pen-code', body: undefined });
+  assert.equal(byId['pen-code-badge'].textContent, 'Closed');
+  assert.equal(byId['pen-code-leak'].hidden, false);
+  assert.equal(byId['pen-code-revoke-btn'].textContent, 'Remove 2 members');
+
+  // 7. Leak containment requires press-twice confirmation before POST /admin/pen-code/revoke-members.
+  await byId['pen-code-revoke-btn'].onclick();
+  assert.equal(apiCalls.length, 5, 'first click on Remove members must arm without calling API');
+  assert.match(byId['pen-code-revoke-btn'].textContent, /Remove 2 members permanently\? \(bob, carol\)/);
+  await byId['pen-code-revoke-btn'].onclick();
+  assert.deepEqual(apiCalls[5], { method: 'POST', path: '/admin/pen-code/revoke-members', body: { pen_code_id: 7 } });
+  assert.equal(memberRevokes, 1);
+  assert.equal(byId['pen-code-leak'].hidden, true);
+  assert.ok(auditRefreshes >= 4);
+
+  // 8. Restart-hidden notice hides QR/URL while keeping status open.
+  serverState = {
+    open: true,
+    id: 8,
+    code_hidden_after_restart: true,
+    expires_at: 1_700_800_000,
+    use_count: 1,
+    max_uses: 10,
+    members_used: 3,
+    members_max: 25,
+    devices_used: 5,
+    devices_max: 50,
+    remaining_capacity: 9,
+    capacity_bottleneck: 'pen_code_cap',
+  };
+  await section.load();
+  assert.equal(byId['pen-code-restart-note'].hidden, false);
+  assert.equal(byId['pen-code-active-wrap'].hidden, true);
+
+  // 9. Overview open-door banner shows when open (Personal vs Work) and hides when closed.
+  const ovDom = makeFakeDoc([
+    'overview', 'overview-pen-code-badge',
+    'stat-members', 'stat-members-sub',
+    'stat-devices', 'stat-devices-sub',
+    'stat-sites', 'stat-sites-sub',
+    'stat-plan-label', 'stat-plan', 'stat-plan-sub',
+  ]);
+  renderOverview(ovDom.doc, {
+    me: { is_admin: true, is_owner: true, owners: 2 },
+    herd: { q: '', total: 3, unfilteredTotal: 3 },
+    cachedSites: [],
+    cachedAdminDevices: [],
+    penCodeView: serverState,
+    isWork: false,
+  });
+  assert.equal(ovDom.byId['overview-pen-code-badge'].hidden, false);
+  assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Pen code is open.*1 of 10 used/);
+
+  renderOverview(ovDom.doc, {
+    me: { is_admin: true, is_owner: true, owners: 2 },
+    herd: { q: '', total: 3, unfilteredTotal: 3 },
+    cachedSites: [],
+    cachedAdminDevices: [],
+    penCodeView: serverState,
+    isWork: true,
+  });
+  assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Join code is open.*1 of 10 used/);
+
+  // 10. Herd shows pen-code provenance badge and Audit renders pen_code.* labels + warn styles.
+  const herdDom = makeFakeDoc(['herd-err', 'herd-count', 'herd-more', 'herd-q', 'herd-form', 'members', 'solo-owner']);
+  const herd = createHerdSection({
+    doc: herdDom.doc,
+    api: async () => ({
+      total: 1,
+      members: [{ id: 2, handle: 'bob', role: 'member', status: 'active', devices: 1, pen_code_id: 7 }],
+    }),
+    pressTwice,
+    getMe: () => ({ is_admin: true, is_owner: true, owners: 1, member: { id: 1 } }),
+    getIsWork: () => true,
+    onAfterKick: () => {},
+    onAuditChanged: () => {},
+    onOverviewChanged: () => {},
+  });
+  await herd.load(false);
+  const rowText = JSON.stringify(herdDom.byId.members.children);
+  assert.ok(rowText.includes('joined via join code'), 'Work Herd row must show joined via join code tag');
+
+  const auditDom = makeFakeDoc(['audit-err', 'audit-list', 'audit-count', 'audit-empty', 'audit-more', 'audit-refresh']);
+  const audit = createAuditSection({
+    doc: auditDom.doc,
+    api: async () => [
+      { action: 'pen_code.open', actor: 'alice', target: 'pen_code#7', at: 1_700_000_000 },
+      { action: 'pen_code.auto_close', actor: 'system', target: 'pen_code#7', at: 1_700_000_010 },
+      { action: 'pen_code.brute_force_alert', actor: 'system', target: 'bobo.pens.example.com', at: 1_700_000_020 },
+    ],
+    getIsWork: () => false,
+  });
+  await audit.load();
+  const tags = auditDom.byId['audit-list'].children.map(row => row.children[0].children[0].children[0]);
+  assert.equal(tags[0].textContent, 'pen code opened');
+  assert.equal(tags[0].className, 'tag');
+  assert.equal(tags[1].textContent, 'pen code auto-closed');
+  assert.equal(tags[1].className, 'tag warn');
+  assert.equal(tags[2].textContent, 'failed pen-code burst');
+  assert.equal(tags[2].className, 'tag warn');
 });
