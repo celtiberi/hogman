@@ -234,14 +234,30 @@ if [ "${NO_DEPLOY:-}" != 1 ]; then
     exit 1
   fi
 
-  gh release edit "$tag" --repo "$repo" --draft=false --latest
+  if [ "${RELEASE_PRERELEASE:-0}" = "1" ]; then
+    gh release edit "$tag" --repo "$repo" --draft=false --prerelease --latest=false
+    state_ok="$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease \
+      --jq 'if (.isDraft == false and .isPrerelease == true) then "ok" else "bad" end')"
+    [ "$state_ok" = "ok" ] || { echo "release $tag did not land in prerelease state" >&2; exit 1; }
 
-  live=""
-  for _ in 1 2 3 4 5; do
-    live="$(curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/$repo/releases/latest/download/latest" 2>/dev/null | tr -d '\r\n' || true)"
-    [ "$live" = "$ver" ] && break
-    sleep 2
-  done
-  [ "$live" = "$ver" ] || { echo "live latest returned '$live', expected '$ver'" >&2; exit 1; }
-  echo "live: https://github.com/$repo/releases/tag/$tag (latest -> $live)"
+    live=""
+    for _ in 1 2 3 4 5; do
+      live="$(curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/$repo/releases/download/$tag/latest" 2>/dev/null | tr -d '\r\n' || true)"
+      [ "$live" = "$ver" ] && break
+      sleep 2
+    done
+    [ "$live" = "$ver" ] || { echo "prerelease $tag/latest returned '$live', expected '$ver'" >&2; exit 1; }
+    echo "prerelease live: https://github.com/$repo/releases/tag/$tag (promote via promote.yml after staging verification)"
+  else
+    gh release edit "$tag" --repo "$repo" --draft=false --latest
+
+    live=""
+    for _ in 1 2 3 4 5; do
+      live="$(curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/$repo/releases/latest/download/latest" 2>/dev/null | tr -d '\r\n' || true)"
+      [ "$live" = "$ver" ] && break
+      sleep 2
+    done
+    [ "$live" = "$ver" ] || { echo "live latest returned '$live', expected '$ver'" >&2; exit 1; }
+    echo "live: https://github.com/$repo/releases/tag/$tag (latest -> $live)"
+  fi
 fi

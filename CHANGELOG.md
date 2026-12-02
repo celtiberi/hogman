@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2026.12.02-85ea840] - 2026-12-02
+
+### Added
+- Show a live terminal activity spinner (with elapsed time, download progress, and startup phases) on `stderr` during slow `hogman` CLI operations (`join`, `update`, `share`, `status`, `doctor`, `leave`) and a download progress bar in the `start.sh` / `start.ps1` installers when attached to a terminal (auto-suppressed on pipes, `--json`, `TERM=dumb`, or `HOGMAN_NO_SPINNER=1`).
+
+### Changed
+- Auto-refresh the pen homepage directory and device list when returning to the tab (`visibilitychange` / `focus` / `pageshow`) and every 15s while visible, diffing snapshots and deferring redraws while an inline note edit or Remove confirmation is active.
+- Remove specific hardware brand lists from `core/portal` copy.
+- Make active pen names clickable (`https://home.<pen>`) in the browser extension popup (`v0.1.2`).
+
+### Fixed
+- Client (`hogman`, `I-91`): restart running `hogman-native-host` processes belonging to the target config directory on macOS, Linux, and Windows whenever `EnsureCanonicalBinary`, `hogman update`, `hogman browser-setup`, or `hogman uninstall` replaces or removes the managed binary (and self-exit `hogman-native-host` in `watch` mode if its binary changes on disk), preventing stale long-lived browser native hosts from failing mutual `/status` HMAC checks with a false `squatted` (`blocked (unverified port listener)`) error after upgrading; also skip redundant canonical binary rewrites when SHA-256 already matches and warn during `join` when other pen agents are still running an older binary.
+- Client (`hogman`, `I-92`): preserve pen LaunchAgent plists, systemd user units, and Windows Run entries across updates and timeouts (waiting for async macOS `launchctl bootout` teardown and retrying transient `bootstrap` error 5 without deleting existing plists), automatically migrate any installed pen whose job still points to a non-canonical binary (such as a legacy per-pen `hogman-join`) onto `<configBase>/bin/hogman` during both `hogman update` and `join` (removing stale per-pen copies after success), and report `running an old hogman version — run update` in `hogman status` / `hogman doctor` when a legacy Hogman job answers `403`/unauthenticated while keeping fail-closed `squatted` protection for unknown listeners and the browser extension.
+- Guard macOS LaunchAgent (`launchctl bootout`) and Linux `systemd --user` (`systemctl --user stop/disable`) operations by verifying the loaded job's `agent <dir>` / `__share-run <dir>` path matches the current config base, and ensure `--no-service` joins never stop or rewrite login services.
+
 ## [2026.12.02-73ac4d0] - 2026-12-02
 
 ### Added
