@@ -480,6 +480,9 @@ func TestStartPs1BehaviorAndSecurity(t *testing.T) {
 			if err != nil || !strings.Contains(out, "FAKE_HOGMAN_ARGS:https://staging.example.com/join#c=k7m4-p9x2-q3w8") {
 				t.Fatalf("case 10e (pinned explicit host/code) failed: err=%v out=%s", err, out)
 			}
+			if !strings.Contains(curlLog, "https://staging.example.com/join/dl/"+binFile) {
+				t.Fatalf("case 10e fetched unexpected host: %s", curlLog)
+			}
 
 			for _, bad := range []string{
 				"c=",

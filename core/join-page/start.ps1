@@ -319,13 +319,14 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
         }
         $link = "https://$expected/join#$link"
     } elseif ($link -match '^c=(.*)$') {
+        $rawCode = $Matches[1]
         if ([string]::IsNullOrWhiteSpace($expected)) {
             Die "short pen code requires -ExpectedHost; paste the full https://<host>/join#c=... link or <pen>/<code> instead"
         }
         if ($expected -notmatch '^[a-zA-Z0-9.:-]+\z') {
             Die "unexpected host: $expected"
         }
-        $fmtCode = ConvertTo-CanonicalPenCode -Raw $Matches[1]
+        $fmtCode = ConvertTo-CanonicalPenCode -Raw $rawCode
         if ([string]::IsNullOrEmpty($fmtCode)) {
             Die "that doesn't look like a Hogman pen code (invalid code)"
         }
@@ -362,7 +363,8 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
     }
     if ($link -match '^https://([a-zA-Z0-9.:-]+)/join#c=([^&\s]+)\z') {
         $linkHost = $Matches[1]
-        $fmtCode = ConvertTo-CanonicalPenCode -Raw $Matches[2]
+        $rawCode = $Matches[2]
+        $fmtCode = ConvertTo-CanonicalPenCode -Raw $rawCode
         if ([string]::IsNullOrEmpty($fmtCode)) {
             Die "that doesn't look like a Hogman pen code (invalid code)"
         }
