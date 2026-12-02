@@ -150,7 +150,15 @@ function Download-AndInstall([string]$CurlExe, [string]$Arch, [string]$FileName,
         $want = Parse-ExpectedSHA256 -SumsPath $sumsPath -TargetFile $FileName
         if ([string]::IsNullOrWhiteSpace($want)) { return 2 }
 
-        & $CurlExe -fsSL --proto '=https' --proto-redir '=https' -o $binPath $BinUrl | Out-Null
+        $showProgress = $false
+        if ($env:TERM -ne "dumb" -and $env:HOGMAN_NO_SPINNER -ne "1") {
+            try { $showProgress = -not [Console]::IsErrorRedirected } catch { $showProgress = $false }
+        }
+        if ($showProgress) {
+            & $CurlExe -fL --progress-bar --proto '=https' --proto-redir '=https' -o $binPath $BinUrl | Out-Null
+        } else {
+            & $CurlExe -fsSL --proto '=https' --proto-redir '=https' -o $binPath $BinUrl | Out-Null
+        }
         if ($LASTEXITCODE -ne 0) { return 3 }
 
         $got = Get-FileSHA256Hex -Path $binPath

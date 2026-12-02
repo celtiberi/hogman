@@ -347,9 +347,14 @@ func doctorCheckExtension(configBase string, sys platform.SystemProxyState) (doc
 
 func doctorCmd(o options, u *ui.UI) error {
 	exePath, _ := fsutil.ResolvedExePath()
+	var sp *ui.Spinner
+	if !o.jsonOut {
+		sp = u.Spin("Running diagnostics")
+	}
 	rep := runDoctorWithProbe(state.ConfigBase(), state.SharesBase(), exePath, func(cfg *state.AgentConfig) penapi.PenStatus {
 		return penapi.ProbePenStatus(cfg.LoginServer, o.controlCA, cfg.ControlCA, 3*time.Second)
 	})
+	sp.Stop()
 	if o.jsonOut {
 		return u.WriteJSON(rep)
 	}

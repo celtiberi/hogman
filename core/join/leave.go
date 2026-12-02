@@ -342,15 +342,18 @@ func (r *leaveRunner) checkCanLeave(t leaveTarget, o options) error {
 
 func (r *leaveRunner) checkCanLeaveWithRisk(t leaveTarget, o options) (leaveRisk, error) {
 	var risk leaveRisk
+	checkSpin := r.ui.Spin("Checking %s", t.zone)
 	switch {
 	case t.legacyTS:
 		risk = leaveRiskUnknown
 	case t.cfg == nil:
 		if r.leaveRisk == nil && t.host != "" && r.probePenStatus != nil {
 			if st := r.probePenStatus("https://"+t.host, o.controlCA, ""); st.Kind == penapi.PenStatusDeleted {
+				checkSpin.Stop()
 				return leaveRiskDeleted, nil
 			}
 		}
+		checkSpin.Stop()
 		return leaveRiskNone, nil
 	default:
 		if r.leaveRisk != nil {
@@ -359,6 +362,7 @@ func (r *leaveRunner) checkCanLeaveWithRisk(t leaveTarget, o options) (leaveRisk
 			risk = r.defaultAssessLeaveRisk(t.cfg, o.controlCA)
 		}
 	}
+	checkSpin.Stop()
 	var warning string
 	switch risk {
 	case leaveRiskNone, leaveRiskDeleted:
@@ -474,6 +478,8 @@ func (r *leaveRunner) leaveOneTarget(t leaveTarget) error {
 	} else {
 		r.ui.Step("Leaving %s", t.zone)
 	}
+	leaveSpin := r.ui.Spin("Disconnecting %s", t.zone)
+	defer leaveSpin.Stop()
 	for _, dir := range state.AllSharesIn(r.shBase(), t.zone) {
 		if c, err := state.LoadShare(dir); err == nil {
 			var err error
@@ -514,6 +520,7 @@ func (r *leaveRunner) leaveOneTarget(t leaveTarget) error {
 		}
 	}
 	_ = os.Remove(filepath.Join(r.shBase(), t.zone))
+	leaveSpin.Stop()
 	if !t.quietDone {
 		if t.deleted {
 			r.ui.Say("\n✓ Removed %s from this computer.", t.zone)

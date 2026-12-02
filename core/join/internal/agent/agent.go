@@ -643,12 +643,25 @@ func WaitUp(c *state.AgentConfig, d time.Duration) (*Status, error) {
 // WaitUpCtx polls the agent's authenticated /status endpoint until it reports
 // Up, fails fatally, ctx is cancelled, or d elapses.
 func WaitUpCtx(ctx context.Context, c *state.AgentConfig, d time.Duration) (*Status, error) {
+	return WaitUpWithProgress(ctx, c, d, nil)
+}
+
+// WaitUpWithProgress behaves like WaitUpCtx and invokes onPoll (when non-nil)
+// after each status probe so interactive callers can update progress text.
+func WaitUpWithProgress(ctx context.Context, c *state.AgentConfig, d time.Duration, onPoll func(*Status)) (*Status, error) {
 	deadline := time.Now().Add(d)
 	lastStatusErr := ""
 	for {
 		st, err := State(c)
 		if err == nil && st.Up {
 			return st, nil
+		}
+		if onPoll != nil {
+			if err == nil {
+				onPoll(st)
+			} else {
+				onPoll(nil)
+			}
 		}
 		if err == nil && st.Error != "" {
 			// Only abort immediately on a fatal startup error (!Enrolled, e.g.
