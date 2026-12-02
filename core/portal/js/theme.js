@@ -36,6 +36,13 @@ export function applyWorkTheme(doc) {
     );
   }
   $('invite-note').placeholder = 'Who is it for? (e.g. Jordan \u2014 HVAC contractor, Store North)';
+  if ($('pen-code-title')) $('pen-code-title').textContent = 'Join code';
+  if ($('pen-code-intro')) {
+    $('pen-code-intro').textContent =
+      'Reusable code for onboarding a team. Off by default \u2014 open it while staff join, then close it. Each person picks their own handle when they join.';
+  }
+  if ($('pen-code-open-btn')) $('pen-code-open-btn').textContent = 'Open join code';
+  if ($('pen-code-qr')) $('pen-code-qr').setAttribute('alt', 'QR code for the join code');
 
   $('herd-title').textContent = 'Members';
   $('herd-intro').textContent = 'Everyone with access to this pen. Suspending cuts off all their devices in ~2 seconds and is reversible. Removing ends membership permanently and retires their handle and site names.';

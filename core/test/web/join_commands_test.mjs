@@ -459,3 +459,119 @@ test('join-page extension install buttons and copy use same-origin icon and offi
   assert.ok(html.includes('open its popup and turn on <code id="win-vpn-zone">this pen</code>'));
   assert.ok(joinJS.includes(firefoxURL), 'join.js work-theme VPN notes must link to official Firefox Add-ons URL');
 });
+
+test('parseJoinHash and buildJoinCommands handle #c= pen codes with strict no-redirect curl and existing-install commands', () => {
+  const parsed = parseJoinHash('#c=K7M4-O9I2-L3W8', HOST);
+  assert.deepEqual(parsed, {
+    ok: true,
+    kind: 'pen_code',
+    forShare: false,
+    cleanLink: `https://${HOST}/join#c=k7m4-0912-13w8`,
+    code: 'k7m4-0912-13w8',
+    shortJoin: 'example/k7m4-0912-13w8',
+  });
+
+  // Self-hosted / custom gate host preserves full hostname in shortJoin.
+  const custom = parseJoinHash('#c=k7m4p9x2q3w8', 'gate.example.org');
+  assert.equal(custom.ok, true);
+  assert.equal(custom.shortJoin, 'gate.example.org/k7m4-p9x2-q3w8');
+
+  for (const [label, hash] of [
+    ['empty c', 'c='],
+    ['invalid char u', 'c=k7m4-p9x2-q3wu'],
+    ['c with for=share', 'c=k7m4-p9x2-q3w8&for=share'],
+    ['c mixed with t', 'c=k7m4-p9x2-q3w8&t=abc'],
+    ['c mixed with k', 'c=k7m4-p9x2-q3w8&k=def'],
+  ]) {
+    const res = parseJoinHash(hash, HOST);
+    assert.equal(res.ok, false, `expected failure for ${label}`);
+  }
+
+  const cmds = buildJoinCommands({ host: HOST, cleanLink: parsed.cleanLink, forShare: false, isWork: false });
+  assert.equal(cmds.ok, true);
+  assert.equal(
+    cmds.startCmd,
+    `curl -fsS --proto '=https' https://${HOST}/start | HOGMAN_EXPECTED_HOST='${HOST}' sh -s -- 'c=k7m4-0912-13w8'`,
+  );
+  assert.ok(!cmds.startCmd.includes('-fsSL'), 'pen-code startCmd must not follow redirects');
+  assert.ok(!cmds.winStartCmd.includes('-fsSL'), 'pen-code winStartCmd must not follow redirects');
+  assert.ok(cmds.winStartCmd.includes(`curl.exe -fsS --proto '=https' 'https://${HOST}/start.ps1'`));
+  assert.ok(cmds.winStartCmd.includes(`-ExpectedHost '${HOST}' 'c=k7m4-0912-13w8'`));
+  assert.equal(cmds.existingCmd, '~/hogman join example/k7m4-0912-13w8');
+  assert.equal(cmds.winExistingCmd, `& "$env:USERPROFILE\\hogman.exe" join 'example/k7m4-0912-13w8'`);
+});
+
+test('initJoinPage renders mobile QR pen-code card on phones and desktop pen-code controls on desktop', async () => {
+  // Mobile phone scanning a pen-code QR gets friendly copy + Copy code / Copy link instead of red error.
+  {
+    const { doc, elems } = makeJoinDOM();
+    for (const id of [
+      'mobile-pen-code', 'mobile-pen-code-lead', 'mobile-pen-code-val',
+      'mobile-pen-code-cmd-arg', 'mobile-copy-code', 'mobile-copy-link', 'mobile-copied',
+    ]) {
+      elems.set(id, { id, textContent: '', hidden: id === 'mobile-pen-code', onclick: null, setAttribute() {}, replaceChildren() {} });
+    }
+    const copied = [];
+    let replacedPath = null;
+    await initJoinPage({
+      doc,
+      loc: { hash: '#c=k7m4-p9x2-q3w8', host: HOST, pathname: '/join' },
+      nav: {
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+        clipboard: { writeText: async t => copied.push(t) },
+      },
+      storage: null,
+      hist: { replaceState: (_s, _t, p) => { replacedPath = p; } },
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ zone: 'example.pens.hogman.network', theme: '' }),
+      }),
+    });
+    assert.equal(replacedPath, '/join');
+    assert.equal(elems.get('err').hidden, true);
+    assert.equal(elems.get('main').hidden, true);
+    assert.equal(elems.get('mobile-pen-code').hidden, false);
+    assert.equal(elems.get('mobile-pen-code-val').textContent, 'example/k7m4-p9x2-q3w8');
+    await elems.get('mobile-copy-code').onclick();
+    await elems.get('mobile-copy-link').onclick();
+    assert.deepEqual(copied, ['example/k7m4-p9x2-q3w8', `https://${HOST}/join#c=k7m4-p9x2-q3w8`]);
+  }
+
+  // Desktop Work pen code shows existing-install shortcut, 15m note, and Work "join code" terminology.
+  {
+    const { doc, elems } = makeJoinDOM();
+    for (const id of [
+      'unix-existing-box', 'cmd-existing', 'copy-existing', 'copied-existing',
+      'win-existing-box', 'win-cmd-existing', 'win-copy-existing', 'win-copied-existing',
+      'key-warn', 'win-key-warn', 'pen-code-device-note',
+      'brand-link', 'brand-name', 'brand-tag', 'gate-pill', 'nav-links', 'foot-tagline', 'foot-links',
+    ]) {
+      elems.set(id, { id, textContent: '', hidden: false, onclick: null, setAttribute() {}, replaceChildren() {}, append() {} });
+    }
+    let copied = '';
+    await initJoinPage({
+      doc,
+      loc: { hash: '#c=k7m4-p9x2-q3w8', host: HOST, pathname: '/join' },
+      nav: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)',
+        clipboard: { writeText: async t => { copied = t; } },
+      },
+      storage: null,
+      hist: { replaceState() {} },
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ zone: 'example.pens.hogman.network', theme: 'work' }),
+      }),
+    });
+    assert.equal(elems.get('main').hidden, false);
+    assert.equal(elems.get('unix-existing-box').hidden, false);
+    assert.equal(elems.get('cmd-existing').textContent, '~/hogman join example/k7m4-p9x2-q3w8');
+    assert.equal(elems.get('pen-code-device-note').hidden, false);
+    assert.match(elems.get('what').textContent, /join code.*pick a handle/i);
+    assert.match(elems.get('key-warn').textContent, /reusable join code/i);
+    await elems.get('copy-existing').onclick();
+    assert.equal(copied, '~/hogman join example/k7m4-p9x2-q3w8');
+  }
+});

@@ -1,0 +1,1 @@
+- Resolve `localhost` and `*.localhost` via an in-process non-forwarding loopback resolver (`internal/loopbackdns`) across local proxy, PAC, status probe, and share upstream dialers so Windows clients with stock commented-out `hosts` files never leak `localhost` lookups to upstream DNS or DHCP search domains.

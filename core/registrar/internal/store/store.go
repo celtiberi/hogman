@@ -76,10 +76,24 @@ CREATE TABLE IF NOT EXISTS members (
 	role        TEXT NOT NULL CHECK (role IN ('owner','admin','member')),
 	status      TEXT NOT NULL CHECK (status IN ('active','suspended','removed')),
 	invited_by  INTEGER REFERENCES members(id),
+	pen_code_id INTEGER REFERENCES pen_codes(id),
 	hs_user_id  TEXT NOT NULL,
 	created_at  INTEGER NOT NULL,
 	removed_at  INTEGER
 );
+CREATE TABLE IF NOT EXISTS pen_codes (
+	id           INTEGER PRIMARY KEY,
+	code_hash    TEXT NOT NULL UNIQUE,
+	created_by   INTEGER REFERENCES members(id),
+	created_at   INTEGER NOT NULL,
+	expires_at   INTEGER NOT NULL,
+	max_uses     INTEGER NOT NULL CHECK (max_uses >= 1 AND max_uses <= 100),
+	use_count    INTEGER NOT NULL DEFAULT 0,
+	closed_at    INTEGER,
+	closed_by    INTEGER REFERENCES members(id),
+	close_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pen_codes_one_open ON pen_codes((1)) WHERE closed_at IS NULL;
 CREATE TABLE IF NOT EXISTS invites (
 	id           INTEGER PRIMARY KEY,
 	token_hash   TEXT NOT NULL UNIQUE,
@@ -182,6 +196,7 @@ func Open(path string) (*Store, error) {
 		{"devices", "machine_key", "TEXT NOT NULL DEFAULT ''"},
 		{"devices", "hs_delete_pending", "INTEGER NOT NULL DEFAULT 0"},
 		{"device_keys", "bypass_cap", "INTEGER NOT NULL DEFAULT 0"},
+		{"members", "pen_code_id", "INTEGER REFERENCES pen_codes(id)"},
 	} {
 		if err := ensureColumn(db, m.table, m.col, m.def); err != nil {
 			_ = db.Close()
@@ -409,4 +424,5 @@ var (
 	ErrDeviceKeyAlreadyUsed    = errors.New("device key already used")
 	ErrDeviceKeyAlreadyRevoked = errors.New("device key already revoked")
 	ErrDeviceKeyExpired        = errors.New("device key expired")
+	ErrPenCodeUnavailable      = errors.New("pen code is closed, expired, or full")
 )

@@ -135,3 +135,101 @@ func TestSingleLinePreservesAllLinesAndSanitizes(t *testing.T) {
 		t.Fatalf("SingleLine(whitespace) = %q, want empty", got)
 	}
 }
+
+func TestParsePenCodeForms(t *testing.T) {
+	t.Parallel()
+
+	// 1. Bare <pen>/<code> defaults to gate.hogman.network and decodes Crockford confusables (O->0, I/L->1).
+	l, err := Parse("bobo/K7M4-O9I2-L3W8")
+	if err != nil {
+		t.Fatalf("Parse bare pen code: %v", err)
+	}
+	if !l.IsPenCode || l.Host != "bobo.gate.hogman.network" || l.InviteToken != "hmp_k7m4091213w8" || l.DeviceKey != "" || l.ForShare {
+		t.Fatalf("bare pen code parsed = %+v", l)
+	}
+
+	// 2. Curly/smart quotes and unicode en/em dashes are tolerated.
+	l, err = Parse("\u201cbobo/k7m4\u2013p9x2\u2014q3w8\u201d")
+	if err != nil {
+		t.Fatalf("Parse smart-quoted pen code: %v", err)
+	}
+	if !l.IsPenCode || l.Host != "bobo.gate.hogman.network" || l.InviteToken != "hmp_k7m4p9x2q3w8" {
+		t.Fatalf("smart-quoted pen code = %+v", l)
+	}
+
+	// 3. Explicit host[:port]/<code> for staging/self-hosted.
+	l, err = Parse("staging.example.com:8443/k7m4p9x2q3w8")
+	if err != nil {
+		t.Fatalf("Parse explicit host pen code: %v", err)
+	}
+	if !l.IsPenCode || l.Host != "staging.example.com:8443" || l.InviteToken != "hmp_k7m4p9x2q3w8" {
+		t.Fatalf("explicit host pen code = %+v", l)
+	}
+
+	// 4. Full URL with #c= fragment.
+	l, err = Parse("https://bobo.gate.example.com/join#c=k7m4-p9x2-q3w8")
+	if err != nil {
+		t.Fatalf("Parse #c= URL: %v", err)
+	}
+	if !l.IsPenCode || l.Host != "bobo.gate.example.com" || l.InviteToken != "hmp_k7m4p9x2q3w8" {
+		t.Fatalf("#c= URL = %+v", l)
+	}
+
+	// 5. Custom --gate-domain override applies ONLY to bare <pen>/<code>.
+	l, err = ParseWithGateDomain("bobo/k7m4-p9x2-q3w8", "gate.staging.example")
+	if err != nil {
+		t.Fatalf("ParseWithGateDomain bare: %v", err)
+	}
+	if l.Host != "bobo.gate.staging.example" {
+		t.Fatalf("custom gate domain host = %q", l.Host)
+	}
+	l, err = ParseWithGateDomain("custom.example.com/k7m4-p9x2-q3w8", "gate.staging.example")
+	if err != nil {
+		t.Fatalf("ParseWithGateDomain explicit host: %v", err)
+	}
+	if l.Host != "custom.example.com" {
+		t.Fatalf("explicit host should ignore gate domain override, got %q", l.Host)
+	}
+
+	// 6. Backslash gives actionable '/' hint.
+	_, err = Parse(`bobo\k7m4-p9x2-q3w8`)
+	if err == nil || !strings.Contains(err.Error(), "use '/' instead of '\\'") {
+		t.Fatalf("backslash error = %v, want slash hint", err)
+	}
+
+	// 7. LooksLikePenCode distinguishes valid short pen codes from normal commands/paths.
+	if !LooksLikePenCode("bobo/k7m4-p9x2-q3w8") {
+		t.Fatal("LooksLikePenCode failed for bobo/k7m4-p9x2-q3w8")
+	}
+	if !LooksLikePenCode("staging.example.com:8443/k7m4p9x2q3w8") {
+		t.Fatal("LooksLikePenCode failed for explicit host")
+	}
+	for _, notCode := range []string{
+		"", "status", "leave", "share", "join",
+		"/tmp/k7m4-p9x2-q3w8", "./k7m4-p9x2-q3w8", "../k7m4-p9x2-q3w8",
+		"bobo/k7m4-p9x2-q3wu", // 'u' excluded from Crockford base32
+		"bobo/short",
+		"https://bobo.gate.example.com/join#c=k7m4-p9x2-q3w8",
+	} {
+		if LooksLikePenCode(notCode) {
+			t.Errorf("LooksLikePenCode(%q) = true, want false", notCode)
+		}
+	}
+
+	// 8. Malformed / mixed / forbidden pen codes are rejected.
+	for _, bad := range []string{
+		"https://bobo.gate.example.com/join#c=",
+		"https://bobo.gate.example.com/join#c=k7m4-p9x2-q3wu", // 'u' invalid
+		"https://bobo.gate.example.com/join#c=k7m4-p9x2-q3w8&for=share",
+		"https://bobo.gate.example.com/join#c=k7m4-p9x2-q3w8&t=hmi_abc",
+		"https://bobo.gate.example.com/join#c=k7m4-p9x2-q3w8&k=hskey-123",
+		"-badpen/k7m4-p9x2-q3w8",
+		"bad_pen/k7m4-p9x2-q3w8",
+		"bobo/k7m4-p9x2-q3w8/extra",
+		"http://bobo.gate.example.com/join#c=k7m4-p9x2-q3w8",
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q) succeeded, want error", bad)
+		}
+	}
+}

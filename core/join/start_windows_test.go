@@ -447,6 +447,56 @@ func TestStartPs1BehaviorAndSecurity(t *testing.T) {
 			if err == nil || !strings.Contains(out, "no terminal to ask for your invite link") {
 				t.Fatalf("case 9 (fresh machine) should ask for invite link, err=%v out=%s", err, out)
 			}
+
+			// 10. Pen codes: compact c=<code>, bare <pen>/<code> hard-pin, explicit <host>/<code> fail-closed,
+			// and full https://<host>/join#c=<code>.
+			out, curlLog, err = runStart(homeFresh, nil, "-ExpectedHost", "pen2.gate.example.com", "c=K7M4-O9I2-L3W8")
+			if err != nil || !strings.Contains(out, "FAKE_HOGMAN_ARGS:https://pen2.gate.example.com/join#c=k7m4-0912-13w8") {
+				t.Fatalf("case 10a (compact c=) failed: err=%v out=%s", err, out)
+			}
+			if !strings.Contains(curlLog, "https://pen2.gate.example.com/join/dl/"+binFile) {
+				t.Fatalf("case 10a fetched unexpected host: %s", curlLog)
+			}
+
+			out, curlLog, err = runStart(homeFresh, map[string]string{"HOGMAN_GATE_DOMAIN": "evil.example.com"}, "bobo/k7m4-p9x2-q3w8")
+			if err != nil || !strings.Contains(out, "FAKE_HOGMAN_ARGS:https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8") {
+				t.Fatalf("case 10b (bare pen/code) failed: err=%v out=%s", err, out)
+			}
+			if !strings.Contains(curlLog, "https://bobo.gate.hogman.network/join/dl/"+binFile) {
+				t.Fatalf("case 10b must hard-pin to gate.hogman.network, curlLog=%s", curlLog)
+			}
+
+			out, curlLog, err = runStart(homeFresh, nil, "-ExpectedHost", "other.gate.hogman.network", "bobo/k7m4-p9x2-q3w8")
+			if err == nil || !strings.Contains(out, "refusing link for bobo.gate.hogman.network") || strings.TrimSpace(curlLog) != "" {
+				t.Fatalf("case 10c (bare pen/code mismatch) must fail before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+			}
+
+			out, curlLog, err = runStart(homeFresh, nil, "evil.example.com/k7m4-p9x2-q3w8")
+			if err == nil || strings.TrimSpace(curlLog) != "" {
+				t.Fatalf("case 10d (unpinned explicit host/code) must fail closed before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+			}
+
+			out, curlLog, err = runStart(homeFresh, nil, "-ExpectedHost", "staging.example.com", "staging.example.com/k7m4-p9x2-q3w8")
+			if err != nil || !strings.Contains(out, "FAKE_HOGMAN_ARGS:https://staging.example.com/join#c=k7m4-p9x2-q3w8") {
+				t.Fatalf("case 10e (pinned explicit host/code) failed: err=%v out=%s", err, out)
+			}
+			if !strings.Contains(curlLog, "https://staging.example.com/join/dl/"+binFile) {
+				t.Fatalf("case 10e fetched unexpected host: %s", curlLog)
+			}
+
+			for _, bad := range []string{
+				"c=",
+				"c=k7m4-p9x2-q3wu",
+				"c=k7m4-p9x2-q3w8&for=share",
+				"https://pen2.gate.example.com/join#c=",
+				"https://pen2.gate.example.com/join#c=k7m4-p9x2-q3wu",
+				"https://pen2.gate.example.com/join#c=k7m4-p9x2-q3w8&for=share",
+			} {
+				out, curlLog, err = runStart(homeFresh, nil, "-ExpectedHost", "pen2.gate.example.com", bad)
+				if err == nil || strings.TrimSpace(curlLog) != "" {
+					t.Fatalf("case 10f (bad pen code %q) must fail before curl, err=%v curlLog=%q out=%s", bad, err, curlLog, out)
+				}
+			}
 		})
 	}
 }

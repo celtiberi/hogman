@@ -8,18 +8,20 @@ import (
 )
 
 func addJoinFlags(cmd *cobra.Command, o *options) {
-	cmd.Flags().StringVar(&o.handle, "handle", "", "the name you want on the network (invite links only; asked if missing)")
+	cmd.Flags().StringVar(&o.handle, "handle", "", "the name you want on the network (pen codes and invite links; asked if missing)")
 	cmd.Flags().StringVar(&o.hostname, "hostname", "", "what this device is called on the network (default: this computer's name)")
 	cmd.Flags().BoolVar(&o.noService, "no-service", false, "don't register a login item, just run in the background")
 	cmd.Flags().BoolVar(&o.noSystemProxy, "no-system-proxy", false, "skip automatic proxy checks and setup instructions")
 	cmd.Flags().BoolVar(&o.dryRun, "dry-run", false, "check the link and the network, then stop without changing anything")
-	cmd.Flags().BoolVar(&o.linkStdin, "link-stdin", false, "read the join link from standard input instead of an argument")
+	cmd.Flags().BoolVar(&o.linkStdin, "link-stdin", false, "read the join link or pen code from standard input instead of an argument")
+	cmd.Flags().StringVar(&o.gateDomain, "gate-domain", "", "override default hosted gate domain for short <pen>/<code> joins")
+	_ = cmd.Flags().MarkHidden("gate-domain")
 }
 
 func newJoinCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "join ['<link>']",
-		Short: "Join a Hogman pen (or paste a join link interactively)",
+		Use:   "join ['<pen/code or link>']",
+		Short: "Join a Hogman pen with a pen code or join link",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {

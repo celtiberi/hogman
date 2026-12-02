@@ -76,6 +76,15 @@ jobs:
         run: |
           cmp -s core/portal/tokens.css core/join-page/tokens.css || { echo "core/portal/tokens.css and core/join-page/tokens.css differ" >&2; exit 1; }
           cmp -s core/portal/base.css core/join-page/base.css || { echo "core/portal/base.css and core/join-page/base.css differ" >&2; exit 1; }
+      - name: Verify checked-in ts_omit build-tags.txt parity & invariants (I-85)
+        run: |
+          cmp -s core/join/build-tags.txt core/registrar/build-tags.txt || { echo "core/join/build-tags.txt and core/registrar/build-tags.txt differ" >&2; exit 1; }
+          grep -qE '(^|,)ts_omit_peerapiserver(,|$)' core/join/build-tags.txt || { echo "build-tags.txt missing ts_omit_peerapiserver" >&2; exit 1; }
+          grep -qE '(^|,)ts_omit_logtail(,|$)' core/join/build-tags.txt || { echo "build-tags.txt missing ts_omit_logtail" >&2; exit 1; }
+          if grep -qE '(^|,)ts_omit_(bakedroots|acme|netstack)(,|$)' core/join/build-tags.txt; then
+            echo "build-tags.txt omits a required feature (bakedroots/acme/netstack)" >&2
+            exit 1
+          fi
       - name: Test browser extension, join-page, portal JS & packager
         run: |
           node --test browser-ext/test/*_test.mjs core/test/web/*_test.mjs
@@ -112,16 +121,20 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/AppData/Local/go-build
-          key: go-win-v1-ts_omit_peerapiserver-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum') }}
+          key: go-win-v2-ts_omit-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/join/build-tags.txt') }}
           restore-keys: |
-            go-win-v1-ts_omit_peerapiserver-${{ runner.os }}-
+            go-win-v2-ts_omit-${{ runner.os }}-
       - name: Build and test hogman.exe on Windows
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           Push-Location core/join
           try {
-            $env:GOFLAGS = "-tags=ts_omit_peerapiserver"
+            $tsTags = (Get-Content -Raw build-tags.txt).Trim()
+            $env:GOFLAGS = "-tags=$tsTags"
+            $env:HOGMAN_VERIFY_BUILD_TAGS = "1"
+            go run ./cmd/gen-build-tags --check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             go test -count=1 ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             go build -trimpath -ldflags="-s -w -X main.version=2026.11.27-wintest" -o "$env:RUNNER_TEMP\hogman.exe" .
@@ -244,19 +257,21 @@ jobs:
         with:
           go-version-file: core/join/go.mod
           cache: false
-      # Key includes build tags (ts_omit_peerapiserver) and go.mod so flag
-      # changes never get stuck on a permanently poisoned setup-go cache.
+      # Key includes build-tags.txt and go.mod so flag changes never get stuck
+      # on a permanently poisoned setup-go cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-e2e-v2-ts_omit_peerapiserver-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/registrar/go.mod', 'core/registrar/go.sum', 'core/test/testdns/go.mod') }}
+          key: go-e2e-v3-ts_omit-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/join/build-tags.txt', 'core/registrar/go.mod', 'core/registrar/go.sum', 'core/registrar/build-tags.txt', 'core/test/testdns/go.mod') }}
           restore-keys: |
-            go-e2e-v2-ts_omit_peerapiserver-${{ runner.os }}-
+            go-e2e-v3-ts_omit-${{ runner.os }}-
       - name: Compile E2E binaries
         run: |
           set -euo pipefail
+          (cd core/join && go run ./cmd/gen-build-tags --check)
+          TS_TAGS="$(tr -d '\r\n' < core/join/build-tags.txt)"
           out="$PWD/prebuilt"
           mkdir -p "$out/join" "$out/registrar" "$out/test-bins"
           full="$(git rev-parse 'HEAD^{commit}')"
@@ -266,7 +281,7 @@ jobs:
           # GOCACHE instead of compiling them twice on cold caches.
           (
             cd core/join
-            export GOFLAGS="-tags=ts_omit_peerapiserver -trimpath"
+            export GOFLAGS="-tags=$TS_TAGS -trimpath"
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver" -o "$out/join/hogman-Linux-x86_64" .
           ) &
           p_join_amd64=$!
@@ -284,7 +299,7 @@ jobs:
           # oversubscribed on cold caches while still overlapping link steps.
           (
             cd core/registrar
-            export GOFLAGS="-tags=ts_omit_peerapiserver -trimpath"
+            export GOFLAGS="-tags=$TS_TAGS -trimpath"
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o "$out/registrar/registrar-linux-amd64" .
             cd ../join
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=2025.01.01-aaaaaaa" -o "$out/test-bins/hogman-old" .
@@ -294,7 +309,7 @@ jobs:
           p_lane1=$!
           (
             cd core/join
-            export GOFLAGS="-tags=ts_omit_peerapiserver -trimpath"
+            export GOFLAGS="-tags=$TS_TAGS -trimpath"
             CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w -X main.version=$ver" -o "$out/join/hogman-Darwin-arm64" .
             CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver" -o "$out/join/hogman-Darwin-x86_64" .
             CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver" -o "$out/join/hogman-windows-amd64.exe" .

@@ -13,16 +13,17 @@ type Member struct {
 	Role      string `json:"role"`
 	Status    string `json:"status"`
 	InvitedBy *int64 `json:"invited_by,omitempty"`
+	PenCodeID *int64 `json:"pen_code_id,omitempty"`
 	HSUserID  string `json:"-"`
 	CreatedAt int64  `json:"created_at"`
 	RemovedAt *int64 `json:"removed_at,omitempty"`
 }
 
-const memberCols = `id, handle, role, status, invited_by, hs_user_id, created_at, removed_at`
+const memberCols = `id, handle, role, status, invited_by, pen_code_id, hs_user_id, created_at, removed_at`
 
 func scanMember(r interface{ Scan(...any) error }) (*Member, error) {
 	var m Member
-	err := r.Scan(&m.ID, &m.Handle, &m.Role, &m.Status, &m.InvitedBy, &m.HSUserID, &m.CreatedAt, &m.RemovedAt)
+	err := r.Scan(&m.ID, &m.Handle, &m.Role, &m.Status, &m.InvitedBy, &m.PenCodeID, &m.HSUserID, &m.CreatedAt, &m.RemovedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -142,8 +143,8 @@ func (s *Store) InsertMemberCappedAudited(m *Member, maxMembers int, audit *Audi
 			}
 		}
 		ts := s.unixNow()
-		res, err := c.ExecContext(ctx, `INSERT INTO members (handle, role, status, invited_by, hs_user_id, created_at) VALUES (?,?,?,?,?,?)`,
-			m.Handle, m.Role, m.Status, m.InvitedBy, m.HSUserID, ts)
+		res, err := c.ExecContext(ctx, `INSERT INTO members (handle, role, status, invited_by, pen_code_id, hs_user_id, created_at) VALUES (?,?,?,?,?,?,?)`,
+			m.Handle, m.Role, m.Status, m.InvitedBy, m.PenCodeID, m.HSUserID, ts)
 		if err != nil {
 			return err
 		}
@@ -199,6 +200,15 @@ func (s *Store) SetMemberStatusAudited(id int64, status string, audit *AuditReco
 				return err
 			}
 		}
+		if status == "suspended" || status == "removed" {
+			actor := "system"
+			if audit != nil && audit.Actor != "" {
+				actor = audit.Actor
+			}
+			if _, err := closeOpenPenCodesTx(ctx, c, ts, nil, "member_removed", actor, fmt.Sprintf("member#%d %s", id, status)); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
@@ -233,6 +243,11 @@ func (s *Store) SetMemberRoleAudited(id int64, role string, revokeOpenInvites bo
 					Target: audit.Target,
 					Detail: fmt.Sprintf("%d open, after role change", n),
 				}); err != nil {
+					return err
+				}
+			}
+			if role == "member" {
+				if _, err := closeOpenPenCodesTx(ctx, c, ts, &id, "creator_demoted", audit.Actor, fmt.Sprintf("creator %s demoted to member", audit.Target)); err != nil {
 					return err
 				}
 			}
@@ -292,6 +307,11 @@ func (s *Store) DemoteOwnerAudited(id int64, role string, revokeOpenInvites bool
 					Target: audit.Target,
 					Detail: fmt.Sprintf("%d open, after role change", invN),
 				}); err != nil {
+					return err
+				}
+			}
+			if role == "member" {
+				if _, err := closeOpenPenCodesTx(ctx, c, ts, &id, "creator_demoted", audit.Actor, fmt.Sprintf("creator %s demoted to member", audit.Target)); err != nil {
 					return err
 				}
 			}

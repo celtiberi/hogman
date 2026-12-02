@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"hogman/join/internal/agent"
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/nativehost"
 	"hogman/join/internal/penapi"
 	"hogman/join/internal/platform"
@@ -157,7 +159,11 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 	if o.dryRun {
 		u.Step("Dry run: nothing changed. Would:")
 		if (existing == nil || reenroll) && l.InviteToken != "" {
-			u.Note("redeem the invite (handle: %s)", orAsk(o.handle))
+			if l.IsPenCode {
+				u.Note("redeem the pen code (handle: %s)", orAsk(o.handle))
+			} else {
+				u.Note("redeem the invite (handle: %s)", orAsk(o.handle))
+			}
 		}
 		u.Note("verify %s using this computer's built-in trusted certificates", n.Zone)
 		u.Note("run a small background agent as %q, with a local proxy for .%s (already set up: %v)", hostname, n.Zone, existing != nil && !reenroll)
@@ -169,8 +175,12 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 
 	acquireKey := func() (string, string, error) {
 		if l.InviteToken != "" {
-			u.Step("Redeeming the invite")
-			en, err := redeemWithHandle(client, l, o, u)
+			if l.IsPenCode {
+				u.Step("Redeeming the pen code")
+			} else {
+				u.Step("Redeeming the invite")
+			}
+			en, err := redeemWithHandle(client, l, n.Portal, o, u)
 			if err != nil {
 				return "", "", err
 			}
@@ -194,7 +204,11 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 	} else if cfg != nil {
 		u.Step("This computer is already set up for %s", n.Zone)
 		if l.InviteToken != "" {
-			u.Note("not using the invite; it stays valid for another device or person")
+			if l.IsPenCode {
+				u.Note("not using the pen code; this computer is already connected")
+			} else {
+				u.Note("not using the invite; it stays valid for another device or person")
+			}
 		}
 		if cfg.LoginServer != n.LoginServer {
 			cfg.LoginServer = n.LoginServer
@@ -248,7 +262,13 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 		}
 		var aje *agent.JoinError
 		if errors.As(err, &aje) {
+			if l.IsPenCode {
+				return errorf("%s\n  If the 15-minute pen-code setup key expired before connecting, ask the admin for the pen code again.", aje.Msg)
+			}
 			return errorf("%s", aje.Msg)
+		}
+		if l.IsPenCode {
+			return errorf("%v\n  If the 15-minute pen-code setup key expired before connecting, ask the admin for the pen code again.", err)
 		}
 		return err
 	}
@@ -355,6 +375,7 @@ func checkPortalViaCtx(ctx context.Context, portal, proxy string, timeout time.D
 	}
 	c := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{
 		Proxy:           http.ProxyURL(pu),
+		DialContext:     loopbackdns.NewDialContext(&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}),
 		TLSClientConfig: &tls.Config{RootCAs: pool},
 	}}
 	return pollPortalCtx(ctx, c, portal, timeout)

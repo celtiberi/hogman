@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -232,22 +233,108 @@ func identifyDirect(s *registrar.Service, resolvePeer func(ctx context.Context, 
 	})
 }
 
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		last := strings.TrimSpace(parts[len(parts)-1])
-		if ip := net.ParseIP(last); ip != nil {
-			return ip.String()
+// DefaultTrustedProxyCIDRs returns the loopback and private edge-bridge subnets
+// trusted to supply X-Forwarded-For to the public registrar listener.
+func DefaultTrustedProxyCIDRs() []netip.Prefix {
+	return []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("fc00::/7"),
+	}
+}
+
+// ParseTrustedProxyCIDRs parses a comma-separated list of IP or CIDR strings.
+// Bare IPs are converted to single-host /32 or /128 prefixes.
+func ParseTrustedProxyCIDRs(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.Contains(p, "/") {
+			pfx, err := netip.ParsePrefix(p)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", p, err)
+			}
+			out = append(out, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy IP %q: %w", p, err)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
+}
+
+func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	addr = addr.Unmap()
+	for _, pfx := range trusted {
+		if pfx.Contains(addr) {
+			return true
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		if ip := net.ParseIP(host); ip != nil {
-			return ip.String()
-		}
-		return host
+	return false
+}
+
+// clientIPFromTrustedProxies extracts the client IP for rate-limiting.
+// X-Forwarded-For is consulted ONLY when r.RemoteAddr is inside trusted.
+// When trusted, all X-Forwarded-For header values are walked right-to-left and
+// the first IP outside trusted is returned, preventing both multi-hop proxy
+// collapse and client-supplied header spoofing.
+func clientIPFromTrustedProxies(r *http.Request, trusted []netip.Prefix) string {
+	remoteRaw := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(remoteRaw); err == nil {
+		remoteRaw = host
 	}
-	return r.RemoteAddr
+	remoteAddr, err := netip.ParseAddr(strings.TrimSpace(remoteRaw))
+	if err != nil {
+		return remoteRaw
+	}
+	remoteAddr = remoteAddr.Unmap()
+	if !isTrustedProxy(remoteAddr, trusted) {
+		return remoteAddr.String()
+	}
+
+	var entries []string
+	for _, hdr := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(hdr, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				entries = append(entries, s)
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return remoteAddr.String()
+	}
+	var leftmostTrusted netip.Addr
+	for i := len(entries) - 1; i >= 0; i-- {
+		addr, perr := netip.ParseAddr(entries[i])
+		if perr != nil {
+			// Malformed entry inside XFF: fail closed to the direct peer IP.
+			return remoteAddr.String()
+		}
+		addr = addr.Unmap()
+		if !isTrustedProxy(addr, trusted) {
+			return addr.String()
+		}
+		leftmostTrusted = addr
+	}
+	if leftmostTrusted.IsValid() {
+		return leftmostTrusted.String()
+	}
+	return remoteAddr.String()
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any, allowEmpty bool) bool {
@@ -333,7 +420,11 @@ func writeError(logger *slog.Logger, w http.ResponseWriter, err error) {
 		if de.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(de.RetryAfter))
 		}
-		writeJSON(w, domainErrorStatus(de.Kind), map[string]string{"error": de.Msg})
+		payload := map[string]string{"error": de.Msg}
+		if de.Code != "" {
+			payload["code"] = de.Code
+		}
+		writeJSON(w, domainErrorStatus(de.Kind), payload)
 		return
 	}
 	var ce *acme.ChallengeError

@@ -42,6 +42,22 @@
   <p class="callout danger" id="err" role="alert" hidden></p>
   <p class="callout warn" id="cert-wait" role="status" hidden></p>
 
+  <section id="mobile-pen-code" class="panel" hidden>
+    <div class="step-card">
+      <div class="step-head">
+        <span class="step-title" id="mobile-pen-code-title">Join from a Mac, Linux, or Windows computer</span>
+      </div>
+      <p class="lead" id="mobile-pen-code-lead">Phones can't join directly yet — the Hogman phone app is coming soon. Open this link on your computer, or enter this pen code with Hogman:</p>
+      <pre id="mobile-pen-code-val"></pre>
+      <p class="action-row">
+        <button id="mobile-copy-code" class="primary" type="button">Copy code</button>
+        <button id="mobile-copy-link" type="button">Copy link</button>
+        <span class="ok-msg" id="mobile-copied" aria-live="polite"></span>
+      </p>
+      <p class="field-hint" id="mobile-pen-code-hint">Already have Hogman on your computer? Run <code>~/hogman join <span id="mobile-pen-code-cmd-arg"></span></code>.</p>
+    </div>
+  </section>
+
   <div id="main" class="panel" hidden>
     <div class="tabs" role="group" aria-label="Operating system">
       <button data-os="unix" type="button">Mac / Linux</button>
@@ -94,6 +110,18 @@
       </div>
 
       <p class="callout warn" id="key-warn">This command embeds a one-time key — treat it like a password and don't share it.</p>
+
+      <div id="unix-existing-box" class="step-card" hidden>
+        <div class="step-head">
+          <span class="step-title">Already have Hogman installed?</span>
+        </div>
+        <pre id="cmd-existing"></pre>
+        <p class="action-row">
+          <button id="copy-existing" type="button">Copy</button>
+          <span class="ok-msg" id="copied-existing" aria-live="polite"></span>
+        </p>
+        <p class="field-hint">On an older version of Hogman? Run <code>~/hogman update</code> first.</p>
+      </div>
 
       <details id="manual" class="manual-box">
         <summary>Rather not pipe a script into <code>sh</code>?</summary>
@@ -153,6 +181,18 @@
 
       <p class="callout warn" id="win-key-warn">This command embeds a one-time key — treat it like a password and don't share it.</p>
 
+      <div id="win-existing-box" class="step-card" hidden>
+        <div class="step-head">
+          <span class="step-title">Already have Hogman installed?</span>
+        </div>
+        <pre id="win-cmd-existing"></pre>
+        <p class="action-row">
+          <button id="win-copy-existing" type="button">Copy</button>
+          <span class="ok-msg" id="win-copied-existing" aria-live="polite"></span>
+        </p>
+        <p class="field-hint">On an older version of Hogman? Run <code>&amp; "$env:USERPROFILE\hogman.exe" update</code> first.</p>
+      </div>
+
       <details id="win-manual" class="manual-box">
         <summary>Rather not run a fetched PowerShell script?</summary>
         <div class="manual-body">
@@ -196,6 +236,7 @@
     </div>
 
     <div class="meta-foot">
+      <p class="muted" id="pen-code-device-note" hidden>Already a member adding a second computer for yourself? Use <strong>Add a device</strong> on your pen's home page instead.</p>
       <p class="muted" id="join-details">The <code>hogman</code> tool <span id="redeem"></span>
         the pen using your computer's built-in HTTPS trust store and connects you.</p>
       <p class="muted" id="share-details" hidden>The <code>hogman</code> tool verifies the network

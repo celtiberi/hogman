@@ -5,6 +5,9 @@
 const SAFE_TOKEN_RE = /^[a-zA-Z0-9._-]+$/;
 const SAFE_HOST_RE = /^[a-zA-Z0-9._:-]+$/;
 const SAFE_POSIX_BARE_RE = /^[a-zA-Z0-9._/@:+-]+$/;
+const PEN_CODE_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
+const PEN_CODE_LENGTH = 12;
+const HOSTED_GATE_SUFFIX = '.gate.hogman.network';
 const SHARE_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?){0,3}$/;
 const RESERVED_NS_RE = /^ns[0-9]*$/;
 const RESERVED_TOP_LABELS = new Set([
@@ -222,11 +225,51 @@ export function compactLinkArg(host, cleanLink) {
   return cleanLink;
 }
 
+export function canonicalizePenCode(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  let out = '';
+  for (const ch of s) {
+    if (ch === '-' || ch === '\u2013' || ch === '\u2014') continue;
+    if (ch.length !== 1 || ch.charCodeAt(0) > 0x7f) return '';
+    let c = ch.toLowerCase();
+    if (c === 'o') c = '0';
+    else if (c === 'i' || c === 'l') c = '1';
+    if (!PEN_CODE_ALPHABET.includes(c)) return '';
+    if (out.length >= PEN_CODE_LENGTH) return '';
+    out += c;
+  }
+  return out.length === PEN_CODE_LENGTH ? out : '';
+}
+
+export function formatPenCode(canonical) {
+  if (typeof canonical !== 'string' || canonical.length !== PEN_CODE_LENGTH) {
+    return String(canonical ?? '');
+  }
+  return `${canonical.slice(0, 4)}-${canonical.slice(4, 8)}-${canonical.slice(8, 12)}`;
+}
+
+export function shortPenJoin(host, formattedCode) {
+  const h = String(host ?? '').trim().toLowerCase();
+  if (h.endsWith(HOSTED_GATE_SUFFIX)) {
+    const pen = h.slice(0, -HOSTED_GATE_SUFFIX.length);
+    if (pen && !pen.includes('.') && !pen.includes(':')) {
+      return `${pen}/${formattedCode}`;
+    }
+  }
+  return `${h}/${formattedCode}`;
+}
+
+function isPenCodeLink(linkOrArg) {
+  return typeof linkOrArg === 'string' && (linkOrArg.startsWith('c=') || linkOrArg.includes('/join#c='));
+}
+
 export function parseJoinHash(rawHash, host) {
   const hash = String(rawHash || '').replace(/^#/, '');
   const q = new URLSearchParams(hash);
   const t = q.get('t');
   const k = q.get('k');
+  const c = q.get('c');
   const fp = q.get('fp');
 
   if (fp) {
@@ -235,21 +278,45 @@ export function parseJoinHash(rawHash, host) {
       error: 'This link is from an older release and is no longer valid. Ask whoever sent it for a fresh one.',
     };
   }
-  if (!(t || k)) {
+  const present = Number(Boolean(t)) + Number(Boolean(k)) + Number(Boolean(c));
+  if (present === 0) {
     return {
       ok: false,
       error: 'This link is incomplete. Ask whoever sent it for a fresh one, and copy it whole.',
     };
   }
-  if (t && k) {
+  if (present > 1) {
     return {
       ok: false,
       error: 'This link is invalid. Ask whoever sent it for a fresh one.',
     };
   }
-  if ((t && !SAFE_TOKEN_RE.test(t)) ||
-      (k && !SAFE_TOKEN_RE.test(k)) ||
-      !SAFE_HOST_RE.test(String(host || ''))) {
+  if (!SAFE_HOST_RE.test(String(host || ''))) {
+    return {
+      ok: false,
+      error: 'This link contains unexpected characters. Ask whoever sent it for a fresh one.',
+    };
+  }
+  if (c) {
+    if (q.get('for') === 'share') {
+      return {
+        ok: false,
+        error: 'A pen code cannot be used as a server setup link. Ask an admin for a server setup link instead.',
+      };
+    }
+    const canon = canonicalizePenCode(c);
+    if (!canon) {
+      return {
+        ok: false,
+        error: 'This pen code is invalid or incomplete. Ask an admin for the current pen code.',
+      };
+    }
+    const code = formatPenCode(canon);
+    const cleanLink = `https://${host}/join#c=${code}`;
+    const shortJoin = shortPenJoin(host, code);
+    return { ok: true, kind: 'pen_code', forShare: false, cleanLink, code, shortJoin };
+  }
+  if ((t && !SAFE_TOKEN_RE.test(t)) || (k && !SAFE_TOKEN_RE.test(k))) {
     return {
       ok: false,
       error: 'This link contains unexpected characters. Ask whoever sent it for a fresh one.',
@@ -329,7 +396,10 @@ export function buildShareArgs({ name = '', target = '', privateName = false, no
 export function buildStartCommand(host, cleanLink, args = '') {
   const linkArg = compactLinkArg(host, cleanLink);
   const quoted = quotePosixLiteral(linkArg);
-  return `curl -fsSL --proto '=https' --proto-redir '=https' https://${host}/start | HOGMAN_EXPECTED_HOST='${host}' sh -s -- ${quoted}${args ? ' ' + args : ''}`;
+  const curlFlags = isPenCodeLink(linkArg)
+    ? `-fsS --proto '=https'`
+    : `-fsSL --proto '=https' --proto-redir '=https'`;
+  return `curl ${curlFlags} https://${host}/start | HOGMAN_EXPECTED_HOST='${host}' sh -s -- ${quoted}${args ? ' ' + args : ''}`;
 }
 
 export function buildStartStdinCommand(host, args = '') {
@@ -338,7 +408,10 @@ export function buildStartStdinCommand(host, args = '') {
 
 export function buildManualCommand(host, cleanLink, verb = '') {
   const quoted = quotePosixLiteral(cleanLink);
-  return `curl -fsSL --proto '=https' --proto-redir '=https' -o hogman "https://${host}/join/dl/hogman-$(uname -s)-$(uname -m)" && chmod +x hogman && ./hogman ${verb}${quoted}`;
+  const curlFlags = isPenCodeLink(cleanLink)
+    ? `-fsS --proto '=https'`
+    : `-fsSL --proto '=https' --proto-redir '=https'`;
+  return `curl ${curlFlags} -o hogman "https://${host}/join/dl/hogman-$(uname -s)-$(uname -m)" && chmod +x hogman && ./hogman ${verb}${quoted}`;
 }
 
 function formatWinArgToken(tok) {
@@ -351,7 +424,10 @@ function formatWinArgToken(tok) {
 export function buildWindowsStartCommand(host, cleanLink, args = []) {
   const linkArg = compactLinkArg(host, cleanLink);
   const extra = args.length ? ' ' + args.map(formatWinArgToken).join(' ') : '';
-  return `$s = curl.exe -fsSL --proto '=https' --proto-redir '=https' 'https://${host}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -ExpectedHost '${host}' ${quotePowerShellArg(linkArg)}${extra} }`;
+  const curlFlags = isPenCodeLink(linkArg)
+    ? `-fsS --proto '=https'`
+    : `-fsSL --proto '=https' --proto-redir '=https'`;
+  return `$s = curl.exe ${curlFlags} 'https://${host}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -ExpectedHost '${host}' ${quotePowerShellArg(linkArg)}${extra} }`;
 }
 
 export function buildWindowsStartStdinCommand(host, args = []) {
@@ -360,7 +436,10 @@ export function buildWindowsStartStdinCommand(host, args = []) {
 }
 
 export function buildWindowsManualCommand(host, cleanLink, verb = '') {
-  return `$a = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'amd64' }; curl.exe -fsSL --proto '=https' --proto-redir '=https' -o hogman.exe "https://${host}/join/dl/hogman-windows-$a.exe"; if ($LASTEXITCODE -eq 0) { .\\hogman.exe ${verb}${quotePowerShellArg(cleanLink)} }`;
+  const curlFlags = isPenCodeLink(cleanLink)
+    ? `-fsS --proto '=https'`
+    : `-fsSL --proto '=https' --proto-redir '=https'`;
+  return `$a = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'amd64' }; curl.exe ${curlFlags} -o hogman.exe "https://${host}/join/dl/hogman-windows-$a.exe"; if ($LASTEXITCODE -eq 0) { .\\hogman.exe ${verb}${quotePowerShellArg(cleanLink)} }`;
 }
 
 export function buildLocalShareCommands({ name = '', target = '', privateName = false, note = '', pen = '' } = {}) {
@@ -384,7 +463,7 @@ export function buildLocalShareCommands({ name = '', target = '', privateName = 
 
 export function buildJoinCommands({ host, cleanLink, forShare = false, isWork = false, share = null }) {
   if (!forShare) {
-    return {
+    const out = {
       ok: true,
       errors: {},
       startCmd: buildStartCommand(host, cleanLink, ''),
@@ -394,6 +473,16 @@ export function buildJoinCommands({ host, cleanLink, forShare = false, isWork = 
       winStartStdinCmd: buildWindowsStartStdinCommand(host, []),
       winManualCmd: buildWindowsManualCommand(host, cleanLink, ''),
     };
+    if (isPenCodeLink(cleanLink)) {
+      const idx = String(cleanLink).indexOf('#');
+      const parsed = idx >= 0 ? parseJoinHash(cleanLink.slice(idx), host) : null;
+      if (parsed && parsed.ok && parsed.kind === 'pen_code') {
+        out.shortJoin = parsed.shortJoin;
+        out.existingCmd = `~/hogman join ${quotePosixArg(parsed.shortJoin)}`;
+        out.winExistingCmd = `& "$env:USERPROFILE\\hogman.exe" join ${quotePowerShellArg(parsed.shortJoin)}`;
+      }
+    }
+    return out;
   }
   const shareInput = share ?? (isWork
     ? { name: 'cooler-1', target: 'http://192.168.1.40', privateName: false, note: '' }

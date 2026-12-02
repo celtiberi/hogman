@@ -11,6 +11,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "core/build-tags-allowlist.txt"
       - "core/join/**"
       - "core/join-page/**"
       - "core/test/macos-client.sh"
@@ -18,6 +19,7 @@ on:
       - ".github/workflows/macos-client.yml"
   pull_request:
     paths:
+      - "core/build-tags-allowlist.txt"
       - "core/join/**"
       - "core/join-page/**"
       - "core/test/macos-client.sh"
@@ -49,8 +51,8 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/Library/Caches/go-build
-          key: go-mac-v1-ts_omit_peerapiserver-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum') }}
+          key: go-mac-v2-ts_omit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/join/build-tags.txt') }}
           restore-keys: |
-            go-mac-v1-ts_omit_peerapiserver-${{ runner.os }}-${{ runner.arch }}-
+            go-mac-v2-ts_omit-${{ runner.os }}-${{ runner.arch }}-
       - name: Run macOS client suite (I-19)
         run: core/test/macos-client.sh

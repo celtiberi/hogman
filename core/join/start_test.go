@@ -310,4 +310,69 @@ sys.exit(proc.wait())
 			t.Fatalf("case 9b expected expanded link on stdin, got:\n%s", got)
 		}
 	}
+
+	// 10. Pen codes: compact c=<code>, bare <pen>/<code> hard-pin, explicit <host>/<code> fail-closed,
+	// and full https://<host>/join#c=<code>.
+	{
+		// 10a. Compact c=<code> expands with HOGMAN_EXPECTED_HOST and normalizes Crockford confusables.
+		out, curlLog, err = runStart(homeFresh, []string{"HOGMAN_EXPECTED_HOST=pen2.gate.example.com"}, "c=K7M4-O9I2-L3W8")
+		if err != nil || !strings.Contains(out, "FAKE_HOGMAN_ARGS:https://pen2.gate.example.com/join#c=k7m4-0912-13w8") {
+			t.Fatalf("case 10a (compact c=) failed: err=%v out=%s", err, out)
+		}
+		if !strings.Contains(curlLog, "https://pen2.gate.example.com/join/dl/SHA256SUMS") {
+			t.Fatalf("case 10a fetched unexpected host: %s", curlLog)
+		}
+
+		// 10b. Compact c=<code> without HOGMAN_EXPECTED_HOST fails before curl.
+		out, curlLog, err = runStart(homeFresh, nil, "c=k7m4-p9x2-q3w8")
+		if err == nil || curlLog != "" {
+			t.Fatalf("case 10b (compact c= unpinned) must fail before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+		}
+
+		// 10c. Bare <pen>/<code> hard-pins to <pen>.gate.hogman.network and IGNORES HOGMAN_GATE_DOMAIN.
+		out, curlLog, err = runStart(homeFresh, []string{"HOGMAN_GATE_DOMAIN=evil.example.com"}, "bobo/k7m4-p9x2-q3w8")
+		if err != nil || !strings.Contains(out, "FAKE_HOGMAN_ARGS:https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8") {
+			t.Fatalf("case 10c (bare pen/code) failed: err=%v out=%s", err, out)
+		}
+		if !strings.Contains(curlLog, "https://bobo.gate.hogman.network/join/dl/SHA256SUMS") {
+			t.Fatalf("case 10c must hard-pin to gate.hogman.network (ignoring HOGMAN_GATE_DOMAIN), curlLog=%s", curlLog)
+		}
+
+		// 10d. Bare <pen>/<code> with mismatched HOGMAN_EXPECTED_HOST fails before curl.
+		out, curlLog, err = runStart(homeFresh, []string{"HOGMAN_EXPECTED_HOST=other.gate.hogman.network"}, "bobo/k7m4-p9x2-q3w8")
+		if err == nil || !strings.Contains(out, "refusing link for bobo.gate.hogman.network") || curlLog != "" {
+			t.Fatalf("case 10d (bare pen/code mismatch) must refuse before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+		}
+
+		// 10e. Explicit dotted <host>/<code> FAILS CLOSED without HOGMAN_EXPECTED_HOST.
+		out, curlLog, err = runStart(homeFresh, nil, "evil.example.com/k7m4-p9x2-q3w8")
+		if err == nil || curlLog != "" {
+			t.Fatalf("case 10e (unpinned explicit host/code) must fail closed before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+		}
+
+		// 10f. Explicit dotted <host>/<code> succeeds ONLY when HOGMAN_EXPECTED_HOST matches.
+		out, curlLog, err = runStart(homeFresh, []string{"HOGMAN_EXPECTED_HOST=staging.example.com"}, "staging.example.com/k7m4-p9x2-q3w8")
+		if err != nil || !strings.Contains(out, "FAKE_HOGMAN_ARGS:https://staging.example.com/join#c=k7m4-p9x2-q3w8") {
+			t.Fatalf("case 10f (pinned explicit host/code) failed: err=%v out=%s", err, out)
+		}
+		if !strings.Contains(curlLog, "https://staging.example.com/join/dl/SHA256SUMS") {
+			t.Fatalf("case 10f fetched unexpected host: %s", curlLog)
+		}
+
+		// 10g. Malformed / mixed / forbidden #c= inputs are rejected before curl.
+		for _, bad := range []string{
+			"c=",
+			"c=k7m4-p9x2-q3wu", // 'u' invalid in Crockford base32
+			"c=k7m4-p9x2-q3w8&for=share",
+			"https://pen2.gate.example.com/join#c=",
+			"https://pen2.gate.example.com/join#c=k7m4-p9x2-q3wu",
+			"https://pen2.gate.example.com/join#c=k7m4-p9x2-q3w8&for=share",
+			"-bad/k7m4-p9x2-q3w8",
+		} {
+			out, curlLog, err = runStart(homeFresh, []string{"HOGMAN_EXPECTED_HOST=pen2.gate.example.com"}, bad)
+			if err == nil || curlLog != "" {
+				t.Fatalf("case 10g (bad pen code %q) must fail before curl, err=%v curlLog=%q out=%s", bad, err, curlLog, out)
+			}
+		}
+	}
 }

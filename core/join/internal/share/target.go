@@ -15,6 +15,7 @@ import (
 
 	"hogman/join/internal/bridge"
 	"hogman/join/internal/link"
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/state"
 )
 
@@ -121,25 +122,42 @@ func ValidateIdentityTarget(target string, folder bool) error {
 		return link.Errorf("--identity-headers: invalid share target %q: %v", target, err)
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "localhost" {
+	if loopbackdns.IsLocalhostName(host) {
 		return nil
 	}
 	if ip, err := netip.ParseAddr(host); err == nil && IsLoopbackIP(ip) {
 		return nil
 	}
-	return link.Errorf("--identity-headers requires a local target (localhost, 127.0.0.1, ::1, or unix:// socket), got %q", target)
+	return link.Errorf("--identity-headers requires a local target (localhost, *.localhost, 127.0.0.1, ::1, or unix:// socket), got %q", target)
 }
 
 // LocalOrLANDialContext enforces at dial time (after resolving DNS) that share
 // reverse-proxy requests only ever connect to loopback or private LAN IPs,
 // denying cloud metadata endpoints and public internet addresses.
+// Localhost and *.localhost are always resolved via the non-forwarding
+// loopbackdns resolver without consulting OS hosts files or upstream DNS (I-86).
 func LocalOrLANDialContext(lookup func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
-	return shareDialContext(IsAllowedIP, "only local and private LAN targets are allowed", lookup, dial)
+	baseLookup := lookup
+	if baseLookup == nil {
+		baseLookup = net.DefaultResolver.LookupIPAddr
+	}
+	wrapped := func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		if loopbackdns.IsLocalhostName(host) {
+			return loopbackdns.LookupIPAddr(ctx, host)
+		}
+		return baseLookup(ctx, host)
+	}
+	return shareDialContext(IsAllowedIP, "only local and private LAN targets are allowed", wrapped, dial)
 }
 
 // LoopbackOnlyDialContext enforces at dial time that upstream connections only
-// ever reach loopback addresses (127.0.0.0/8 or ::1).
+// ever reach loopback addresses (127.0.0.0/8 or ::1). When lookup is nil, it
+// uses the non-forwarding loopbackdns resolver (I-86) so hostnames never leak
+// to upstream DNS or expand via DHCP search domains.
 func LoopbackOnlyDialContext(lookup func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	if lookup == nil {
+		lookup = loopbackdns.LookupIPAddr
+	}
 	return shareDialContext(IsLoopbackIP, "--identity-headers requires a loopback target", lookup, dial)
 }
 

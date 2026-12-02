@@ -171,5 +171,34 @@ check "edge blocks Headscale root, register, auth, apple, windows, version (-> 4
 sums="$(from_internet "https://$PUBLIC_HOST/join/dl/SHA256SUMS")"
 check "the join tool is downloadable for 6 platforms" test "$(grep -c hogman <<<"$sums")" = 6
 check "edge serves /start.ps1 as plain text" match 'Join a Hogman pen on Windows' from_internet "https://$PUBLIC_HOST/start.ps1"
+check "edge serves /start directly (HTTP 200 without following redirects)" test "$(from_internet_status "https://$PUBLIC_HOST/start")" = 200
 check "the network info endpoint is public" net_ok
+
+step "Reusable pen codes (API, max-uses auto-close, and leak containment)"
+pc_me_supported() { api alice-laptop-tools GET /api/me | jq -e '.pen_code_supported == true' >/dev/null; }
+pc_is_closed()    { api alice-laptop-tools GET /api/admin/pen-code | jq -e '.open == false' >/dev/null; }
+pc_auto_closed()  { api alice-laptop-tools GET /api/admin/pen-code | jq -e '.open == false and (.recent_closed.removable_handles | length) == 2' >/dev/null; }
+check "bob (non-admin) cannot read /api/admin/pen-code" expect 403 bob-tools GET /api/admin/pen-code
+check "alice (admin) sees pen_code_supported on /api/me" pc_me_supported
+check "pen code starts closed by default" pc_is_closed
+pc_open_json="$(api alice-laptop-tools POST /api/admin/pen-code '{"ttl":"1h","max_uses":2}')"
+pc_open_valid() {
+  jq -e --arg h "$PUBLIC_HOST" '.open == true and .max_uses == 2 and (.url | startswith("https://\($h)/join#c=")) and (.qr_svg | startswith("<svg")) and (.short_join | contains("/"))' <<<"$pc_open_json" >/dev/null
+}
+check "alice opens a pen code with QR SVG, #c= URL, and short_join" pc_open_valid
+PC_ID="$(jq -r '.id' <<<"$pc_open_json")"
+PC_CODE="$(jq -r '.code' <<<"$pc_open_json" | tr -d '-')"
+r1="$(redeem "hmp_$PC_CODE" pencode-u1)"
+check "first pen-code redemption succeeds (HTTP ${r1##* })" test "${r1##* }" = 201
+r2="$(redeem "hmp_$PC_CODE" pencode-u2)"
+check "second pen-code redemption succeeds and fills max_uses=2 (HTTP ${r2##* })" test "${r2##* }" = 201
+check "pen code auto-closed once max_uses was reached" pc_auto_closed
+r3="$(redeem "hmp_$PC_CODE" pencode-u3)"
+check "third redemption after auto-close is rejected (HTTP ${r3##* })" test "${r3##* }" = 403
+pc_rev_json="$(api alice-laptop-tools POST /api/admin/pen-code/revoke-members "{\"pen_code_id\":$PC_ID}")"
+pc_rev_valid() {
+  jq -e '(.removed | sort) == ["pencode-u1","pencode-u2"]' <<<"$pc_rev_json" >/dev/null
+}
+check "revoke-members removes both pen-code members cleanly" pc_rev_valid
+check "pen-code events are recorded in the audit log" match 'pen_code\.revoke_members' $H audit
 

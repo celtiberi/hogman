@@ -373,6 +373,9 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 	if err != nil {
 		return nil, "", link.Errorf("%v", err)
 	}
+	if l.IsPenCode {
+		return nil, "", link.Errorf("pen codes join a personal device, not a shared server. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)")
+	}
 	if l.DeviceKey == "" {
 		return nil, "", link.Errorf("that is an invite. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)")
 	}

@@ -65,7 +65,10 @@ jobs:
             go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           fi
           case "$MODULE" in
-            core/join|core/registrar) export GOFLAGS="-tags=ts_omit_peerapiserver" ;;
+            core/join|core/registrar)
+              ts_tags="$(tr -d '\r\n' < build-tags.txt)"
+              export GOFLAGS="-tags=$ts_tags"
+              ;;
           esac
           # Check the same platforms the code is built for (in parallel for core/join).
           if [ "$MODULE" = "core/join" ]; then
@@ -139,8 +142,9 @@ jobs:
           tags_args=()
           case "$MODULE" in
             core/join|core/registrar)
-              export GOFLAGS="-tags=ts_omit_peerapiserver"
-              tags_args=(-tags ts_omit_peerapiserver)
+              ts_tags="$(tr -d '\r\n' < build-tags.txt)"
+              export GOFLAGS="-tags=$ts_tags"
+              tags_args=(-tags "$ts_tags")
               ;;
           esac
           "$gs" "${tags_args[@]}" -quiet -no-fail -tests=false -fmt sarif -out "$RUNNER_TEMP/gosec.sarif" ./...

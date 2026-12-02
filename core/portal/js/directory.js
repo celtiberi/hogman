@@ -1,9 +1,22 @@
-import { copyToClipboard, el, formatUTCDate, presenceBadge, showErrorIn } from './dom.js';
+import { copyToClipboard, el, formatTimestamp, formatUTCDate, presenceBadge, showErrorIn } from './dom.js';
 
-export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices }) {
+export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices, penCodeView = null, isWork = false }) {
   if (!me || !me.is_admin) return;
   const $ = id => doc.getElementById(id);
   $('overview').hidden = false;
+
+  const pcBanner = $('overview-pen-code-badge');
+  if (pcBanner) {
+    if (penCodeView && penCodeView.open) {
+      const label = isWork ? 'Join code is open' : 'Pen code is open';
+      pcBanner.textContent =
+        `${label} \u00b7 ${penCodeView.use_count} of ${penCodeView.max_uses} used \u00b7 Closes ${formatTimestamp(penCodeView.expires_at)} \u00b7 Manage \u2192`;
+      pcBanner.hidden = false;
+    } else {
+      pcBanner.textContent = '';
+      pcBanner.hidden = true;
+    }
+  }
 
   const totalMembers = herd.q ? herd.unfilteredTotal : herd.total;
   if (totalMembers !== null) {

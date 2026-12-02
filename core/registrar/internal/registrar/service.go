@@ -171,6 +171,12 @@ type Service struct {
 	deferredDelMu      sync.Mutex
 	deferredPendingDel map[int64]bool
 
+	// RAM-only active pen code plaintext (zero plaintext ever stored on disk).
+	// Cleared with clear() on close, rotate, expiry, auto-close, and shutdown.
+	penCodeMu        sync.Mutex
+	activePenCodeID  int64
+	activePenCode    []byte
+	lastBruteAlertAt time.Time
 	serverEABLim     *ratelimit.Window[int64]
 	memberEABLim     *ratelimit.Window[int64]
 	memberTXTLim     *ratelimit.Window[int64]
@@ -210,6 +216,7 @@ func (s *Service) baseContext() context.Context {
 // BeginShutdown prevents new detached background workers from spawning so
 // WaitBackground can drain in-flight jobs without racing bgWG.Add against Wait.
 func (s *Service) BeginShutdown() {
+	s.clearActivePenCode()
 	s.bgMu.Lock()
 	s.shuttingDown = true
 	s.bgMu.Unlock()

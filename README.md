@@ -244,12 +244,11 @@ Built on [Headscale](https://github.com/juanfont/headscale), [Tailscale `tsnet`]
 
 ### Building and testing from source
 
-`core/join` and `core/registrar` enforce `-tags=ts_omit_peerapiserver` at compile time so Tailscale's
-PeerAPI server is never linked in:
+`core/join` and `core/registrar` strip unused Tailscale subsystems via an allowlist-generated `build-tags.txt` (enforcing `-tags=ts_omit_peerapiserver` at compile time so PeerAPI is never linked in, and omitting `logtail` and 70 other unused features in CI and release builds):
 
 ```bash
-(cd core/join && GOFLAGS="-tags=ts_omit_peerapiserver" go test ./...)
-(cd core/registrar && GOFLAGS="-tags=ts_omit_peerapiserver" go test ./...)
+(cd core/join && GOFLAGS="-tags=$(cat build-tags.txt)" go test ./...)
+(cd core/registrar && GOFLAGS="-tags=$(cat build-tags.txt)" go test ./...)
 node --test browser-ext/test/*_test.mjs core/test/web/*_test.mjs
 ```
 

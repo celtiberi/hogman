@@ -187,9 +187,10 @@ if [ -f "$SRC/prebuilt/test-bins/hogman-old" ] && [ -f "$SRC/prebuilt/test-bins/
   install -m 0755 "$SRC/prebuilt/test-bins/hogman-old" "$WORK/ver-bins/hogman-old"
   install -m 0755 "$SRC/prebuilt/test-bins/hogman-new" "$WORK/ver-bins/hogman-new"
 else
+  JOIN_TS_TAGS="$(tr -d '\r\n' < "$REPO/core/join/build-tags.txt")"
   docker run --rm -v "$REPO/core/join:/src:ro" -v "$WORK/ver-bins:/out" -w /src \
     -v hogman-gomod:/go/pkg/mod -v hogman-gocache:/root/.cache/go-build \
-    -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH="$DAVE_GOARCH" -e GOFLAGS="-buildvcs=false -tags=ts_omit_peerapiserver" \
+    -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH="$DAVE_GOARCH" -e GOFLAGS="-buildvcs=false -tags=$JOIN_TS_TAGS" \
     golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 sh -c '
       set -e
       go build -trimpath -ldflags="-s -w -X main.version=2025.01.01-aaaaaaa" -o /out/hogman-old .

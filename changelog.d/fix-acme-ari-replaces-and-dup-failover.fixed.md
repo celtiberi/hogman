@@ -1,2 +1,0 @@
-- `core/registrar`, `core/join`: preserved ACME Renewal Information (ARI) `replaces` on synchronous renewals by passing the bare `*certmagic.ACMEIssuer` once an ACME account exists in storage (keeping empty-email initial issuance non-interactive).
-- `core/registrar`, `core/join`: stopped failing over to the fallback CA on Let's Encrypt duplicate-certificate (`exact set of identifiers`) 429 errors, honoring `retry after` timestamps without tight retry loops.

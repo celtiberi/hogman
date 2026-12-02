@@ -54,11 +54,15 @@ func (s *Service) AddMember(ctx context.Context, a Actor, handle, role string) (
 }
 
 func (s *Service) createMember(ctx context.Context, handle, role string, invitedBy *int64, maxMembers int, audit *store.AuditRecord) (*store.Member, error) {
+	return s.createMemberWithPenCode(ctx, handle, role, invitedBy, nil, maxMembers, audit)
+}
+
+func (s *Service) createMemberWithPenCode(ctx context.Context, handle, role string, invitedBy, penCodeID *int64, maxMembers int, audit *store.AuditRecord) (*store.Member, error) {
 	if !handleRE.MatchString(handle) {
 		return nil, bad("handle must be 2-32 lowercase letters, digits or dashes, starting with a letter")
 	}
 	if _, err := s.st.MemberByHandle(handle); err == nil {
-		return nil, conflict("handle %q is taken", handle)
+		return nil, conflictCode("handle_taken", "handle %q is taken", handle)
 	}
 	if maxMembers > 0 {
 		count, err := s.st.CountActiveMembers()
@@ -73,10 +77,10 @@ func (s *Service) createMember(ctx context.Context, handle, role string, invited
 	if err != nil {
 		return nil, err
 	}
-	m := &store.Member{Handle: handle, Role: role, Status: "active", InvitedBy: invitedBy, HSUserID: u.ID}
+	m := &store.Member{Handle: handle, Role: role, Status: "active", InvitedBy: invitedBy, PenCodeID: penCodeID, HSUserID: u.ID}
 	if err := s.st.InsertMemberCappedAudited(m, maxMembers, audit); err != nil {
 		if errors.Is(err, store.ErrHandleTaken) {
-			return nil, conflict("handle %q is taken", handle)
+			return nil, conflictCode("handle_taken", "handle %q is taken", handle)
 		}
 		if errors.Is(err, store.ErrMemberCapReached) {
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -129,6 +133,9 @@ func (s *Service) SetRole(ctx context.Context, a Actor, handle, role string) err
 		}
 	} else if err := s.st.SetMemberRoleAudited(m.ID, role, revokeOpen, audit); err != nil {
 		return err
+	}
+	if revokeOpen && role == "member" {
+		s.syncActivePenCodeRAM()
 	}
 	// In renew_only mode, policy depends on owner/admin role membership.
 	if s.IsRenewOnly() {
@@ -215,6 +222,7 @@ func (s *Service) Suspend(ctx context.Context, a Actor, handle, reason string) e
 		}
 		return err
 	}
+	s.clearActivePenCode()
 	s.revokeOpenKeys(ctx, m.ID, "suspend "+handle)
 	return s.applyPolicy(ctx) // their devices drop out of every grant
 }
@@ -275,16 +283,22 @@ func (s *Service) Kick(ctx context.Context, a Actor, handle, reason string) (*Ki
 	if m.Status == "removed" {
 		return nil, conflict("%s has already been removed", handle)
 	}
+	return s.kickMemberLocked(ctx, a, m, reason)
+}
+
+func (s *Service) kickMemberLocked(ctx context.Context, a Actor, m *store.Member, reason string) (*KickReport, error) {
+	handle := m.Handle
 	logger := s.loggerOrDefault()
 	rep := &KickReport{}
 
-	// 1. From now on the registrar refuses them everything.
+	// 1. From now on the registrar refuses them everything (and auto-closes any open pen code).
 	if err := s.st.SetMemberStatus(m.ID, "removed"); err != nil {
 		if errors.Is(err, store.ErrMemberAlreadyRemoved) {
 			return nil, conflict("member has already been removed")
 		}
 		return nil, err
 	}
+	s.clearActivePenCode()
 	// 2. Cut them out of the access policy straight away.
 	if err := s.applyPolicy(ctx); err != nil {
 		logger.Warn("kick policy push failed", "handle", handle, "err", err)

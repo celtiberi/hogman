@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"hogman/join/internal/link"
+	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/state"
 )
 
@@ -40,6 +42,7 @@ type Enrolment struct {
 
 type RedeemError struct {
 	Status int
+	Code   string
 	Msg    string
 }
 
@@ -275,13 +278,16 @@ func Redeem(c *http.Client, host, token, handle string) (*Enrolment, error) {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != 201 {
-		var e struct{ Error string }
+		var e struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
 		_ = json.Unmarshal(data, &e)
 		msg := SanitizeAPIErrorMsg(e.Error)
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return nil, &RedeemError{Status: resp.StatusCode, Msg: msg}
+		return nil, &RedeemError{Status: resp.StatusCode, Code: strings.TrimSpace(e.Code), Msg: msg}
 	}
 	var en Enrolment
 	if err := json.Unmarshal(data, &en); err != nil || en.AuthKey == "" {
@@ -305,6 +311,7 @@ func PenClient(cfg *state.AgentConfig) (*http.Client, error) {
 		Timeout: 8 * time.Second,
 		Transport: &http.Transport{
 			Proxy:           http.ProxyURL(pu),
+			DialContext:     loopbackdns.NewDialContext(&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}),
 			TLSClientConfig: &tls.Config{RootCAs: pool},
 		},
 	}, nil

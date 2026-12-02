@@ -151,17 +151,20 @@ type Enrolment struct {
 	Portal         string `json:"portal"`
 }
 
-// Redeem turns an invite into a membership plus a key for the first device.
-// This is the only operation reachable from the public internet.
+// Redeem turns an invite or pen code into a membership plus a key for the first
+// device. This is the only operation reachable from the public internet.
 func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment, error) {
 	tok := strings.TrimSpace(token)
+	if strings.HasPrefix(tok, PenCodeTokenPrefix) {
+		return s.redeemPenCode(ctx, tok, handle)
+	}
 	if !strings.HasPrefix(tok, "hmi_") {
-		return nil, forbidden("invite not valid")
+		return nil, invalidToken()
 	}
 	hash := hashToken(tok)
 	inv, err := s.st.InviteByHash(hash)
 	if errors.Is(err, ErrNotFound) {
-		return nil, forbidden("invite not valid")
+		return nil, invalidToken()
 	} else if err != nil {
 		return nil, err
 	}
@@ -171,9 +174,12 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	inv, err = s.st.InviteByHash(hash)
 	if errors.Is(err, ErrNotFound) {
-		return nil, forbidden("invite not valid")
+		return nil, invalidToken()
 	} else if err != nil {
 		return nil, err
 	}
@@ -183,7 +189,7 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 	if inv.MintedBy != nil {
 		minter, err := s.st.MemberByID(*inv.MintedBy)
 		if err != nil || minter.Status != "active" || !s.mayMint(minter, inv.Role) {
-			return nil, forbidden("invite not valid")
+			return nil, invalidToken()
 		}
 	}
 	// Check pen-wide caps only AFTER invite & minter validation so callers
@@ -193,12 +199,12 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 	if count, err := s.st.CountActiveMembers(); err != nil {
 		return nil, err
 	} else if count >= s.cfg.MaxMembers {
-		return nil, conflict(redeemFullMsg)
+		return nil, conflictCode("network_full", redeemFullMsg)
 	}
 	if live, openKeys, err := s.st.CountDeviceSlots(); err != nil {
 		return nil, err
 	} else if live+openKeys >= s.cfg.MaxDevices {
-		return nil, conflict(redeemFullMsg)
+		return nil, conflictCode("network_full", redeemFullMsg)
 	}
 
 	logger := s.loggerOrDefault()
@@ -213,7 +219,7 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 	m, err := s.createMember(ctx, handle, inv.Role, inv.MintedBy, s.cfg.MaxMembers, nil)
 	if err != nil {
 		if errors.Is(err, store.ErrMemberCapReached) {
-			return nil, conflict(redeemFullMsg)
+			return nil, conflictCode("network_full", redeemFullMsg)
 		}
 		return nil, err
 	}
@@ -226,7 +232,7 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 		if derr := s.st.DeleteMember(m.ID); derr != nil {
 			logger.Warn("redeem rollback member failed", "member_id", m.ID, "err", derr)
 		}
-		return nil, forbidden("invite not valid")
+		return nil, invalidToken()
 	}
 	issued, err := s.issueKeyCapped(ctx, m, "personal", s.cfg.DeviceKeyTTL, s.cfg.MaxDevices, 0, 0, false, &store.AuditRecord{
 		Actor:  handle,
@@ -246,7 +252,7 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 			logger.Warn("redeem rollback invite/member failed", "invite_id", inv.ID, "member_id", m.ID, "err", rerr)
 		}
 		if errors.Is(err, store.ErrDeviceCapReached) {
-			return nil, conflict(redeemFullMsg)
+			return nil, conflictCode("network_full", redeemFullMsg)
 		}
 		return nil, err
 	}
