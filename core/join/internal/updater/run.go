@@ -355,6 +355,8 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 		u.Note("updated %s", selfPath)
 	}
 
+	nhTargetChanged := st.selfNeedsUpdate && (fsutil.SameFilePath(selfPath, st.canonicalBin) || fsutil.SameFilePath(selfPath, st.nhBin))
+
 	if st.canonicalNeedsUpdate {
 		if !plan.FromRelease {
 			if otherPens := PensOutsidePlan(configBase, plan.Pens); len(otherPens) > 0 {
@@ -371,6 +373,7 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 			return link.Errorf("could not update %s: %v", st.canonicalBin, err)
 		}
 		u.Note("updated %s", st.canonicalBin)
+		nhTargetChanged = true
 	}
 
 	if st.nhNeedsUpdate {
@@ -382,6 +385,12 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 			u.Note("could not update %s: %v", st.nhBin, err)
 		} else {
 			u.Note("updated %s", st.nhBin)
+			nhTargetChanged = true
+		}
+	}
+	if nhTargetChanged || st.anyStaleAgent {
+		if n := nativehost.RestartRunning(configBase); n > 0 {
+			u.Note("restarted browser extension host")
 		}
 	}
 	return nil

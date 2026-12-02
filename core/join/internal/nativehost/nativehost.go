@@ -2,6 +2,7 @@ package nativehost
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -143,7 +145,14 @@ func RunMain() int {
 	}
 	defer out.Close()
 	log.SetOutput(os.Stderr)
-	if err := Serve(os.Stdin, out, state.ConfigBase(), time.Second); err != nil && !errors.Is(err, io.EOF) {
+
+	base := state.ConfigBase()
+	sess := NewSession(base)
+	sess.WatchBinaryPath = BinaryPath(base)
+	ctx, stop := signal.NotifyContext(context.Background(), terminationSignals()...)
+	defer stop()
+
+	if err := ServeWithSessionContext(ctx, os.Stdin, out, sess, time.Second); err != nil && !errors.Is(err, io.EOF) {
 		fmt.Fprintf(os.Stderr, "hogman-native-host: %v\n", err)
 		return 1
 	}
@@ -151,12 +160,13 @@ func RunMain() int {
 }
 
 type Session struct {
-	ConfigBase    string
-	DetectProxy   func([]*state.AgentConfig) platform.SystemProxyState
-	Now           func() time.Time
-	cachedSys     platform.SystemProxyState
-	lastSysCheck  time.Time
-	lastHeartbeat time.Time
+	ConfigBase      string
+	WatchBinaryPath string
+	DetectProxy     func([]*state.AgentConfig) platform.SystemProxyState
+	Now             func() time.Time
+	cachedSys       platform.SystemProxyState
+	lastSysCheck    time.Time
+	lastHeartbeat   time.Time
 }
 
 func NewSession(configBase string) *Session {
@@ -199,10 +209,17 @@ func Serve(in io.Reader, out io.Writer, configBase string, pollInterval time.Dur
 }
 
 func ServeWithSession(in io.Reader, out io.Writer, sess *Session, pollInterval time.Duration) error {
+	return ServeWithSessionContext(context.Background(), in, out, sess, pollInterval)
+}
+
+func ServeWithSessionContext(ctx context.Context, in io.Reader, out io.Writer, sess *Session, pollInterval time.Duration) error {
 	if pollInterval <= 0 {
 		pollInterval = time.Second
 	}
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
 		raw, err := ReadFrame(in)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -226,7 +243,7 @@ func ServeWithSession(in io.Reader, out io.Writer, sess *Session, pollInterval t
 			}
 		case "watch":
 			sess.maybeRecordHeartbeat()
-			return serveWatch(in, out, sess, pollInterval)
+			return serveWatch(ctx, in, out, sess, pollInterval)
 		default:
 			if err := WriteFrame(out, Response{OK: false, Version: ProtocolVer, Error: "unsupported op"}); err != nil {
 				return err
@@ -235,7 +252,25 @@ func ServeWithSession(in io.Reader, out io.Writer, sess *Session, pollInterval t
 	}
 }
 
-func serveWatch(in io.Reader, out io.Writer, sess *Session, pollInterval time.Duration) error {
+func binaryChangedOnDisk(path string, orig os.FileInfo) bool {
+	if path == "" || orig == nil {
+		return false
+	}
+	cur, err := os.Stat(path)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	return !os.SameFile(orig, cur) || orig.Size() != cur.Size() || !orig.ModTime().Equal(cur.ModTime())
+}
+
+func serveWatch(ctx context.Context, in io.Reader, out io.Writer, sess *Session, pollInterval time.Duration) error {
+	var startBinInfo os.FileInfo
+	if sess.WatchBinaryPath != "" {
+		if fi, err := os.Stat(sess.WatchBinaryPath); err == nil {
+			startBinInfo = fi
+		}
+	}
+
 	lastResp := sess.snapshot(true)
 	lastBytes, _ := json.Marshal(lastResp)
 	if err := WriteFrame(out, lastResp); err != nil {
@@ -262,6 +297,8 @@ func serveWatch(in io.Reader, out io.Writer, sess *Session, pollInterval time.Du
 
 	for {
 		select {
+		case <-ctx.Done():
+			return nil
 		case rr := <-reads:
 			if rr.err != nil {
 				if errors.Is(rr.err, io.EOF) || errors.Is(rr.err, io.ErrUnexpectedEOF) {
@@ -271,8 +308,8 @@ func serveWatch(in io.Reader, out io.Writer, sess *Session, pollInterval time.Du
 			}
 			var req Request
 			if err := json.Unmarshal(rr.raw, &req); err != nil {
-				if err := WriteFrame(out, Response{OK: false, Version: ProtocolVer, Error: "invalid request"}); err != nil {
-					return err
+				if werr := WriteFrame(out, Response{OK: false, Version: ProtocolVer, Error: "invalid request"}); werr != nil {
+					return werr
 				}
 				continue
 			}
@@ -290,6 +327,11 @@ func serveWatch(in io.Reader, out io.Writer, sess *Session, pollInterval time.Du
 				}
 			}
 		case <-ticker.C:
+			// Exit cleanly if our binary on disk was replaced or removed so the
+			// browser extension's reconnect loop respawns the updated native host.
+			if startBinInfo != nil && binaryChangedOnDisk(sess.WatchBinaryPath, startBinInfo) {
+				return nil
+			}
 			cur := sess.snapshot(true)
 			curBytes, _ := json.Marshal(cur)
 			if !bytes.Equal(curBytes, lastBytes) {
@@ -519,11 +561,21 @@ func Install(configBase string, ensureCanonical func(string) (string, error), ex
 	return hostPath, count, err
 }
 
+// RestartRunning stops any running hogman-native-host processes associated with
+// configBase so open browser extensions reconnect automatically to the updated
+// binary on disk. Returns the number of signaled/terminated processes.
+func RestartRunning(configBase string) int {
+	if configBase == "" {
+		return 0
+	}
+	return stopRunningNativeHosts(BinaryPath(configBase))
+}
+
 func Remove(configBase string) {
 	unregisterNativeManifests(configBase)
 	hostPath := BinaryPath(configBase)
+	stopRunningNativeHosts(hostPath)
 	if err := os.Remove(hostPath); err != nil && !os.IsNotExist(err) {
-		stopRunningNativeHosts(hostPath)
 		removeFileWithRetry(hostPath)
 	}
 	_ = os.Remove(filepath.Join(configBase, state.ExtensionHeartbeatFile))

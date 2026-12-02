@@ -309,8 +309,13 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 	updater.RetireLegacySameServerPens(oldSameServer, updater.DefaultLegacyRetireOps(), u)
 
 	pens := state.NormalizePenConfigs(state.LoadInstalledPenConfigs(state.ConfigBase()), cfg)
+	canonicalBin := state.CanonicalBinaryPath(state.ConfigBase())
 	ensureBin := func(base string) (string, error) {
-		return updater.EnsureCanonicalBinary(base, version, u.Note)
+		b, err := updater.EnsureCanonicalBinary(base, version, u.Note)
+		if err == nil {
+			canonicalBin = b
+		}
+		return b, err
 	}
 	if _, _, err := nativehost.Install(state.ConfigBase(), ensureBin, nil, nil, u.Note); err != nil {
 		u.Note("could not register browser extension host: %v", err)
@@ -333,6 +338,10 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 			u.Say("    Install the Hogman browser extension (Chrome: %s | Firefox: %s), then open its popup and turn on %s to browse pen sites with your VPN on (Safari requires pausing the VPN).", platform.ChromeExtensionStoreURL, platform.FirefoxExtensionStoreURL, n.Zone)
 		}
 	}
+	if stale := findStaleOtherPens(pens, cfg.Zone, canonicalBin, agent.State); len(stale) > 0 {
+		u.Say("  Note: %d other pen(s) are still running an older hogman version (%s).", len(stale), strings.Join(stale, ", "))
+		u.Say("        Run '%s update' to restart them on the updated binary.", cliHintBinary(runtime.GOOS))
+	}
 	for _, line := range joinSummaryCLILines(runtime.GOOS, cfg.ProxyURL(), n.Zone) {
 		u.Say("%s", line)
 	}
@@ -340,6 +349,39 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 		platform.OpenURL(cfg.OpenURL())
 	}
 	return nil
+}
+
+func cliHintBinary(goos string) string {
+	if goos == "windows" {
+		return `~\hogman.exe`
+	}
+	return "~/hogman"
+}
+
+// findStaleOtherPens returns the zones of other installed pens whose running
+// agent reports a different binary SHA-256 than canonicalBin.
+func findStaleOtherPens(pens []*state.AgentConfig, currentZone, canonicalBin string, probe func(*state.AgentConfig) (*agent.Status, error)) []string {
+	if canonicalBin == "" || probe == nil {
+		return nil
+	}
+	wantHex, err := fsutil.FileSHA256(canonicalBin)
+	if err != nil || wantHex == "" {
+		return nil
+	}
+	var stale []string
+	for _, p := range pens {
+		if p == nil || p.Zone == "" || p.Zone == currentZone {
+			continue
+		}
+		st, err := probe(p)
+		if err != nil || st == nil {
+			continue
+		}
+		if !updater.DigestEqualHex(st.BinSHA256, wantHex) {
+			stale = append(stale, p.Zone)
+		}
+	}
+	return stale
 }
 
 func joinSummaryCLILines(goos, proxyURL, zone string) []string {

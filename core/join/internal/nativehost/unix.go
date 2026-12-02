@@ -169,4 +169,6 @@ func unregisterNativeManifests(_ string) {
 	}
 }
 
-func stopRunningNativeHosts(_ string) {}
+func terminationSignals() []os.Signal {
+	return []os.Signal{syscall.SIGTERM, os.Interrupt}
+}

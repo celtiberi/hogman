@@ -125,56 +125,113 @@ func unregisterNativeManifestsUnder(regPrefix, configBase string) {
 	_ = os.Remove(filepath.Join(binDir, HostName+".firefox.json"))
 }
 
+func terminationSignals() []os.Signal {
+	return []os.Signal{os.Interrupt}
+}
+
+func currentProcessOwnerSID() *windows.SID {
+	var tok windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &tok); err != nil {
+		return nil
+	}
+	defer tok.Close()
+	tu, err := tok.GetTokenUser()
+	if err != nil || tu == nil {
+		return nil
+	}
+	return tu.User.Sid
+}
+
+func sameProcessOwnerSID(h windows.Handle, want *windows.SID) bool {
+	if want == nil {
+		return false
+	}
+	var tok windows.Token
+	if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
+		return false
+	}
+	defer tok.Close()
+	tu, err := tok.GetTokenUser()
+	if err != nil || tu == nil || tu.User.Sid == nil {
+		return false
+	}
+	return want.Equals(tu.User.Sid)
+}
+
 // stopRunningNativeHosts terminates any running native messaging host process
-// whose executable image resolves to hostPath so Windows releases its file
-// lock during `hogman uninstall`. Called only after unregisterNativeManifests
-// has deleted the registry entries and manifests, so an open browser cannot
-// immediately respawn the host.
-func stopRunningNativeHosts(hostPath string) {
-	if _, err := os.Stat(hostPath); err != nil {
-		return
+// whose executable image resolves to hostPath (or hostPath.old after an atomic
+// Windows binary swap) and matches the current user's SID, so upgrades
+// immediately recycle stale hosts and `hogman uninstall` releases the file lock.
+func stopRunningNativeHosts(hostPath string) int {
+	if hostPath == "" {
+		return 0
+	}
+	oldPath := hostPath + ".old"
+	_, errCur := os.Stat(hostPath)
+	_, errOld := os.Stat(oldPath)
+	if errCur != nil && errOld != nil {
+		return 0
+	}
+	wantSID := currentProcessOwnerSID()
+	if wantSID == nil {
+		return 0
 	}
 	wantBase := filepath.Base(hostPath)
+	wantOldBase := filepath.Base(oldPath)
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return
+		return 0
 	}
 	defer windows.CloseHandle(snap)
 
 	selfPID := uint32(os.Getpid())
+	stopped := 0
 	var entry windows.ProcessEntry32
 	entry.Size = uint32(unsafe.Sizeof(entry))
 	for err := windows.Process32First(snap, &entry); err == nil; err = windows.Process32Next(snap, &entry) {
 		if entry.ProcessID == 0 || entry.ProcessID == selfPID {
 			continue
 		}
-		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), wantBase) {
+		exeName := windows.UTF16ToString(entry.ExeFile[:])
+		if !strings.EqualFold(exeName, wantBase) && !strings.EqualFold(exeName, wantOldBase) {
 			continue
 		}
-		stopVerifiedExeHandle(entry.ProcessID, hostPath)
+		if stopVerifiedExeHandle(entry.ProcessID, hostPath, oldPath, wantSID) {
+			stopped++
+		}
 	}
+	if stopped > 0 {
+		_ = os.Remove(oldPath)
+	}
+	return stopped
 }
 
-func stopVerifiedExeHandle(pid uint32, hostPath string) {
+func stopVerifiedExeHandle(pid uint32, hostPath, oldPath string, wantSID *windows.SID) bool {
 	access := uint32(windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.PROCESS_TERMINATE | windows.SYNCHRONIZE)
 	h, err := windows.OpenProcess(access, false, pid)
 	if err != nil {
-		return
+		return false
 	}
 	defer windows.CloseHandle(h)
 
 	if event, err := windows.WaitForSingleObject(h, 0); err != nil || event != uint32(windows.WAIT_TIMEOUT) {
-		return
+		return false
+	}
+	if !sameProcessOwnerSID(h, wantSID) {
+		return false
 	}
 	buf := make([]uint16, windows.MAX_LONG_PATH)
 	size := uint32(len(buf))
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil || size == 0 {
-		return
+		return false
 	}
 	gotExe := windows.UTF16ToString(buf[:size])
-	if !fsutil.SameFilePath(gotExe, hostPath) {
-		return
+	if !fsutil.SameFilePath(gotExe, hostPath) && !fsutil.SameFilePath(gotExe, oldPath) {
+		return false
 	}
-	_ = windows.TerminateProcess(h, 0)
+	if err := windows.TerminateProcess(h, 0); err != nil {
+		return false
+	}
 	_, _ = windows.WaitForSingleObject(h, 3000)
+	return true
 }
