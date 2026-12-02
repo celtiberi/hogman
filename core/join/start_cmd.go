@@ -166,7 +166,7 @@ func (r *startRunner) run(args []string, o options, restart bool) error {
 			r.stopPreserve(p.Dir, p.Cfg)
 		}
 
-		hadService := !o.noService
+		hadService := !o.noService && r.hasService != nil && r.hasService(p.Zone)
 		if probed && st.Kind == penapi.PenStatusUnreachable {
 			if r.startNoWait != nil {
 				if serr := r.startNoWait(p, binPath, hadService, uo); serr != nil {

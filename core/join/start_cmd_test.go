@@ -122,7 +122,8 @@ func TestStartAndRestartCommands(t *testing.T) {
 		t.Fatalf("deleted pen must never be started, got events=%v", events)
 	}
 
-	// 4. `--no-service` passes hadService=false.
+	// 4. `--no-service` passes hadService=false, and a pen originally joined with --no-service
+	//    (hasService=false) preserves that choice without creating a login item.
 	events = nil
 	running[downDir] = false
 	if err := r.run([]string{downZone}, options{noService: true}, false); err != nil {
@@ -131,6 +132,17 @@ func TestStartAndRestartCommands(t *testing.T) {
 	if strings.Join(events, ",") != "start:"+downZone+":/canonical/hogman:false" {
 		t.Fatalf("--no-service events = %v", events)
 	}
+
+	events = nil
+	running[downDir] = false
+	r.hasService = func(string) bool { return false }
+	if err := r.run([]string{downZone}, options{}, false); err != nil {
+		t.Fatalf("start pen without existing service: %v", err)
+	}
+	if strings.Join(events, ",") != "start:"+downZone+":/canonical/hogman:false" {
+		t.Fatalf("start pen joined --no-service must preserve hadService=false, got events = %v", events)
+	}
+	r.hasService = func(string) bool { return true }
 
 	// 5. CLI dispatch routes `start` and `restart` cleanly.
 	var gotStart, gotRestart []string
