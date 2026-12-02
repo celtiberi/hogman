@@ -110,6 +110,14 @@ class TestBuildExtension(unittest.TestCase):
                             manifest["browser_specific_settings"]["gecko"]["id"],
                             "hogman-browser@hogman.network",
                         )
+                        self.assertEqual(
+                            manifest["browser_specific_settings"]["gecko"]["strict_min_version"],
+                            "140.0",
+                        )
+                        self.assertEqual(
+                            manifest["browser_specific_settings"]["gecko_android"]["strict_min_version"],
+                            "142.0",
+                        )
 
     def test_staging_build_unpacked_only_and_scoped_to_zone_suffix(self) -> None:
         suffix = "pens.staging.example"

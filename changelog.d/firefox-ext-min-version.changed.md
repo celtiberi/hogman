@@ -1,0 +1,1 @@
+- Raise Firefox extension minimum versions to Firefox 140.0 and Firefox for Android 142.0 to match `data_collection_permissions` support.

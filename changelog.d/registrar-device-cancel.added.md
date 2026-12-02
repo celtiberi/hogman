@@ -1,0 +1,1 @@
+- Add `registrar device cancel <id>` CLI command to revoke open, unused device setup keys with audit logging.

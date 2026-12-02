@@ -225,7 +225,7 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 					reason = "agent not running"
 				}
 			}
-			fix := cliBinaryName() + " update"
+			fix := cliBinaryName() + " start " + p.Zone
 			if strings.Contains(strings.ToLower(reason), "removed") {
 				fix = cliBinaryName() + " leave " + p.Zone + " (or re-join with a fresh link)"
 			}

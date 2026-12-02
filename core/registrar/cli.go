@@ -41,6 +41,7 @@ const usage = `registrar: members, invites, devices and names for one Hogman net
                                          one-time key to join a device (personal: a member's
                                          first device only; there is no account recovery)
   device keys [--json]                   list open (unused, unrevoked, unexpired) device keys
+  device cancel <id>                     revoke an open, unused device key
   device list
   device rm <id>
 
@@ -428,13 +429,14 @@ func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 			return true, err
 		}
 		opts.ReplaceOpen = replaceOpen
-		key, exp, err := s.IssueDeviceKeyWithOptions(ctx, a, rest[0], rest[1], opts)
+		rec, err := s.IssueDeviceKeyRecord(ctx, a, rest[0], rest[1], opts)
 		if err != nil {
 			return true, err
 		}
-		fmt.Printf("key:   %s\n", key)
-		fmt.Printf("link:  %s\n", s.DeviceLink(key, rest[1]))
-		fmt.Printf("valid until %s, single use\n", ts(exp))
+		fmt.Printf("id:    %d\n", rec.ID)
+		fmt.Printf("key:   %s\n", rec.Key)
+		fmt.Printf("link:  %s\n", s.DeviceLink(rec.Key, rest[1]))
+		fmt.Printf("valid until %s, single use\n", ts(rec.ExpiresAt))
 	case "keys":
 		if err := checkExactArgs(rest, 0, "device keys [--json]"); err != nil {
 			return true, err
@@ -462,6 +464,21 @@ func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 			rows = append(rows, []string{strconv.FormatInt(k.ID, 10), k.Member, k.Kind, ts(k.CreatedAt), ts(k.ExpiresAt)})
 		}
 		table(rows)
+	case "cancel":
+		if err := checkExactArgs(rest, 1, "device cancel <id>"); err != nil {
+			return true, err
+		}
+		if err := checkAllowedFlags(flags); err != nil {
+			return true, err
+		}
+		id, err := parsePositiveID(rest[0], "device key")
+		if err != nil {
+			return true, err
+		}
+		if err := s.CancelDeviceKey(ctx, a, id); err != nil {
+			return true, err
+		}
+		fmt.Printf("cancelled device key %d\n", id)
 	case "list":
 		if err := checkExactArgs(rest, 0, "device list"); err != nil {
 			return true, err

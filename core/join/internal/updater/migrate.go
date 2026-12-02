@@ -486,9 +486,25 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 			return status, link.Errorf("%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
 		}
 		state.ClearUpdatingMarker(p.Dir)
-	} else if hadService && ops.RewriteService != nil {
-		if err := ops.RewriteService(canonicalBin, p.Dir, p.Cfg); err != nil {
-			return status, link.Errorf("could not update login item for %s: %v", p.Zone, err)
+	} else if hadService {
+		// If the pen is confirmed active on the server and has a configured login
+		// item that isn't running (e.g. an unloaded LaunchAgent), bootstrap it on
+		// the canonical binary so `hogman update` self-heals stopped pens (#2675).
+		if probed && status.Kind == penapi.PenStatusActive && !o.NoService && ops.RestartNew != nil {
+			u.Step("Starting %s agent", p.Zone)
+			state.WriteUpdatingMarker(p.Dir, hadService)
+			if err := ops.RestartNew(p, canonicalBin, hadService, o); err != nil {
+				if ops.RewriteService != nil {
+					_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
+				}
+				return status, link.WrapErrorf(err, "%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
+			}
+			state.ClearUpdatingMarker(p.Dir)
+		} else if ops.RewriteService != nil {
+			if err := ops.RewriteService(canonicalBin, p.Dir, p.Cfg); err != nil {
+				return status, link.Errorf("could not update login item for %s: %v", p.Zone, err)
+			}
+			u.Note("%s: stopped — run '%s start %s' to start it", p.Zone, o.binaryName(), p.Zone)
 		}
 	}
 	removeLegacy()

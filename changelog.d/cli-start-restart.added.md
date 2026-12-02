@@ -1,0 +1,1 @@
+- Add `hogman start [pen]` and `hogman restart [pen]` commands to start or restart installed pen agents without re-joining, update `hogman doctor` to recommend `hogman start <pen>` for stopped pens, and automatically bootstrap stopped active login items during `hogman update`.
