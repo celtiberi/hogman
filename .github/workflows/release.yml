@@ -264,7 +264,6 @@ jobs:
       - name: Publish prerelease
         env:
           FULL: ${{ steps.pick.outputs.full }}
-          RELEASE_PRERELEASE: "1"
           SIDECAR_IMAGE_REF: ${{ steps.pick.outputs.image }}:${{ steps.pick.outputs.tag }}@${{ steps.sidecar.outputs.digest }}
         run: |
           set -euo pipefail

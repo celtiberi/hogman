@@ -116,6 +116,26 @@ jobs:
             IFS= read -r sidecar_digest
           } <<<"$parsed"
 
+          # Refuse downgrade via promote: candidate prerelease must be strictly
+          # newer (by publishedAt) than the current promoted `latest` release.
+          cur_latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName,publishedAt)" \
+            || { echo "promote: could not fetch current latest release in $GITHUB_REPOSITORY" >&2; exit 1; }
+          python3 -c '
+          import json, sys
+          from datetime import datetime
+          cand_tag, cand_pub = sys.argv[1:3]
+          lat = json.load(sys.stdin)
+          lat_tag = lat.get("tagName") or ""
+          lat_pub = lat.get("publishedAt") or ""
+          if not lat_tag or not lat_pub:
+              sys.exit("promote: missing tagName/publishedAt on current latest release")
+          cand_dt = datetime.fromisoformat(cand_pub.replace("Z", "+00:00"))
+          lat_dt = datetime.fromisoformat(lat_pub.replace("Z", "+00:00"))
+          if cand_dt <= lat_dt:
+              sys.exit(f"promote: refusing downgrade — {cand_tag} ({cand_pub}) is not newer than current latest {lat_tag} ({lat_pub})")
+          print(f"verified {cand_tag} ({cand_pub}) is newer than current latest {lat_tag} ({lat_pub})")
+          ' "$tag" "$published_at_before" <<<"$cur_latest"
+
           work="$RUNNER_TEMP/promote-verify"
           rm -rf "$work"
           mkdir -p "$work"
