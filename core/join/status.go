@@ -52,6 +52,8 @@ type statusOutputJSON struct {
 
 func penStateLabel(p nativehost.PenEntry) string {
 	switch {
+	case p.Squatted && p.LegacyAgent():
+		return "running an old hogman version — run update"
 	case p.Squatted:
 		return "port squatted by another process"
 	case p.Up:

@@ -31,6 +31,7 @@ type EndpointDetail struct {
 	Reason     string
 	NeedsLogin bool
 	Verified   bool // true only when status.token HMAC proof matched
+	HTTPStatus int  // HTTP status code observed from /status (0 if unreachable)
 }
 
 // LoopbackStatusTransport disables keep-alive pooling so frequent 1-second
@@ -44,10 +45,11 @@ var LoopbackStatusTransport = &http.Transport{
 
 // ProbeResult is the full outcome of an authenticated /status probe.
 type ProbeResult struct {
-	State    EndpointState
-	Status   *Status
-	Verified bool
-	Err      error
+	State      EndpointState
+	Status     *Status
+	Verified   bool
+	HTTPStatus int
+	Err        error
 }
 
 // ProbeStatus performs the single authenticated challenge-response probe
@@ -88,26 +90,29 @@ func ProbeStatus(dir string, cfg *state.AgentConfig, timeout time.Duration) Prob
 	// while any live listener without a local token reports EndpointSquatted.
 	if tokErr != nil || token == "" {
 		return ProbeResult{
-			State: EndpointSquatted,
-			Err:   fmt.Errorf("missing agent status token for %s", cfg.Zone),
+			State:      EndpointSquatted,
+			HTTPStatus: resp.StatusCode,
+			Err:        fmt.Errorf("missing agent status token for %s", cfg.Zone),
 		}
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		return ProbeResult{
-			State: EndpointSquatted,
-			Err:   fmt.Errorf("something else is listening on %s", cfg.ProxyAddr),
+			State:      EndpointSquatted,
+			HTTPStatus: resp.StatusCode,
+			Err:        fmt.Errorf("something else is listening on %s", cfg.ProxyAddr),
 		}
 	}
 
 	var st Status
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16*1024)).Decode(&st); err != nil {
-		return ProbeResult{State: EndpointSquatted, Err: err}
+		return ProbeResult{State: EndpointSquatted, HTTPStatus: resp.StatusCode, Err: err}
 	}
 	if st.Zone != cfg.Zone {
 		return ProbeResult{
-			State: EndpointSquatted,
-			Err:   fmt.Errorf("something else is listening on %s", cfg.ProxyAddr),
+			State:      EndpointSquatted,
+			HTTPStatus: resp.StatusCode,
+			Err:        fmt.Errorf("something else is listening on %s", cfg.ProxyAddr),
 		}
 	}
 
@@ -115,21 +120,24 @@ func ProbeStatus(dir string, cfg *state.AgentConfig, timeout time.Duration) Prob
 	wantProof := state.ComputeStatusProof(token, nonce, cfg.Zone)
 	if gotProof == "" || !hmac.Equal([]byte(gotProof), []byte(wantProof)) {
 		return ProbeResult{
-			State: EndpointSquatted,
-			Err:   fmt.Errorf("unverified process listening on %s", cfg.ProxyAddr),
+			State:      EndpointSquatted,
+			HTTPStatus: resp.StatusCode,
+			Err:        fmt.Errorf("unverified process listening on %s", cfg.ProxyAddr),
 		}
 	}
 	if !st.Up {
 		return ProbeResult{
-			State:    EndpointDown,
-			Status:   &st,
-			Verified: true,
+			State:      EndpointDown,
+			Status:     &st,
+			Verified:   true,
+			HTTPStatus: resp.StatusCode,
 		}
 	}
 	return ProbeResult{
-		State:    EndpointUp,
-		Status:   &st,
-		Verified: true,
+		State:      EndpointUp,
+		Status:     &st,
+		Verified:   true,
+		HTTPStatus: resp.StatusCode,
 	}
 }
 
@@ -160,10 +168,11 @@ func VerifyEndpoint(dir string, cfg *state.AgentConfig) EndpointState {
 // verified NeedsLogin / error detail when the agent is running but down.
 func VerifyEndpointDetail(dir string, cfg *state.AgentConfig) (EndpointState, EndpointDetail) {
 	res := ProbeStatus(dir, cfg, 400*time.Millisecond)
+	detail := EndpointDetail{HTTPStatus: res.HTTPStatus}
 	if !res.Verified {
-		return res.State, EndpointDetail{}
+		return res.State, detail
 	}
-	detail := EndpointDetail{Verified: true}
+	detail.Verified = true
 	if res.State == EndpointDown && res.Status != nil {
 		detail.Reason = strings.TrimSpace(res.Status.Error)
 		detail.NeedsLogin = res.Status.NeedsLogin

@@ -156,6 +156,17 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 	checks := make([]doctorCheck, 0, len(pens))
 	for _, p := range pens {
 		switch {
+		case p.Squatted && p.LegacyAgent():
+			port := p.ConfiguredPort()
+			if port == 0 {
+				port = p.Port
+			}
+			checks = append(checks, doctorCheck{
+				Name:   "pen:" + p.Zone,
+				Status: "fail",
+				Detail: fmt.Sprintf("running an old hogman version on 127.0.0.1:%d — run '%s update'", port, cliBinaryName()),
+				Fix:    cliBinaryName() + " update",
+			})
 		case p.Squatted:
 			port := p.ConfiguredPort()
 			if port == 0 {

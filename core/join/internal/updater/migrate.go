@@ -45,38 +45,51 @@ func (o Options) binaryName() string {
 }
 
 // AgentRunning reports whether this pen's agent process is alive: either its
-// local /status endpoint answers for this zone or its recorded agent.pid still
-// refers to a live hogman process with a matching start time.
+// local /status endpoint answers for this zone, its recorded agent.pid refers
+// to a live hogman process with a matching start time, or a live hogman /
+// legacy hogman-join agent process is running `agent <dir>`.
 func AgentRunning(dir string, c *state.AgentConfig) bool {
 	if _, err := agent.State(c); err == nil {
 		return true
 	}
 	pid, _ := platform.ReadLiveHogmanPID(filepath.Join(dir, "agent.pid"))
-	return pid > 0
+	if pid > 0 {
+		return true
+	}
+	return platform.HasLiveAgentForDir(dir)
 }
 
 // AgentRunningStaleBinary reports whether p's running agent is executing a
 // different binary than wantHex (including older agents that don't report
-// bin_sha256 yet), so `hogman update` self-heals stale agents even when the
-// on-disk binaries are already up to date.
+// bin_sha256 yet or pre-HMAC legacy hogman-join agents whose /status probe
+// fails while the process is alive), so `hogman update` self-heals stale agents
+// even when the on-disk binaries are already up to date.
 func AgentRunningStaleBinary(p *PenTarget, wantHex string) bool {
 	if p == nil || p.Cfg == nil || wantHex == "" {
 		return false
 	}
 	st, err := agent.State(p.Cfg)
-	if err != nil {
-		return false
+	if err == nil {
+		return !DigestEqualHex(st.BinSHA256, wantHex)
 	}
-	return !DigestEqualHex(st.BinSHA256, wantHex)
+	if pid, _ := platform.ReadLiveHogmanPID(filepath.Join(p.Dir, "agent.pid")); pid > 0 {
+		return true
+	}
+	return platform.HasLiveAgentForDir(p.Dir)
 }
 
 type PenOps struct {
-	IsRunning      func(dir string, c *state.AgentConfig) bool
-	RunningStale   func(p *PenTarget) bool
-	HasService     func(zone string) bool
-	ProbeStatus    func(loginServer, controlCA string, o Options) penapi.PenStatus
-	ProbeReachable func(p *PenTarget, o Options) error
-	Stop           func(dir string, c *state.AgentConfig)
+	IsRunning             func(dir string, c *state.AgentConfig) bool
+	RunningStale          func(p *PenTarget) bool
+	HasService            func(zone string) bool
+	ServiceNeedsCanonical func(zone, canonicalBin string) bool
+	ProbeStatus           func(loginServer, controlCA string, o Options) penapi.PenStatus
+	ProbeReachable        func(p *PenTarget, o Options) error
+	Stop                  func(dir string, c *state.AgentConfig)
+	// StopForUpdate stops the running pen agent WITHOUT deleting its job file
+	// (plist / systemd unit / Windows Run entry). Defaults to Stop when nil in
+	// unit test mocks.
+	StopForUpdate  func(dir string, c *state.AgentConfig)
 	StartNoWait    func(p *PenTarget, binPath string, hadService bool, o Options) error
 	RestartNew     func(p *PenTarget, binPath string, hadService bool, o Options) error
 	RestartOld     func(p *PenTarget, binPath string, hadService bool, o Options) error
@@ -85,10 +98,12 @@ type PenOps struct {
 
 func DefaultPenOps(u *ui.UI) PenOps {
 	return PenOps{
-		IsRunning:   AgentRunning,
-		HasService:  platform.ServiceConfigured,
-		ProbeStatus: ProbePenServerStatus,
-		Stop:        platform.StopAgent,
+		IsRunning:             AgentRunning,
+		HasService:            platform.ServiceConfigured,
+		ServiceNeedsCanonical: platform.AgentServiceNeedsCanonical,
+		ProbeStatus:           ProbePenServerStatus,
+		Stop:                  platform.StopAgent,
+		StopForUpdate:         platform.StopAgentPreserveService,
 		StartNoWait: func(p *PenTarget, binPath string, hadService bool, o Options) error {
 			return platform.StartExistingBinary(binPath, p.Dir, p.Cfg, o.NoService || !hadService, u.Note)
 		},
@@ -268,7 +283,7 @@ func RestartPenAgent(p *PenTarget, binPath string, hadService bool, o Options, u
 			p.Zone, err, logPath)
 	}
 	if _, err := agent.WaitUp(p.Cfg, 60*time.Second); err != nil {
-		return link.Errorf("updated %s, but its new agent did not come online: %v.\n"+
+		return link.WrapErrorf(err, "updated %s, but its new agent did not come online: %v.\n"+
 			"  Log: %s\n"+
 			"  To get back on: fix what the log shows and run 'hogman agent %s', or re-run hogman with your link.",
 			p.Zone, err, logPath, p.Dir)
@@ -380,9 +395,14 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 		return status, nil
 	}
 
+	stopForUpdate := ops.StopForUpdate
+	if stopForUpdate == nil {
+		stopForUpdate = ops.Stop
+	}
+
 	if probed && status.Kind == penapi.PenStatusSleeping {
-		if running && ops.Stop != nil {
-			ops.Stop(p.Dir, p.Cfg)
+		if running && stopForUpdate != nil {
+			stopForUpdate(p.Dir, p.Cfg)
 		}
 		state.ClearUpdatingMarker(p.Dir)
 		if hadService && ops.RewriteService != nil {
@@ -395,10 +415,15 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 
 	if running {
 		if probed && status.Kind == penapi.PenStatusUnreachable {
-			ops.Stop(p.Dir, p.Cfg)
+			if stopForUpdate != nil {
+				stopForUpdate(p.Dir, p.Cfg)
+			}
 			state.ClearUpdatingMarker(p.Dir)
 			if ops.StartNoWait != nil {
 				if serr := ops.StartNoWait(p, canonicalBin, hadService, o); serr != nil {
+					if hadService && ops.RewriteService != nil {
+						_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
+					}
 					return status, link.Errorf("%s: unreachable right now — starting its new agent failed (%v).\n"+
 						"  If this pen is gone, remove it with: %s leave --force %s", p.Zone, serr, o.binaryName(), p.Zone)
 				}
@@ -414,16 +439,34 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 		}
 		u.Step("Restarting %s agent", p.Zone)
 		state.WriteUpdatingMarker(p.Dir, hadService)
-		ops.Stop(p.Dir, p.Cfg)
+		if stopForUpdate != nil {
+			stopForUpdate(p.Dir, p.Cfg)
+		}
 		if err := ops.RestartNew(p, canonicalBin, hadService, o); err != nil {
-			ops.Stop(p.Dir, p.Cfg)
+			if errors.Is(err, agent.ErrWaitTimeout) {
+				// The new canonical agent was started and is still connecting:
+				// never stop it, never delete its job file, and never roll back
+				// to an incompatible legacy binary (I-92).
+				if hadService && ops.RewriteService != nil {
+					_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
+				}
+				return status, link.WrapErrorf(err, "%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
+			}
+			if stopForUpdate != nil {
+				stopForUpdate(p.Dir, p.Cfg)
+			}
+			rolledBack := false
 			if legacyBin != "" && ops.RestartOld != nil {
 				if _, serr := os.Stat(legacyBin); serr == nil {
 					if rerr := ops.RestartOld(p, legacyBin, hadService, o); rerr == nil {
+						rolledBack = true
 						state.ClearUpdatingMarker(p.Dir)
-						u.Note("restarted the previous %s agent so you stay connected", p.Zone)
+						u.Note("restarted the previous %s agent so you stay connected — run '%s update' again to finish migrating to the new version", p.Zone, o.binaryName())
 					}
 				}
+			}
+			if !rolledBack && hadService && ops.RewriteService != nil {
+				_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
 			}
 			return status, link.Errorf("%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
 		}
@@ -455,7 +498,8 @@ func MigratePens(pens []PenTarget, serviceBin, selfPath string, legacyCopyIn fun
 		}
 		interrupted, _ := state.ReadUpdatingMarker(p.Dir)
 		stale := ops.RunningStale != nil && ops.RunningStale(p)
-		if !forceAll && legacy == "" && !interrupted && !stale {
+		needsCanonical := ops.ServiceNeedsCanonical != nil && ops.ServiceNeedsCanonical(p.Zone, serviceBin)
+		if !forceAll && legacy == "" && !interrupted && !stale && !needsCanonical {
 			continue
 		}
 		status, err := MigratePenWithStatus(p, serviceBin, legacy, selfPath, o, ops, u)
