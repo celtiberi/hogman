@@ -1,11 +1,11 @@
-# Publish a Hogman release from GitHub, never from a laptop.
+# Publish a Hogman core prerelease from GitHub, never from a laptop (D-65).
 #
 # Start it by hand (Actions -> release -> Run workflow, or
 # `gh workflow run release.yml -f commit=<sha>`). It then waits in the
-# "release" environment until a required reviewer approves it; that approval
-# is the maintainer's "release". The environment must exist with required
-# reviewers and be limited to the main branch (Settings -> Environments):
-# without that, anyone who can start workflows could publish.
+# "release" environment until a required reviewer approves it. The environment
+# must exist with required reviewers and be limited to the main branch
+# (Settings -> Environments): without that, anyone who can start workflows could
+# publish.
 #
 # It releases only a commit that is on main and whose build, e2e and vuln runs
 # all succeeded there. deploy/release.sh does the packaging and the checks
@@ -13,7 +13,11 @@
 # version, root-owned archives). The packaged files and the multi-arch
 # ghcr.io/celtiberi/hogman-sidecar container image (built from the exact
 # attested Linux binaries of this run) get build provenance before the GitHub
-# Release is published.
+# Release is published as a prerelease (`:$TAG` only, never `:latest`).
+#
+# After staging verification passes on the exact signed artifact, promote the
+# verified tag to `latest` (both GitHub Release and GHCR `:latest`) via
+# `.github/workflows/promote.yml`.
 name: release
 
 on:
@@ -179,7 +183,8 @@ jobs:
 
           # Push multi-arch manifest list by digest only (no tags yet); provenance
           # is attached below via Sigstore-signed actions/attest-build-provenance,
-          # and :$TAG + :latest are applied only after the GitHub Release publishes.
+          # :$TAG is applied after the GitHub prerelease publishes, and :latest
+          # moves only when promote.yml promotes this verified tag (D-65).
           meta="$RUNNER_TEMP/sidecar-meta.json"
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
@@ -256,7 +261,7 @@ jobs:
           subject-path: |
             ${{ runner.temp }}/out/hogman-*
 
-      - name: Publish
+      - name: Publish prerelease
         env:
           FULL: ${{ steps.pick.outputs.full }}
           SIDECAR_IMAGE_REF: ${{ steps.pick.outputs.image }}:${{ steps.pick.outputs.tag }}@${{ steps.sidecar.outputs.digest }}
@@ -264,8 +269,9 @@ jobs:
           set -euo pipefail
           PUBLISH_FROM="$RUNNER_TEMP/out" deploy/release.sh "$FULL"
 
-      # Only expose :$TAG and :latest after the GitHub Release is live.
-      - name: Tag published sidecar image
+      # Tag only :$TAG on GHCR for the prerelease; :latest moves only when
+      # promote.yml promotes this verified tag after staging passes (D-65).
+      - name: Tag prerelease sidecar image
         env:
           TAG: ${{ steps.pick.outputs.tag }}
           IMAGE: ${{ steps.pick.outputs.image }}
@@ -274,14 +280,11 @@ jobs:
           set -euo pipefail
           docker buildx imagetools create \
             -t "$IMAGE:$TAG" \
-            -t "$IMAGE:latest" \
             "$IMAGE@$DIGEST"
-          for ref in "$IMAGE:$TAG" "$IMAGE:latest"; do
-            got="$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$ref" | jq -r .)"
-            [ "$got" = "$DIGEST" ] \
-              || { echo "$ref resolved to $got, expected $DIGEST" >&2; exit 1; }
-          done
-          echo "tagged $IMAGE:$TAG and $IMAGE:latest -> $DIGEST"
+          got="$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$IMAGE:$TAG" | jq -r .)"
+          [ "$got" = "$DIGEST" ] \
+            || { echo "$IMAGE:$TAG resolved to $got, expected $DIGEST" >&2; exit 1; }
+          echo "tagged $IMAGE:$TAG -> $DIGEST (:latest unchanged until promote.yml)"
 
       - name: Log out of GHCR
         if: always()

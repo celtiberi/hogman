@@ -1,1 +1,0 @@
-- Guard macOS LaunchAgent (`launchctl bootout`) and Linux `systemd --user` (`systemctl --user stop/disable`) operations by verifying the loaded job's `agent <dir>` / `__share-run <dir>` path matches the current config base, and ensure `--no-service` joins never stop or rewrite login services.

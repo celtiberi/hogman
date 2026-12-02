@@ -1,3 +1,0 @@
-- Auto-refresh the pen homepage directory and device list when returning to the tab (`visibilitychange` / `focus` / `pageshow`) and every 15s while visible, diffing snapshots and deferring redraws while an inline note edit or Remove confirmation is active.
-- Remove specific hardware brand lists from `core/portal` copy.
-- Make active pen names clickable (`https://home.<pen>`) in the browser extension popup (`v0.1.2`).
