@@ -148,21 +148,22 @@ func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 		}
 	}
 	cfg := registrar.Config{
-		Zone:                mustEnv("ZONE"),
-		PublicHost:          mustEnv("PUBLIC_HOST"),
-		CoreIP:              coreIP,
-		Theme:               env("THEME", ""),
-		InviteTTL:           durEnv("INVITE_TTL", 7*24*time.Hour),
-		DeviceKeyTTL:        durEnv("DEVICE_KEY_TTL", registrar.DefaultDeviceKeyTTL),
-		MembersCanInvite:    env("MEMBERS_CAN_INVITE", "false") == "true",
-		MaxMembers:          positiveIntEnv("MAX_MEMBERS", registrar.DefaultMaxMembers),
-		MaxDevices:          positiveIntEnv("MAX_DEVICES", registrar.DefaultMaxDevices),
-		BillingStatusPath:   env("BILLING_STATUS_FILE", filepath.Join(filepath.Dir(dbPath), "billing-status.json")),
-		RenewKeyPath:        strings.TrimSpace(env("RENEW_KEY_FILE", "")),
-		CodeHMACKeyPath:     codeHMACKeyPath,
-		CodeHMACKeyReadOnly: codeHMACKeyReadOnly,
-		ACMEBackend:         acmeBackend,
-		Logger:              slog.Default(),
+		Zone:                    mustEnv("ZONE"),
+		PublicHost:              mustEnv("PUBLIC_HOST"),
+		CoreIP:                  coreIP,
+		Theme:                   env("THEME", ""),
+		InviteTTL:               durEnv("INVITE_TTL", 7*24*time.Hour),
+		DeviceKeyTTL:            durEnv("DEVICE_KEY_TTL", registrar.DefaultDeviceKeyTTL),
+		MembersCanInvite:        env("MEMBERS_CAN_INVITE", "false") == "true",
+		MaxMembers:              positiveIntEnv("MAX_MEMBERS", registrar.DefaultMaxMembers),
+		MaxDevices:              positiveIntEnv("MAX_DEVICES", registrar.DefaultMaxDevices),
+		BillingStatusPath:       env("BILLING_STATUS_FILE", filepath.Join(filepath.Dir(dbPath), "billing-status.json")),
+		RenewKeyPath:            strings.TrimSpace(env("RENEW_KEY_FILE", "")),
+		CodeHMACKeyPath:         codeHMACKeyPath,
+		CodeHMACKeyReadOnly:     codeHMACKeyReadOnly,
+		AllowMissingCodeHMACKey: readOnly && codeHMACKeyPath == "",
+		ACMEBackend:             acmeBackend,
+		Logger:                  slog.Default(),
 	}
 	key, err := os.ReadFile(env("HEADSCALE_API_KEY_FILE", "/secrets/headscale_api_key"))
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"hogman/registrar/internal/api"
+	"hogman/registrar/internal/headscale"
 	"hogman/registrar/internal/registrar"
 	"hogman/registrar/internal/store"
 )
@@ -335,5 +336,30 @@ func TestCodeHMACKeyPersistenceReadOnlyAndDomainSeparation(t *testing.T) {
 	}
 	if _, err := registrar.LoadReadOnlyCodeHMACKey(oversizedPath); err == nil {
 		t.Fatal("expected oversized key file to fail closed")
+	}
+
+	// 4. NewService fails closed if neither CodeHMACKey nor CodeHMACKeyPath is set
+	//    (no silent fallback to an ephemeral random in-memory key).
+	st, err := store.Open(filepath.Join(dir, "missing-hmac.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.DB().Close() })
+	hs := newFakeHeadscale(t)
+	if _, err := registrar.NewService(registrar.Config{
+		Zone:       "bobo.pens.example.test",
+		PublicHost: "bobo.gate.example.test",
+		CoreIP:     "100.64.0.1",
+	}, st, headscale.New(hs.srv.URL, "test-key")); err == nil {
+		t.Fatal("expected NewService without CodeHMACKey or CodeHMACKeyPath to fail closed")
+	}
+	// Read-only CLI inspection opt-in allows opening without a key (but leaves key nil).
+	if _, err := registrar.NewService(registrar.Config{
+		Zone:                    "bobo.pens.example.test",
+		PublicHost:              "bobo.gate.example.test",
+		CoreIP:                  "100.64.0.1",
+		AllowMissingCodeHMACKey: true,
+	}, st, headscale.New(hs.srv.URL, "test-key")); err != nil {
+		t.Fatalf("NewService with AllowMissingCodeHMACKey: %v", err)
 	}
 }

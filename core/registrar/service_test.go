@@ -794,9 +794,10 @@ func TestNoCARecordOrPort9000(t *testing.T) {
 	t.Cleanup(func() { _ = st.DB().Close() })
 	hs := newFakeHeadscale(t)
 	cfg := registrar.Config{
-		Zone:       "bobo.pens.example.com",
-		PublicHost: "bobo.gate.example.com",
-		CoreIP:     "100.64.0.10",
+		Zone:            "bobo.pens.example.com",
+		PublicHost:      "bobo.gate.example.com",
+		CoreIP:          "100.64.0.10",
+		CodeHMACKeyPath: filepath.Join(dir, "code_hmac.key"),
 	}
 	svc, err := registrar.NewService(cfg, st, headscale.New(hs.srv.URL, "test-key"))
 	if err != nil {

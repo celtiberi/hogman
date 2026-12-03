@@ -65,6 +65,7 @@ type Config struct {
 	CodeHMACKey             []byte // optional 32-byte per-pen HMAC key for short-code hashes (tests)
 	CodeHMACKeyPath         string // path to 0600 32-byte hex per-pen HMAC secret outside SQLite
 	CodeHMACKeyReadOnly     bool   // true when host injects key read-only via CODE_HMAC_KEY_FILE
+	AllowMissingCodeHMACKey bool   // true only for read-only CLI inspection when no key exists yet
 	MaxMembers              int
 	MaxDevices              int
 	MaxOpenDeviceKeys       int

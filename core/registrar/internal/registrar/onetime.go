@@ -107,11 +107,10 @@ func resolveCodeHMACKey(cfg Config) ([]byte, error) {
 		}
 		return LoadOrCreateCodeHMACKey(cfg.CodeHMACKeyPath)
 	}
-	key := make([]byte, CodeHMACKeyBytes)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
+	if cfg.AllowMissingCodeHMACKey {
+		return nil, nil
 	}
-	return key, nil
+	return nil, errors.New("CodeHMACKey or CodeHMACKeyPath is required")
 }
 
 // HashOneTimeCode computes the keyed HMAC-SHA256 hex digest stored at rest for
