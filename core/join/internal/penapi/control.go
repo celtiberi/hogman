@@ -53,6 +53,10 @@ func ControlClient(caFile string) (*http.Client, error) {
 	return controlHTTPClient(caFile, "", 20*time.Second)
 }
 
+func ControlClientWithPEM(caPEM string) (*http.Client, error) {
+	return controlHTTPClient("", caPEM, 20*time.Second)
+}
+
 func controlHTTPClient(caFile, caPEM string, timeout time.Duration) (*http.Client, error) {
 	if timeout <= 0 {
 		timeout = 20 * time.Second

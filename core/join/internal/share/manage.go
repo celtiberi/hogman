@@ -469,16 +469,63 @@ func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, 
 	} else {
 		u.Step("Adding a server for %s.%s to your devices (%s)", name, p.Zone, me.Member.Handle)
 	}
-	var dk struct {
-		AuthKey string `json:"auth_key"`
-	}
+	var dk deviceMintResponse
 	devSpin := u.Spin("Registering server on %s", p.Zone)
 	_, devErr := penapi.HomeAPI(c, p.Zone, "POST", "/devices", map[string]string{"kind": "server"}, &dk)
 	devSpin.Stop()
 	if devErr != nil {
 		return nil, "", link.Errorf("the pen would not add a server: %v", devErr)
 	}
-	return cfg, dk.AuthKey, nil
+	authKey, err := resolveMintedServerAuthKey(dk, p.Zone, loginHost, p.ControlCA, u)
+	if err != nil {
+		return nil, "", err
+	}
+	return cfg, authKey, nil
+}
+
+type deviceMintResponse struct {
+	AuthKey  string `json:"auth_key"`
+	Code     string `json:"code"`
+	JoinLink string `json:"join_link"`
+}
+
+func resolveMintedServerAuthKey(dk deviceMintResponse, zone, loginHost, controlCA string, u *ui.UI) (string, error) {
+	if dk.AuthKey != "" {
+		return dk.AuthKey, nil
+	}
+	redeemToken := ""
+	if dk.JoinLink != "" {
+		if parsed, perr := link.Parse(dk.JoinLink); perr == nil {
+			if parsed.DeviceKey != "" {
+				return parsed.DeviceKey, nil
+			}
+			if parsed.InviteToken != "" {
+				redeemToken = parsed.InviteToken
+			}
+		}
+	}
+	if redeemToken == "" && strings.TrimSpace(dk.Code) != "" {
+		if canon, ok := link.CanonicalizePenCode(dk.Code); ok {
+			redeemToken = link.OneTimeCodeTokenPrefix + canon
+		}
+	}
+	if redeemToken == "" {
+		return "", nil
+	}
+	ctrlClient, cerr := penapi.ControlClientWithPEM(controlCA)
+	if cerr != nil {
+		return "", cerr
+	}
+	redeemSpin := u.Spin("Activating server on %s", zone)
+	en, rerr := penapi.RedeemWithPurpose(ctrlClient, loginHost, redeemToken, "", "share")
+	redeemSpin.Stop()
+	if rerr != nil {
+		return "", link.Errorf("the pen would not activate the server: %v", rerr)
+	}
+	if en.Kind != "server" || en.AuthKey == "" {
+		return "", link.Errorf("refusing: the pen did not issue a server key")
+	}
+	return en.AuthKey, nil
 }
 
 // StartBackground launches the share service (or detached process) using the canonical binary.

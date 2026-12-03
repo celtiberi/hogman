@@ -53,8 +53,14 @@ check "removing billing-status.json clears /api/me billing field" \
 
 step "Alice adds a server and shares a site"
 srv="$(api alice-laptop-tools POST /api/devices '{"kind":"server"}')"
-ALICE_SERVER_KEY="$(jq -r .auth_key <<<"$srv")"
-check "alice gets a server key from the portal" test -n "$ALICE_SERVER_KEY" -a "$ALICE_SERVER_KEY" != null
+ALICE_SERVER_CODE="$(jq -r .code <<<"$srv")"
+check "alice gets a server setup code from the portal" test -n "$ALICE_SERVER_CODE" -a "$ALICE_SERVER_CODE" != null
+check "portal server mint uses short #s= code without eager Headscale key" \
+  jq -e '(.auth_key // "") == "" and (.join_link | contains("/join#s="))' <<<"$srv"
+r="$(redeem "hmo_${ALICE_SERVER_CODE}" "" share)"
+ALICE_SERVER_KEY="$(jq -r .auth_key <<<"${r% *}")"
+check "alice redeems server setup code into a Headscale key (HTTP ${r##* })" \
+  test "${r##* }" = 201 -a -n "$ALICE_SERVER_KEY" -a "$ALICE_SERVER_KEY" != null
 check "the device link carries no fingerprint" bash -c '! grep -q "fp=" <<<"$1"' _ "$(jq -r .join_link <<<"$srv")"
 check "the device link comes with a QR code drawn inside the pen" grep -q '^<svg ' <<<"$(jq -r .join_qr_svg <<<"$srv")"
 portal_has_ui() {

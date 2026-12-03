@@ -61,11 +61,17 @@ ip_of() {
 has_ip(){ [ -n "$(ip_of "$1")" ]; }
 
 # --- from "the internet": a machine that can reach only the public edge ---
-redeem() {  # redeem <token> <handle>  -> prints "<http status> <json>"
+redeem() {  # redeem <token> <handle> [purpose]  -> prints "<json> <http status>"
+  local purpose="${3:-}" payload
+  if [ -n "$purpose" ]; then
+    payload="{\"token\":\"$1\",\"handle\":\"$2\",\"purpose\":\"$purpose\"}"
+  else
+    payload="{\"token\":\"$1\",\"handle\":\"$2\"}"
+  fi
   docker run --rm --network "${COMPOSE_PROJECT_NAME}_outside" \
     -v "$WORK/data/edge-trust:/t:ro" nicolaka/netshoot:v0.14 \
     curl -s -w ' %{http_code}' --cacert /t/root.crt -X POST "https://$PUBLIC_HOST/hogman/v1/redeem" \
-      -H 'content-type: application/json' -d "{\"token\":\"$1\",\"handle\":\"$2\"}"
+      -H 'content-type: application/json' -d "$payload"
 }
 
 # --- the portal API, called from a device on the mesh ----------------------

@@ -178,7 +178,7 @@ retry 20 run dave-server test -s /etc/ssl/certs/ca-certificates.crt
 DAVE_DEV_LINK="$(run dave-laptop curl -sf -m10 --cacert "$ROOT" --proxy "http://$PROXY" \
   -H "Origin: https://home.$ZONE" -H 'Content-Type: application/json' \
   -d '{"kind":"personal"}' "https://home.$ZONE/api/devices" | jq -r '.join_link')"
-check "dave mints a second-device link from his portal" bash -c '[[ "$1" == https://*/join#k=* ]]' _ "$DAVE_DEV_LINK"
+check "dave mints a second-device link from his portal" bash -c '[[ "$1" == https://*/join#d=* ]]' _ "$DAVE_DEV_LINK"
 out="$(join_tool dave-server --hostname dave-second "$DAVE_DEV_LINK" 2>&1)"; rc=$?
 [ $rc = 0 ] || echo "$out" | sed 's/^/        | /'
 check "second device joins via portal device link (exit $rc)" grep -q "You're in. You are dave on $ZONE" <<<"$out"
@@ -199,7 +199,7 @@ check "... while dave's first laptop still reaches home.$ZONE" run dave-laptop c
 join_tool dave-server leave --force "$ZONE" >/dev/null 2>&1 || true
 
 SHARE_LINK="$($H device key dave server | awk '/^link:/ {print $2}')"
-check "a server link is marked for share" grep -q 'for=share' <<<"$SHARE_LINK"
+check "a server link is marked for share" bash -c '[[ "$1" == https://*/join#s=* ]]' _ "$SHARE_LINK"
 check "the server link carries no fingerprint" bash -c '! grep -q "fp=" <<<"$1"' _ "$SHARE_LINK"
 out="$(join_tool dave-server --hostname dave-server "$SHARE_LINK" 2>&1)"; rc=$?
 check "joining a whole computer with a server link is refused (exit $rc)" test $rc != 0

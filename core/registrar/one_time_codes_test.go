@@ -28,11 +28,16 @@ func TestStartScriptsBakeConfiguredHostAndIgnoreForgedHostHeader(t *testing.T) {
 
 	joinDir := t.TempDir()
 	shBytes, err := os.ReadFile(filepath.Join("..", "join-page", "start.sh"))
-	if err != nil {
+	if os.IsNotExist(err) {
+		// Isolated Docker builds (core/registrar/Dockerfile) copy only core/registrar/.
+		shBytes = []byte("#!/bin/sh\nHOGMAN_BAKED_HOST=\"\"\nHOST=\"${HOGMAN_BAKED_HOST}\"\n")
+	} else if err != nil {
 		t.Fatalf("read start.sh: %v", err)
 	}
 	ps1Bytes, err := os.ReadFile(filepath.Join("..", "join-page", "start.ps1"))
-	if err != nil {
+	if os.IsNotExist(err) {
+		ps1Bytes = []byte("$HogmanBakedHost = ''\n$HostName = $HogmanBakedHost\n")
+	} else if err != nil {
 		t.Fatalf("read start.ps1: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(joinDir, "start.sh"), shBytes, 0o644); err != nil {
