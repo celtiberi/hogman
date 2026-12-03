@@ -41,17 +41,20 @@ func UsageErrorf(f string, a ...any) error { return &UsageError{Msg: fmt.Sprintf
 
 // Link is what a person is handed:
 //
-//	invite:   https://<host>/join#t=<invite token>
-//	pen code: https://<host>/join#c=<pen code>  (or <pen>/<code> or <host>/<code>)
-//	device:   https://<host>/join#k=<device key>
+//	invite:      https://<host>/join#i=<short code>  (or legacy #t=<hmi_...>)
+//	pen code:    https://<host>/join#c=<pen code>    (or <pen>/<code> or <host>/<code>)
+//	device:      https://<host>/join#d=<short code>  (or legacy #k=<device key>)
+//	server share: https://<host>/join#s=<short code> (or legacy #k=<key>&for=share)
 //
 // The fragment never leaves this machine except as the redeem request.
 type Link struct {
 	Host        string // the network's public control host
 	InviteToken string
 	DeviceKey   string
-	ForShare    bool // a server link: only for `hogman share`, never a whole-computer join
-	IsPenCode   bool // true when parsed from a reusable pen code (#c= or <pen>/<code>)
+	CodeHint    string // UI hint prefix from fragment: "d", "s", "i", "c", or "" (never trusted for role)
+	ShortCode   string // formatted xxxx-xxxx-xxxx when parsed from a short code
+	ForShare    bool   // a server link: only for `hogman share`, never a whole-computer join
+	IsPenCode   bool   // true when parsed from a pen code (#c=) or bare <pen>/<code>
 }
 
 const (
@@ -63,6 +66,8 @@ const (
 	PenCodeLength = 12
 	// PenCodeTokenPrefix is prepended to canonical pen codes on /hogman/v1/redeem.
 	PenCodeTokenPrefix = "hmp_"
+	// OneTimeCodeTokenPrefix is prepended to canonical short one-time codes on /hogman/v1/redeem.
+	OneTimeCodeTokenPrefix = "hmo_"
 )
 
 var penCodeAlphaIndex [256]int8
@@ -237,6 +242,7 @@ func ParseWithGateDomain(raw, gateDomain string) (*Link, error) {
 			return &Link{
 				Host:        host,
 				InviteToken: PenCodeTokenPrefix + canon,
+				ShortCode:   FormatPenCode(canon),
 				IsPenCode:   true,
 			}, nil
 		}
@@ -264,18 +270,17 @@ func ParseWithGateDomain(raw, gateDomain string) (*Link, error) {
 	}
 	tokT := q.Get("t")
 	tokC := q.Get("c")
+	tokD := q.Get("d")
+	tokS := q.Get("s")
+	tokI := q.Get("i")
 	tokK := q.Get("k")
 	forShare := q.Get("for") == "share"
 
 	present := 0
-	if tokT != "" {
-		present++
-	}
-	if tokC != "" {
-		present++
-	}
-	if tokK != "" {
-		present++
+	for _, v := range []string{tokT, tokC, tokD, tokS, tokI, tokK} {
+		if v != "" {
+			present++
+		}
 	}
 	if present == 0 {
 		return nil, errors.New("the link has no invite, pen code, or device key in it; was it copied whole?")
@@ -294,7 +299,28 @@ func ParseWithGateDomain(raw, gateDomain string) (*Link, error) {
 		return &Link{
 			Host:        strings.ToLower(u.Host),
 			InviteToken: PenCodeTokenPrefix + canon,
+			CodeHint:    "c",
+			ShortCode:   FormatPenCode(canon),
 			IsPenCode:   true,
+		}, nil
+	}
+	if tokD != "" || tokS != "" || tokI != "" {
+		hint, rawCode := "d", tokD
+		if tokS != "" {
+			hint, rawCode = "s", tokS
+		} else if tokI != "" {
+			hint, rawCode = "i", tokI
+		}
+		canon, ok := CanonicalizePenCode(rawCode)
+		if !ok {
+			return nil, errors.New("the setup code in this link is invalid; ask for a fresh one")
+		}
+		return &Link{
+			Host:        strings.ToLower(u.Host),
+			InviteToken: OneTimeCodeTokenPrefix + canon,
+			CodeHint:    hint,
+			ShortCode:   FormatPenCode(canon),
+			ForShare:    hint == "s",
 		}, nil
 	}
 	return &Link{

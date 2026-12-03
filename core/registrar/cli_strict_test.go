@@ -233,17 +233,17 @@ func TestCLIDeviceCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("device key alice server: %v", err)
 	}
-	var rawKey, printedID string
+	var rawCode, printedID string
 	for _, line := range strings.Split(mintOut, "\n") {
 		if after, ok := strings.CutPrefix(line, "id:"); ok {
 			printedID = strings.TrimSpace(after)
 		}
-		if after, ok := strings.CutPrefix(line, "key:"); ok {
-			rawKey = strings.TrimSpace(after)
+		if after, ok := strings.CutPrefix(line, "code:"); ok {
+			rawCode = strings.TrimSpace(after)
 		}
 	}
-	if rawKey == "" || printedID == "" {
-		t.Fatalf("expected id: and key: lines from device key, got:\n%s", mintOut)
+	if rawCode == "" || printedID == "" {
+		t.Fatalf("expected id: and code: lines from device key, got:\n%s", mintOut)
 	}
 	keys, err := e.svc.ListAdminOpenDeviceKeys(cliActor)
 	if err != nil || len(keys) != 1 {
@@ -264,8 +264,8 @@ func TestCLIDeviceCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("device cancel %s: %v", idStr, err)
 	}
-	if strings.Contains(out, rawKey) {
-		t.Fatalf("device cancel leaked raw key secret: %s", out)
+	if strings.Contains(out, rawCode) {
+		t.Fatalf("device cancel leaked raw code secret: %s", out)
 	}
 	if strings.TrimSpace(out) != "cancelled device key "+idStr {
 		t.Fatalf("device cancel output = %q, want %q", strings.TrimSpace(out), "cancelled device key "+idStr)
@@ -284,8 +284,8 @@ func TestCLIDeviceCancel(t *testing.T) {
 	}
 	foundAudit := false
 	for _, entry := range entries {
-		if strings.Contains(entry.Target, rawKey) || strings.Contains(entry.Detail, rawKey) {
-			t.Fatalf("audit entry leaked raw key secret: %+v", entry)
+		if strings.Contains(entry.Target, rawCode) || strings.Contains(entry.Detail, rawCode) {
+			t.Fatalf("audit entry leaked raw code secret: %+v", entry)
 		}
 		if entry.Action == "device.key_revoke" && entry.Target == "alice/server#"+idStr {
 			foundAudit = true

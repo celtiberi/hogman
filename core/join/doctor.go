@@ -178,6 +178,13 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 				Detail: fmt.Sprintf("local port 127.0.0.1:%d is squatted by another process (or pre-token agent)", port),
 				Fix:    cliBinaryName() + " update",
 			})
+		case p.Deleted:
+			checks = append(checks, doctorCheck{
+				Name:   "pen:" + p.Zone,
+				Status: "warn",
+				Detail: fmt.Sprintf("deleted — run '%s leave %s' to remove from this computer", cliBinaryName(), p.Zone),
+				Fix:    cliBinaryName() + " leave " + p.Zone,
+			})
 		case p.Up:
 			checks = append(checks, doctorCheck{
 				Name:   "pen:" + p.Zone,

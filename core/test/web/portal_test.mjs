@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 import { createApiClient } from '../../portal/js/api.js';
-import { renderBillingBanner, renderPenDelete } from '../../portal/js/billing.js';
-import { createDeviceLinkAdder, renderMyDevices, renderPendingDeviceKeys } from '../../portal/js/devices.js';
+import { renderBillingBanner, renderPenDelete, renderSettingsPlan } from '../../portal/js/billing.js';
+import { createDeviceLinkAdder, createDevicesSection, renderPendingDeviceKeys } from '../../portal/js/devices.js';
 import { renderDirectory, renderOverview } from '../../portal/js/directory.js';
 import {
   createPressTwice,
@@ -16,7 +16,7 @@ import {
 } from '../../portal/js/dom.js';
 import { createHostBuilderSection } from '../../portal/js/host_builder.js';
 import { createAuditSection, createHerdSection, createPenCodeSection } from '../../portal/js/members.js';
-import { initPortal } from '../../portal/portal.js';
+import { initPortal, resolvePortalView } from '../../portal/portal.js';
 
 class FakeClassList {
   constructor() {
@@ -400,19 +400,32 @@ test('portal share_commands.js stays byte-for-byte identical to join-page comman
     assert.ok(!/maxlength=/i.test(m[0]), `#${id} must not use HTML maxlength (D-56)`);
   }
 
-  // Layout order: #host directly beneath #sites and above #mine; nav puts Add a site between Sites and Devices.
-  const sitesIdx = html.indexOf('<section id="sites"');
-  const hostIdx = html.indexOf('<section id="host"');
-  const mineIdx = html.indexOf('<section id="mine"');
-  assert.ok(sitesIdx > 0 && hostIdx > sitesIdx && mineIdx > hostIdx, '#host must sit between #sites and #mine');
-  const navSites = html.indexOf('<a href="#sites">Sites</a>');
-  const navHost = html.indexOf('<a href="#host" id="nav-host">Add a site</a>');
-  const navMine = html.indexOf('<a href="#mine">Devices</a>');
-  assert.ok(navSites > 0 && navHost > navSites && navMine > navHost, 'top nav must order Sites · Add a site · Devices');
+  // 5-view left-sidebar app shell structure: views and nav links in exact order, no duplicate Devices/Pending lists.
+  const viewSites = html.indexOf('<div id="view-sites"');
+  const viewDevices = html.indexOf('<div id="view-devices"');
+  const viewMembers = html.indexOf('<div id="view-members"');
+  const viewActivity = html.indexOf('<div id="view-activity"');
+  const viewSettings = html.indexOf('<div id="view-settings"');
+  assert.ok(
+    viewSites > 0 && viewDevices > viewSites && viewMembers > viewDevices && viewActivity > viewMembers && viewSettings > viewActivity,
+    'portal HTML must define the 5 views in order: sites, devices, members, activity, settings',
+  );
+  const navSites = html.indexOf('id="nav-sites"');
+  const navDevices = html.indexOf('id="nav-devices"');
+  const navMembers = html.indexOf('id="nav-members"');
+  const navActivity = html.indexOf('id="nav-activity"');
+  const navSettings = html.indexOf('id="nav-settings"');
+  assert.ok(
+    navSites > 0 && navDevices > navSites && navMembers > navDevices && navActivity > navMembers && navSettings > navActivity,
+    'sidebar nav must order Sites · Devices · The herd · Activity · Settings',
+  );
 
-  // Removed legacy elements and CSP guards.
-  for (const removedId of ['id="add-server"', 'id="phone-line"', 'id="host-remote-box"']) {
-    assert.ok(!html.includes(removedId), `core/portal/index.html must not contain removed ${removedId}`);
+  // Removed legacy/duplicate elements and CSP guards.
+  for (const removedId of [
+    'id="add-server"', 'id="phone-line"', 'id="host-remote-box"',
+    'id="overview"', 'id="all-devices"', 'id="my-pending-keys"', 'id="admin-pending-keys"',
+  ]) {
+    assert.ok(!html.includes(removedId), `core/portal/index.html must not contain removed/duplicate ${removedId}`);
   }
   assert.ok(!/\sstyle\s*=/i.test(html), 'core/portal/index.html must not contain inline style attributes');
   assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), 'core/portal/index.html must not contain inline scripts');
@@ -451,11 +464,14 @@ test('formatDuration and formatTimeLeft format multi-day and sub-hour TTLs clean
   assert.equal(formatTimeLeft(nowSec - 1, now), '');
 });
 
-test('renderMyDevices wires TTL copy dynamically, lists metadata-only pending keys with Cancel, and createDeviceLinkAdder handles personal keys', async () => {
+test('createDevicesSection unifies member/admin device lists, filters Mine|All|Personal|Servers, and keeps a single pending keys list', async () => {
   const ids = [
-    'mine', 'devices', 'device-card-hint', 'adderr',
-    'my-pending-keys-wrap', 'my-pending-keys', 'my-pending-keys-err',
-    'add-personal', 'newlink', 'qr', 'computer-line', 'linktext', 'copy', 'expires',
+    'devices-panel', 'devices', 'devices-count', 'devices-empty', 'devices-err',
+    'devices-intro', 'devices-filter-bar', 'devices-q', 'devices-filter', 'devices-refresh',
+    'device-card-hint', 'add-device-card', 'add-device-close', 'adderr',
+    'pending-keys-wrap', 'pending-keys-title', 'pending-keys', 'pending-keys-err',
+    'add-personal', 'newlink', 'qr', 'computer-line', 'linktext', 'copy',
+    'copy-device-code', 'device-cli-wrap', 'device-cli', 'copy-device-cli', 'expires',
   ];
   const { byId, doc } = makeFakeDoc(ids);
   byId.qr.removeAttribute = () => {};
@@ -466,18 +482,35 @@ test('renderMyDevices wires TTL copy dynamically, lists metadata-only pending ke
     if (method === 'POST' && path === '/devices') {
       return {
         id: 77,
-        join_link: 'https://demo.gate.hogman.network/join#k=pers77',
+        code: 'k7m4-p9x2-q3w8',
+        short_join: 'demo/k7m4-p9x2-q3w8',
+        join_link: 'https://demo.gate.hogman.network/join#d=k7m4-p9x2-q3w8',
         join_qr_svg: '<svg/>',
         expires_at: 1_700_000_000 + 7 * 86400,
       };
+    }
+    if (method === 'GET' && path === '/admin/devices') {
+      return [
+        { id: 1, name: 'macbook', kind: 'personal', member: 'alice', online: true },
+        { id: 2, name: 'bob-pc', kind: 'personal', member: 'bob', online: false },
+        { id: 3, name: 'photos-srv', kind: 'server', member: 'alice', online: true },
+      ];
+    }
+    if (method === 'GET' && path === '/admin/device-keys') {
+      return [
+        { id: 12, kind: 'personal', member: 'alice', created_at: 1_700_000_000, expires_at: 1_700_604_800 },
+        { id: 21, kind: 'server', member: 'bob', created_at: 1_700_000_100, expires_at: 1_700_604_900 },
+      ];
     }
     return { ok: true };
   };
   const pressTwice = createPressTwice({ setTimer: () => 1, clearTimer() {} });
   const cancelledIds = [];
   let createdCount = 0;
-
-  const me = {
+  let isWork = false;
+  let me = {
+    is_admin: false,
+    member: { id: 1, handle: 'alice' },
     this_device: { id: 1, name: 'macbook' },
     device_key_ttl_seconds: 7 * 86400,
     devices: [{ id: 1, name: 'macbook', kind: 'personal' }],
@@ -487,21 +520,25 @@ test('renderMyDevices wires TTL copy dynamically, lists metadata-only pending ke
     ],
   };
 
-  renderMyDevices({
+  const section = createDevicesSection({
     doc,
     api,
     pressTwice,
-    isWork: false,
+    getMe: () => me,
+    getIsWork: () => isWork,
     onAfterDelete: async () => {},
     onAfterCancelKey: async id => { cancelledIds.push(id); },
-  }, me);
+  });
 
+  // Regular member sees only own devices + own pending setup links; filter bar hidden; zero admin calls.
+  section.render();
+  assert.equal(byId['devices-filter-bar'].hidden, true);
   assert.ok(byId['device-card-hint'].textContent.includes('(valid 7 days)'));
-  assert.equal(byId['my-pending-keys-wrap'].hidden, false);
-  assert.equal(byId['my-pending-keys'].children.length, 2);
+  assert.equal(byId['pending-keys-wrap'].hidden, false);
+  assert.equal(byId['pending-keys'].children.length, 2);
 
   // Press-twice Cancel on key #12 sends DELETE /device-keys/12.
-  const cancelBtn = findButton(byId['my-pending-keys'].children[0], 'Cancel');
+  const cancelBtn = findButton(byId['pending-keys'].children[0], 'Cancel');
   assert.ok(cancelBtn);
   await cancelBtn.onclick();
   assert.equal(apiCalls.length, 0);
@@ -509,37 +546,33 @@ test('renderMyDevices wires TTL copy dynamically, lists metadata-only pending ke
   assert.deepEqual(apiCalls[0], { method: 'DELETE', path: '/device-keys/12', body: undefined });
   assert.deepEqual(cancelledIds, [12]);
 
-  // Changing device_key_ttl_seconds updates the card hint dynamically (no drift).
-  renderMyDevices({
-    doc,
-    api,
-    pressTwice,
-    isWork: true,
-    onAfterDelete: async () => {},
-    onAfterCancelKey: async () => {},
-  }, { ...me, device_key_ttl_seconds: 3600, pending_device_keys: [] });
+  // Changing device_key_ttl_seconds + Work theme updates card hint dynamically.
+  isWork = true;
+  me = { ...me, device_key_ttl_seconds: 3600, pending_device_keys: [] };
+  section.render();
   assert.ok(byId['device-card-hint'].textContent.includes('workstation'));
   assert.ok(byId['device-card-hint'].textContent.includes('(valid 1 hour)'));
-  assert.equal(byId['my-pending-keys-wrap'].hidden, true);
+  assert.equal(byId['pending-keys-wrap'].hidden, true);
 
-  // Admin pending list shows member handle label.
-  const adminDom = makeFakeDoc(['admin-pending-keys-wrap', 'admin-pending-keys', 'admin-pending-keys-err']);
-  renderPendingDeviceKeys({
-    doc: adminDom.doc,
-    api,
-    pressTwice,
-    wrapId: 'admin-pending-keys-wrap',
-    listId: 'admin-pending-keys',
-    errId: 'admin-pending-keys-err',
-    keyPrefix: 'admkey',
-    showMember: true,
-    onAfterCancel: async () => {},
-  }, [{ id: 21, kind: 'server', member: 'bob', created_at: 1_700_000_000, expires_at: 1_700_604_800 }]);
-  assert.equal(adminDom.byId['admin-pending-keys-wrap'].hidden, false);
-  const headChildren = adminDom.byId['admin-pending-keys'].children[0].children[0].children[0].children;
+  // Admin loads unified pen devices and filters Mine | All | Personal | Servers cleanly.
+  isWork = false;
+  me = { ...me, is_admin: true };
+  await section.load();
+  assert.equal(byId['devices-filter-bar'].hidden, false);
+  assert.equal(byId.devices.children.length, 3);
+  assert.equal(byId['pending-keys'].children.length, 2);
+
+  section.setScope('mine');
+  assert.equal(byId.devices.children.length, 2); // alice's macbook + photos-srv
+  assert.equal(byId['pending-keys'].children.length, 1); // only alice's pending key #12
+
+  section.setScope('server');
+  assert.equal(byId.devices.children.length, 1);
+  assert.equal(byId['pending-keys'].children.length, 2); // pen-wide pending list shows member handle
+  const headChildren = byId['pending-keys'].children[1].children[0].children[0].children;
   assert.ok(headChildren.some(c => c.textContent === 'bob'), 'admin pending key row must show member handle');
 
-  // Personal device adder mints personal key, notifies onKeyCreated, and hides link if cancelled.
+  // Personal device adder mints short #d= code, shows Copy code + ~/hogman join command, and hides on cancel.
   const adder = createDeviceLinkAdder({
     doc,
     api,
@@ -550,8 +583,11 @@ test('renderMyDevices wires TTL copy dynamically, lists metadata-only pending ke
     onKeyCreated: async () => { createdCount += 1; },
   });
   await byId['add-personal'].onclick();
-  assert.deepEqual(apiCalls[1], { method: 'POST', path: '/devices', body: { kind: 'personal' } });
+  assert.deepEqual(apiCalls[apiCalls.length - 1], { method: 'POST', path: '/devices', body: { kind: 'personal' } });
   assert.equal(byId.newlink.hidden, false);
+  assert.equal(byId['copy-device-code'].hidden, false);
+  assert.equal(byId['device-cli-wrap'].hidden, false);
+  assert.equal(byId['device-cli'].textContent, '~/hogman join demo/k7m4-p9x2-q3w8');
   assert.ok(byId.expires.textContent.includes('7 days'));
   assert.equal(createdCount, 1);
 
@@ -566,6 +602,7 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
     'host-target-err', 'host-note-err', 'host-step3-title', 'host-remote-cta',
     'host-get-cmd', 'host-remote-cta-hint', 'host-cmd-box', 'host-cmd-lead',
     'host-cmd', 'host-copy', 'host-fresh-cmd', 'host-copied', 'host-link-expires',
+    'host-existing-box', 'host-existing-cmd', 'host-copy-existing',
     'host-stdin-row', 'host-stdin', 'host-stdin-link-wrap', 'host-stdin-link-lead',
     'host-stdin-link', 'host-copy-stdin-link', 'host-key-warn', 'host-wizard-tip',
     'host-browser-details', 'host-share-link', 'host-copy-link', 'host-remote-err',
@@ -615,9 +652,13 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
       return { ok: true };
     }
     const id = nextKeyId++;
+    const codes = ['k7m4-p9x2-q3w1', 'k7m4-p9x2-q3w2', 'k7m4-p9x2-q3w3', 'k7m4-p9x2-q3w4'];
+    const code = codes[(id - 101) % codes.length];
     return {
       id,
-      join_link: `https://demo.gate.hogman.network/join#k=srvkey${id}&for=share`,
+      code,
+      short_join: `demo/${code}`,
+      join_link: `https://demo.gate.hogman.network/join#s=${code}`,
       created_at: Math.floor(nowMs / 1000),
       expires_at: Math.floor(nowMs / 1000) + 7 * 86400,
     };
@@ -686,7 +727,7 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   assert.equal(byId['host-get-cmd'].disabled, false);
   assert.equal(apiCalls.length, 0);
 
-  // Explicit click on "Get command for that computer" mints key #101 and reveals single command box.
+  // Explicit click on "Get command for that computer" mints key #101 and reveals single command box + --code shortcut.
   await byId['host-get-cmd'].onclick();
   assert.deepEqual(apiCalls[0], { method: 'POST', path: '/devices', body: { kind: 'server' } });
   assert.equal(keysChangedCalls, 1);
@@ -695,21 +736,24 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   assert.equal(byId['host-copy'].disabled, false);
   assert.equal(byId['host-key-warn'].hidden, false);
   assert.ok(byId['host-link-expires'].textContent.includes('7 days'));
-  assert.ok(byId['host-cmd'].textContent.includes(`'k=srvkey101&for=share' share photos ~/Photos --note='Bob\u2019s trips'`));
+  assert.ok(byId['host-cmd'].textContent.includes(`s=k7m4-p9x2-q3w1 share photos ~/Photos --note='Bob\u2019s trips'`));
+  assert.equal(byId['host-existing-box'].hidden, false);
+  assert.equal(byId['host-existing-cmd'].textContent, `~/hogman share photos ~/Photos --note='Bob\u2019s trips' --code demo/k7m4-p9x2-q3w1`);
   assert.equal(byId['host-stdin-link-wrap'].hidden, true);
 
   // Checking "Keep the one-time key out of shell history" removes secret from command and reveals setup link (#2070).
   byId['host-stdin'].checked = true;
   byId['host-stdin'].onchange();
   assert.ok(byId['host-cmd'].textContent.includes('--link-stdin share photos ~/Photos'));
-  assert.ok(!byId['host-cmd'].textContent.includes('srvkey101'), 'stdin command must not embed secret key');
+  assert.ok(!byId['host-cmd'].textContent.includes('k7m4-p9x2-q3w1'), 'stdin command must not embed secret code');
+  assert.equal(byId['host-existing-box'].hidden, true);
   assert.equal(byId['host-stdin-link-wrap'].hidden, false);
-  assert.equal(byId['host-stdin-link'].textContent, 'https://demo.gate.hogman.network/join#k=srvkey101&for=share');
+  assert.equal(byId['host-stdin-link'].textContent, 'https://demo.gate.hogman.network/join#s=k7m4-p9x2-q3w1');
 
-  // Windows + stdin emits -LinkStdin without embedding key.
+  // Windows + stdin emits -LinkStdin without embedding code.
   osBtns[1].onclick();
   assert.ok(byId['host-cmd'].textContent.includes('-LinkStdin'));
-  assert.ok(!byId['host-cmd'].textContent.includes('srvkey101'));
+  assert.ok(!byId['host-cmd'].textContent.includes('k7m4-p9x2-q3w1'));
   osBtns[0].onclick();
 
   // "Generate a fresh command" revokes ONLY key #101 before minting key #102 (#2070, #2093).
@@ -718,7 +762,7 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   await byId['host-fresh-cmd'].onclick();
   assert.deepEqual(apiCalls[1], { method: 'DELETE', path: '/device-keys/101', body: undefined });
   assert.deepEqual(apiCalls[2], { method: 'POST', path: '/devices', body: { kind: 'server' } });
-  assert.ok(byId['host-cmd'].textContent.includes(`'k=srvkey102&for=share'`));
+  assert.ok(byId['host-cmd'].textContent.includes('s=k7m4-p9x2-q3w2'));
   assert.equal(keysChangedCalls, 2);
 
   // If DELETE fails with non-404 (500), fresh generate aborts without minting a second key.
@@ -726,14 +770,14 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   await byId['host-fresh-cmd'].onclick();
   assert.equal(apiCalls.length, 4); // only the failed DELETE, no POST
   assert.equal(byId['host-remote-err'].hidden, false);
-  assert.ok(byId['host-cmd'].textContent.includes('srvkey102'));
+  assert.ok(byId['host-cmd'].textContent.includes('k7m4-p9x2-q3w2'));
 
   // If prior key returned 404 (already used/expired), fresh generate proceeds cleanly to mint #103.
   failDeleteStatus = 404;
   await byId['host-fresh-cmd'].onclick();
   assert.deepEqual(apiCalls[4], { method: 'DELETE', path: '/device-keys/102', body: undefined });
   assert.deepEqual(apiCalls[5], { method: 'POST', path: '/devices', body: { kind: 'server' } });
-  assert.ok(byId['host-cmd'].textContent.includes('srvkey103'));
+  assert.ok(byId['host-cmd'].textContent.includes('k7m4-p9x2-q3w3'));
   failDeleteStatus = 0;
 
   // Private random name hides name row and works even if name box held a taken name.
@@ -992,27 +1036,28 @@ test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle,
   assert.equal(byId['pen-code-restart-note'].hidden, false);
   assert.equal(byId['pen-code-active-wrap'].hidden, true);
 
-  // 9. Overview open-door banner shows when open (Personal vs Work) and hides when closed.
+  // 9. Persistent open-door banner + sidebar badges show when open (Personal vs Work) and hide when closed.
   const ovDom = makeFakeDoc([
-    'overview', 'overview-pen-code-badge',
-    'stat-members', 'stat-members-sub',
-    'stat-devices', 'stat-devices-sub',
-    'stat-sites', 'stat-sites-sub',
-    'stat-plan-label', 'stat-plan', 'stat-plan-sub',
+    'overview-pen-code-badge', 'nav-sites-count', 'nav-devices-count',
+    'nav-members-count', 'nav-members-dot', 'nav-settings-dot',
   ]);
   renderOverview(ovDom.doc, {
-    me: { is_admin: true, is_owner: true, owners: 2 },
+    me: { is_admin: true, is_owner: true, owners: 2, devices: [{ id: 1 }] },
     herd: { q: '', total: 3, unfilteredTotal: 3 },
-    cachedSites: [],
-    cachedAdminDevices: [],
+    cachedSites: [{ name: 'blog.demo.pens.example.com' }],
+    cachedAdminDevices: [{ id: 1 }, { id: 2 }],
     penCodeView: serverState,
     isWork: false,
   });
   assert.equal(ovDom.byId['overview-pen-code-badge'].hidden, false);
+  assert.equal(ovDom.byId['nav-members-dot'].hidden, false);
+  assert.equal(ovDom.byId['nav-sites-count'].textContent, '1');
+  assert.equal(ovDom.byId['nav-devices-count'].textContent, '2');
+  assert.equal(ovDom.byId['nav-members-count'].textContent, '3');
   assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Pen code is open.*1 of 10 used/);
 
   renderOverview(ovDom.doc, {
-    me: { is_admin: true, is_owner: true, owners: 2 },
+    me: { is_admin: true, is_owner: true, owners: 1, devices: [{ id: 1 }] },
     herd: { q: '', total: 3, unfilteredTotal: 3 },
     cachedSites: [],
     cachedAdminDevices: [],
@@ -1020,6 +1065,7 @@ test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle,
     isWork: true,
   });
   assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Join code is open.*1 of 10 used/);
+  assert.equal(ovDom.byId['nav-settings-dot'].hidden, false, 'solo owner sets warning dot on Settings');
 
   // 10. Herd shows pen-code provenance badge and Audit renders pen_code.* labels + warn styles.
   const herdDom = makeFakeDoc(['herd-err', 'herd-count', 'herd-more', 'herd-q', 'herd-form', 'members', 'solo-owner']);
@@ -1184,4 +1230,114 @@ test('portal copy avoids hardware brand lists', () => {
     const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.equal(brandRe.test(src), false, `${rel} should not list specific hardware brands`);
   }
+});
+
+test('strict allowlist hash router blocks unknown/secret fragments and restricts regular members from admin views', async () => {
+  const adminMe = { is_admin: true, can_invite: true, devices: [{ id: 1 }] };
+  const memberMe = { is_admin: false, can_invite: false, devices: [{ id: 1 }] };
+
+  // Valid views and legacy aliases resolve cleanly.
+  assert.deepEqual(resolvePortalView('#sites', adminMe), { view: 'sites', openHost: false, openInvite: false });
+  assert.deepEqual(resolvePortalView('#host', memberMe), { view: 'sites', openHost: true, openInvite: false });
+  assert.deepEqual(resolvePortalView('#mine', memberMe), { view: 'devices', openHost: false, openInvite: false });
+  assert.deepEqual(resolvePortalView('#all-devices', adminMe), { view: 'devices', openHost: false, openInvite: false });
+  assert.deepEqual(resolvePortalView('#herd', adminMe), { view: 'members', openHost: false, openInvite: false });
+  assert.deepEqual(resolvePortalView('#invite', adminMe), { view: 'members', openHost: false, openInvite: true });
+  assert.deepEqual(resolvePortalView('#audit', adminMe), { view: 'activity', openHost: false, openInvite: false });
+  assert.deepEqual(resolvePortalView('#settings', memberMe), { view: 'settings', openHost: false, openInvite: false });
+
+  // Secret-like or untrusted hashes always fall back to 'sites' (never parsed or echoed).
+  for (const bad of ['#k=secret123', '#c=k7m4-p9x2-q3w8', '#d=k7m4-p9x2-q3w8', '#s=k7m4-p9x2-q3w8', '#i=k7m4-p9x2-q3w8', '#__proto__', '#constructor', '#<img src=x>']) {
+    assert.deepEqual(resolvePortalView(bad, adminMe), { view: 'sites', openHost: false, openInvite: false }, `bad hash ${bad}`);
+  }
+
+  // Regular member navigating directly to #members or #activity falls back to 'sites' and makes zero /api/admin/* calls.
+  assert.deepEqual(resolvePortalView('#members', memberMe), { view: 'sites', openHost: false, openInvite: false });
+  assert.deepEqual(resolvePortalView('#activity', memberMe), { view: 'sites', openHost: false, openInvite: false });
+
+  const byId = {};
+  const winListeners = new Map();
+  const doc = {
+    visibilityState: 'visible',
+    documentElement: { dataset: {} },
+    getElementById: id => (byId[id] ||= new FakeNode('div', id)),
+    createElement: tag => new FakeNode(tag),
+    createTextNode: text => ({ textContent: String(text) }),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win = {
+    addEventListener: (ev, fn) => winListeners.set(ev, fn),
+    removeEventListener: ev => winListeners.delete(ev),
+  };
+  const loc = { hash: '#activity' };
+  const fetched = [];
+  const portal = initPortal({
+    doc,
+    win,
+    loc,
+    fetchFn: async url => {
+      fetched.push(url);
+      if (url === '/api/directory') return { ok: true, status: 200, async json() { return []; } };
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            zone: 'demo.pens.example.com',
+            member: { id: 2, handle: 'bob', role: 'member' },
+            this_device: { id: 2, name: 'bob-laptop', kind: 'personal' },
+            devices: [{ id: 2, name: 'bob-laptop', kind: 'personal' }],
+            is_admin: false,
+            is_owner: false,
+            can_invite: false,
+            billing: { plan: 'personal', state: 'active', paid_until: '2027-01-01T00:00:00Z' },
+          };
+        },
+      };
+    },
+    clipboard: { writeText: async () => {} },
+    navigate: () => {},
+    setIntervalFn: () => 1,
+    clearIntervalFn: () => {},
+  });
+  await portal.load();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(portal.getActiveView(), 'sites');
+  assert.equal(byId['view-sites'].hidden, false);
+  assert.equal(byId['view-activity'].hidden, true);
+  assert.equal(byId['nav-members'].hidden, true);
+  assert.equal(byId['nav-activity'].hidden, true);
+  assert.equal(byId['nav-settings'].hidden, false);
+  assert.equal(byId['pen-delete'].hidden, true);
+  assert.ok(fetched.every(u => !u.startsWith('/api/admin/')), `regular member must not call admin APIs: ${fetched}`);
+
+  // Navigating to #settings shows read-only Pen & plan card while keeping #pen-delete hidden.
+  loc.hash = '#settings';
+  winListeners.get('hashchange')();
+  assert.equal(portal.getActiveView(), 'settings');
+  assert.equal(byId['view-settings'].hidden, false);
+  assert.equal(byId['pen-delete'].hidden, true);
+  assert.ok(byId['settings-kv'].children.some(c => c.textContent && c.textContent.includes('Paid until 2027-01-01')));
+
+  // Settings plan renderer shows Renew now for admins in grace period.
+  const planDom = makeFakeDoc(['settings-kv', 'settings-renew-row', 'settings-plan-err']);
+  renderSettingsPlan(
+    { doc: planDom.doc, api: async () => ({ url: 'https://billing.example.com/renew/1' }), navigate: () => {} },
+    {
+      zone: 'demo.pens.example.com',
+      member: { handle: 'alice', role: 'owner' },
+      this_device: { name: 'macbook' },
+      is_admin: true,
+      is_owner: true,
+      owners: 1,
+      billing: { plan: 'personal', state: 'grace', can_renew: true, grace_until: '2026-12-31T00:00:00Z' },
+    },
+  );
+  assert.equal(planDom.byId['settings-renew-row'].hidden, false);
+  assert.ok(findButton(planDom.byId['settings-renew-row'], 'Renew now'));
+
+  portal.destroy();
 });

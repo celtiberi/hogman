@@ -33,8 +33,14 @@ type Error struct {
 func (e *Error) Error() string { return e.Msg }
 
 func bad(f string, a ...any) error { return &Error{Kind: KindInvalid, Msg: fmt.Sprintf(f, a...)} }
+func badCode(code, f string, a ...any) error {
+	return &Error{Kind: KindInvalid, Code: code, Msg: fmt.Sprintf(f, a...)}
+}
 func forbidden(f string, a ...any) error {
 	return &Error{Kind: KindForbidden, Msg: fmt.Sprintf(f, a...)}
+}
+func forbiddenCode(code, f string, a ...any) error {
+	return &Error{Kind: KindForbidden, Code: code, Msg: fmt.Sprintf(f, a...)}
 }
 func invalidToken() error {
 	return &Error{Kind: KindForbidden, Msg: "invite not valid", InvalidToken: true}

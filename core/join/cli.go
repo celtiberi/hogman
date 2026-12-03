@@ -170,6 +170,7 @@ func defaultCLIHandlers() cliHandlers {
 				EnrollOnly:      o.enrollOnly,
 				UpstreamHost:    o.upstreamHost,
 				IdentityHeaders: o.identityHeaders,
+				FromCode:        o.shareCode != "",
 			}, u, ensureBin)
 		},
 		shareList:   func(pen string, asJSON bool) error { return share.List(pen, asJSON, u) },

@@ -20,6 +20,7 @@ type statusPenJSON struct {
 	Zone     string `json:"zone"`
 	Port     int    `json:"port"`
 	Up       bool   `json:"up"`
+	Deleted  bool   `json:"deleted,omitempty"`
 	Hosted   bool   `json:"hosted"`
 	Squatted bool   `json:"squatted,omitempty"`
 	State    string `json:"state"`
@@ -52,6 +53,8 @@ type statusOutputJSON struct {
 
 func penStateLabel(p nativehost.PenEntry) string {
 	switch {
+	case p.Deleted:
+		return fmt.Sprintf("deleted — run %s leave %s", cliHintBinary(runtime.GOOS), p.Zone)
 	case p.Squatted && p.LegacyAgent():
 		return "running an old hogman version — run update"
 	case p.Squatted:
@@ -73,6 +76,7 @@ func buildStatusOutput(base, sharesDir string) statusOutputJSON {
 			Zone:     p.Zone,
 			Port:     p.Port,
 			Up:       p.Up,
+			Deleted:  p.Deleted,
 			Hosted:   p.Hosted,
 			Squatted: p.Squatted,
 			State:    penStateLabel(p),

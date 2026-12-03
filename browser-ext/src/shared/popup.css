@@ -106,7 +106,7 @@ button:hover { filter: brightness(0.96); }
 .pill.active { background: #dcfce7; color: #166534; }
 .pill.offline, .pill.down { background: #f4f4f5; color: #52525b; }
 .pill.disabled { background: #e4e4e7; color: #52525b; }
-.pill.squatted { background: #fee2e2; color: #991b1b; }
+.pill.squatted, .pill.deleted { background: #fee2e2; color: #991b1b; }
 .muted { color: #71717a; font-size: 12px; }
 .ftr {
   margin-top: 10px;
@@ -127,5 +127,5 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
   .pill.active { background: #14532d; color: #bbf7d0; }
   .pen-link:hover, .pen-link:focus-visible { color: #86efac; }
   .pill.offline, .pill.down, .pill.disabled { background: #27272a; color: #a1a1aa; }
-  .pill.squatted { background: #7f1d1d; color: #fecaca; }
+  .pill.squatted, .pill.deleted { background: #7f1d1d; color: #fecaca; }
 }

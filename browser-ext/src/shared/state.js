@@ -86,6 +86,9 @@ export function describePenDetail(entry) {
   if (entry.squatted) {
     return "blocked (unverified port listener)";
   }
+  if (entry.deleted) {
+    return `run ~/hogman leave ${entry.zone}`;
+  }
   if (!entry.allowedByProfile) {
     return "blocked in this profile";
   }

@@ -134,14 +134,45 @@ export function initJoinPage({
     return Promise.resolve();
   }
 
-  // Phones can't run the join command. For a pen code (typically scanned from a QR),
-  // show the short join code with Copy buttons instead of a dead-end red error.
+  const renderFreshBanner = (zone, isWork) => {
+    const fb = $('fresh-banner');
+    if (!fb || !parsed.fresh || !zone) return;
+    const noun = isWork ? 'network' : 'pen';
+    fb.replaceChildren(
+      doc.createTextNode(`Your ${noun} `),
+      Object.assign(doc.createElement('strong'), { textContent: zone }),
+      doc.createTextNode(' is ready. We also sent a backup copy of this setup link to your email. Run the command below to connect your first computer.'),
+    );
+    fb.hidden = false;
+  };
+
+  // Phones can't run the join command. For short-code links (pen code, device,
+  // invite, or share — typically scanned from a QR or opened after signup on a
+  // phone), show the short code with Copy buttons instead of a dead-end red error.
   if (/iPhone|iPad|iPod|Android/i.test(nav.userAgent)) {
-    if (parsed.kind === 'pen_code' && $('mobile-pen-code')) {
+    if (parsed.shortJoin && $('mobile-pen-code')) {
       const mobileCode = parsed.shortJoin || parsed.code || '';
+      const isPen = parsed.kind === 'pen_code';
+      const isShareMobile = parsed.kind === 'share';
       if ($('mobile-pen-code-val')) $('mobile-pen-code-val').textContent = mobileCode;
       if ($('mobile-pen-code-cmd-arg')) $('mobile-pen-code-cmd-arg').textContent = mobileCode;
-      $('what').textContent = 'Use this pen code on a Mac, Linux, or Windows computer.';
+      if (isShareMobile && $('mobile-pen-code-hint')) {
+        $('mobile-pen-code-hint').replaceChildren(
+          doc.createTextNode('Already have Hogman on that computer? Run '),
+          Object.assign(doc.createElement('code'), { textContent: `~/hogman share <name> <target> --code ${mobileCode}` }),
+          doc.createTextNode('.'),
+        );
+      }
+      if (!isPen && $('mobile-pen-code-lead')) {
+        $('mobile-pen-code-lead').textContent = isShareMobile
+          ? 'Phones can\'t host sites directly — open this link on the computer you want to share from, or use this one-time server setup code with Hogman:'
+          : 'Phones can\'t join directly yet — the Hogman phone app is coming soon. Open this link on your computer, or enter this one-time setup code with Hogman:';
+      }
+      $('what').textContent = isPen
+        ? 'Use this pen code on a Mac, Linux, or Windows computer.'
+        : (isShareMobile
+            ? 'Use this server setup code on a Mac, Linux, or Windows computer.'
+            : 'Use this setup code on a Mac, Linux, or Windows computer.');
       $('mobile-pen-code').hidden = false;
       if ($('mobile-copy-code')) {
         $('mobile-copy-code').onclick = async () => {
@@ -166,13 +197,16 @@ export function initJoinPage({
       return fetchFn('/hogman/v1/network').then(r => (r.ok ? r.json() : null)).then(n => {
         if (!n || !n.zone) return;
         const isWork = n.theme === 'work';
-        $('title').textContent = 'Join ' + n.zone;
+        $('title').textContent = (isShareMobile ? 'Share into ' : 'Join ') + n.zone;
+        renderFreshBanner(n.zone, isWork);
         if (isWork) {
-          applyWorkTheme(doc, n.zone, false);
-          $('what').textContent = 'Use this join code on a Mac, Linux, or Windows computer.';
-          if ($('mobile-pen-code-lead')) {
-            $('mobile-pen-code-lead').textContent =
-              'Phones can\'t join directly yet — the Hogman phone app is coming soon. Open this link on your computer, or enter this join code with Hogman:';
+          applyWorkTheme(doc, n.zone, isShareMobile);
+          if (isPen) {
+            $('what').textContent = 'Use this join code on a Mac, Linux, or Windows computer.';
+            if ($('mobile-pen-code-lead')) {
+              $('mobile-pen-code-lead').textContent =
+                'Phones can\'t join directly yet — the Hogman phone app is coming soon. Open this link on your computer, or enter this join code with Hogman:';
+            }
           }
         }
       }).catch(() => {});
@@ -249,11 +283,11 @@ export function initJoinPage({
       if ($('win-cmd')) $('win-cmd').textContent = winStartCmd;
       if ($('win-cmd-manual')) $('win-cmd-manual').textContent = winManualCmd;
       if ($('unix-existing-box')) {
-        $('unix-existing-box').hidden = !(isPenCode && existingCmd);
+        $('unix-existing-box').hidden = !existingCmd;
         if ($('cmd-existing')) $('cmd-existing').textContent = existingCmd;
       }
       if ($('win-existing-box')) {
-        $('win-existing-box').hidden = !(isPenCode && winExistingCmd);
+        $('win-existing-box').hidden = !winExistingCmd;
         if ($('win-cmd-existing')) $('win-cmd-existing').textContent = winExistingCmd;
       }
       setCopyDisabled(false);
@@ -302,18 +336,30 @@ export function initJoinPage({
     if (built.ok) {
       unixCmd = built.startCmd;
       longCmd = built.manualCmd;
+      existingCmd = built.existingCmd || '';
       winStartCmd = built.winStartCmd;
       winManualCmd = built.winManualCmd;
+      winExistingCmd = built.winExistingCmd || '';
       $('cmd').textContent = unixCmd;
       $('cmd-manual').textContent = longCmd;
       if ($('win-cmd')) $('win-cmd').textContent = winStartCmd;
       if ($('win-cmd-manual')) $('win-cmd-manual').textContent = winManualCmd;
+      if ($('unix-existing-box')) {
+        $('unix-existing-box').hidden = !existingCmd;
+        if ($('cmd-existing')) $('cmd-existing').textContent = existingCmd;
+      }
+      if ($('win-existing-box')) {
+        $('win-existing-box').hidden = !winExistingCmd;
+        if ($('win-cmd-existing')) $('win-cmd-existing').textContent = winExistingCmd;
+      }
       setCopyDisabled(false);
     } else {
       unixCmd = '';
       longCmd = '';
+      existingCmd = '';
       winStartCmd = '';
       winManualCmd = '';
+      winExistingCmd = '';
       const placeholder = privateName
         ? 'Enter what to share above to build your command.'
         : 'Enter a site name and what to share above to build your command.';
@@ -321,6 +367,8 @@ export function initJoinPage({
       $('cmd-manual').textContent = placeholder;
       if ($('win-cmd')) $('win-cmd').textContent = placeholder;
       if ($('win-cmd-manual')) $('win-cmd-manual').textContent = placeholder;
+      if ($('unix-existing-box')) $('unix-existing-box').hidden = true;
+      if ($('win-existing-box')) $('win-existing-box').hidden = true;
       setCopyDisabled(true);
     }
     if ($('copied')) $('copied').textContent = '';
@@ -459,6 +507,7 @@ export function initJoinPage({
     if (isWork) {
       applyWorkTheme(doc, n.zone, forShare);
     }
+    renderFreshBanner(n.zone, isWork);
     updateSharePlaceholders();
     renderCommands();
     updateLead();
@@ -489,7 +538,11 @@ export function initJoinPage({
           ? (isWork
               ? 'Bridge a local LAN controller or internal web app into this pen. This link works once, for an hour.'
               : 'Put an app or folder into this pen from this computer. This link works once, for an hour.')
-          : 'Add another device. This link works once, for an hour.';
+          : parsed.fresh
+            ? (isWork
+                ? 'Connect your first computer to this private network. This setup link works once, for an hour.'
+                : 'Connect your first computer to this pen. This setup link works once, for an hour.')
+            : 'Add another device. This link works once, for an hour.';
     if (n.cert_mode && n.cert_mode !== 'public') {
       err('This network returned an unrecognized certificate mode.');
       return;

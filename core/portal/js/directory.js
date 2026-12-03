@@ -1,13 +1,43 @@
-import { copyToClipboard, el, formatTimestamp, formatUTCDate, presenceBadge, showErrorIn } from './dom.js';
+import { copyToClipboard, el, formatTimestamp, presenceBadge, showErrorIn } from './dom.js';
 
 export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices, penCodeView = null, isWork = false }) {
-  if (!me || !me.is_admin) return;
+  if (!me) return;
   const $ = id => doc.getElementById(id);
-  $('overview').hidden = false;
+
+  const sites = Array.isArray(cachedSites) ? cachedSites : [];
+  const sitesCount = $('nav-sites-count');
+  if (sitesCount) {
+    sitesCount.textContent = String(sites.length);
+    sitesCount.hidden = false;
+  }
+
+  const devsCount = $('nav-devices-count');
+  if (devsCount) {
+    const list = me.is_admin && Array.isArray(cachedAdminDevices) && cachedAdminDevices.length > 0
+      ? cachedAdminDevices
+      : (Array.isArray(me.devices) ? me.devices : []);
+    devsCount.textContent = String(list.length);
+    devsCount.hidden = !me.devices;
+  }
+
+  const membersCount = $('nav-members-count');
+  if (membersCount) {
+    const totalMembers = herd && (herd.q ? herd.unfilteredTotal : herd.total);
+    if (me.is_admin && typeof totalMembers === 'number') {
+      membersCount.textContent = String(totalMembers);
+      membersCount.hidden = false;
+    } else {
+      membersCount.hidden = true;
+    }
+  }
+
+  const pcOpen = Boolean(me.is_admin && penCodeView && penCodeView.open);
+  const membersDot = $('nav-members-dot');
+  if (membersDot) membersDot.hidden = !pcOpen;
 
   const pcBanner = $('overview-pen-code-badge');
   if (pcBanner) {
-    if (penCodeView && penCodeView.open) {
+    if (pcOpen) {
       const label = isWork ? 'Join code is open' : 'Pen code is open';
       pcBanner.textContent =
         `${label} \u00b7 ${penCodeView.use_count} of ${penCodeView.max_uses} used \u00b7 Closes ${formatTimestamp(penCodeView.expires_at)} \u00b7 Manage \u2192`;
@@ -18,72 +48,11 @@ export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices,
     }
   }
 
-  const totalMembers = herd.q ? herd.unfilteredTotal : herd.total;
-  if (totalMembers !== null) {
-    $('stat-members').textContent = String(totalMembers);
-  }
-  const membersSub = $('stat-members-sub');
-  if (typeof me.owners === 'number' && me.owners > 0) {
-    membersSub.textContent = me.owners === 1
-      ? (me.is_owner ? '1 owner — appoint a backup' : '1 owner — no backup')
-      : `${me.owners} owners`;
-    membersSub.classList.toggle('warn-text', me.owners === 1);
-  } else {
-    membersSub.textContent = '';
-    membersSub.classList.remove('warn-text');
-  }
-
-  const devs = cachedAdminDevices || [];
-  const hasPresence = devs.some(d => typeof d.online === 'boolean');
-  if (hasPresence) {
-    const online = devs.filter(d => d.online === true).length;
-    $('stat-devices').textContent = `${online} / ${devs.length}`;
-    $('stat-devices-sub').textContent = 'online now';
-  } else {
-    const personal = devs.filter(d => d.kind === 'personal').length;
-    const servers = devs.filter(d => d.kind === 'server').length;
-    $('stat-devices').textContent = String(devs.length);
-    $('stat-devices-sub').textContent = `${personal} personal · ${servers} server${servers === 1 ? '' : 's'}`;
-  }
-
-  const sites = cachedSites || [];
-  const sitePresence = sites.some(s => typeof s.online === 'boolean');
-  if (sitePresence) {
-    const up = sites.filter(s => s.online === true).length;
-    $('stat-sites').textContent = `${up} / ${sites.length}`;
-    $('stat-sites-sub').textContent = 'reachable now';
-  } else {
-    $('stat-sites').textContent = String(sites.length);
-    $('stat-sites-sub').textContent = 'HTTPS (:443) only';
-  }
-
-  const b = me.billing;
-  const planLabel = b && b.plan
-    ? (b.plan === 'work' ? 'Work' : (b.plan === 'personal' ? 'Personal' : (b.plan === 'free' ? 'Free' : String(b.plan))))
-    : '';
-  $('stat-plan-label').textContent = planLabel ? 'Plan & status' : 'Status';
-  const planSub = $('stat-plan-sub');
-  planSub.classList.remove('warn-text');
-  if (b && b.state === 'grace') {
-    $('stat-plan').textContent = planLabel ? `${planLabel} · Grace` : 'Grace period';
-    const graceDate = formatUTCDate(b.grace_until);
-    planSub.textContent = graceDate
-      ? `Sleeps ${graceDate}`
-      : 'Renewal needed';
-    planSub.classList.add('warn-text');
-  } else if (b && b.state === 'renew_only') {
-    $('stat-plan').textContent = 'Renewal window';
-    planSub.textContent = 'Temporary wake';
-    planSub.classList.add('warn-text');
-  } else if (b && b.state === 'active') {
-    $('stat-plan').textContent = planLabel || 'Active';
-    const paidDate = formatUTCDate(b.paid_until);
-    planSub.textContent = paidDate
-      ? `Paid until ${paidDate}`
-      : 'Current';
-  } else {
-    $('stat-plan').textContent = planLabel || 'Active';
-    planSub.textContent = 'Private HTTPS only';
+  const settingsDot = $('nav-settings-dot');
+  if (settingsDot) {
+    const billingUrgent = Boolean(me.billing && (me.billing.state === 'grace' || me.billing.state === 'renew_only'));
+    const soloOwner = Boolean(me.is_owner && me.owners === 1);
+    settingsDot.hidden = !(billingUrgent || soloOwner);
   }
 }
 
@@ -98,11 +67,11 @@ export function renderDirectory(doc, sites, optsOrNowMs = {}) {
   } = opts;
   const $ = id => doc.getElementById(id);
   const list = Array.isArray(sites) ? sites : [];
-  $('sites').hidden = false;
-  $('sites-err').hidden = true;
+  if ($('sites')) $('sites').hidden = false;
+  if ($('sites-err')) $('sites-err').hidden = true;
   const ul = $('directory');
   ul.replaceChildren();
-  $('sites-empty').hidden = list.length > 0;
+  if ($('sites-empty')) $('sites-empty').hidden = list.length > 0;
   const setSitesInfo = msg => {
     const info = $('sites-info');
     if (!info) return;

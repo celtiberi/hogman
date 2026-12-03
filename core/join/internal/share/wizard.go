@@ -146,8 +146,9 @@ func promptShareLink(u *ui.UI) (string, error) {
 			u.Note("%v", err)
 			continue
 		}
-		if parsed.DeviceKey == "" || !parsed.ForShare {
-			u.Note("that looks like a personal join/invite link — use a one-time server setup link (from Add a site → On another computer on your pen's home page)")
+		isShareCred := (parsed.DeviceKey != "" && parsed.ForShare) || (parsed.InviteToken != "" && (parsed.ForShare || (parsed.CodeHint == "" && parsed.ShortCode != "")))
+		if !isShareCred {
+			u.Note("that looks like a personal join/invite link — use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
 			continue
 		}
 		return raw, nil

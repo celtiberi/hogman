@@ -233,3 +233,44 @@ func TestParsePenCodeForms(t *testing.T) {
 		}
 	}
 }
+
+func TestParseShortOneTimeCodes(t *testing.T) {
+	// 1. #d= personal device code (with &fresh=1 ignored cleanly).
+	l, err := Parse("https://bobo.gate.example.com/join#d=K7M4-O9I2-L3W8&fresh=1")
+	if err != nil {
+		t.Fatalf("Parse(#d=): %v", err)
+	}
+	if l.Host != "bobo.gate.example.com" || l.InviteToken != "hmo_k7m4091213w8" || l.CodeHint != "d" || l.ShortCode != "k7m4-0912-13w8" || l.ForShare || l.IsPenCode {
+		t.Fatalf("unexpected #d= link: %+v", l)
+	}
+
+	// 2. #s= server share code sets ForShare=true.
+	l, err = Parse("https://bobo.gate.example.com/join#s=k7m4-p9x2-q3w8")
+	if err != nil {
+		t.Fatalf("Parse(#s=): %v", err)
+	}
+	if l.InviteToken != "hmo_k7m4p9x2q3w8" || l.CodeHint != "s" || l.ShortCode != "k7m4-p9x2-q3w8" || !l.ForShare {
+		t.Fatalf("unexpected #s= link: %+v", l)
+	}
+
+	// 3. #i= invite code.
+	l, err = Parse("https://bobo.gate.example.com/join#i=k7m4-p9x2-q3w8")
+	if err != nil {
+		t.Fatalf("Parse(#i=): %v", err)
+	}
+	if l.InviteToken != "hmo_k7m4p9x2q3w8" || l.CodeHint != "i" || l.ShortCode != "k7m4-p9x2-q3w8" || l.ForShare {
+		t.Fatalf("unexpected #i= link: %+v", l)
+	}
+
+	// 4. Reject mixed credentials or invalid Crockford characters.
+	for _, bad := range []string{
+		"https://bobo.gate.example.com/join#d=k7m4-p9x2-q3wu",
+		"https://bobo.gate.example.com/join#s=short",
+		"https://bobo.gate.example.com/join#d=k7m4-p9x2-q3w8&i=k7m4-p9x2-q3w8",
+		"https://bobo.gate.example.com/join#s=k7m4-p9x2-q3w8&k=hskey-123",
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q) succeeded, want error", bad)
+		}
+	}
+}

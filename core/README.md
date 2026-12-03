@@ -32,12 +32,11 @@ cp .env.example .env      # set NETWORK, ZONE, PUBLIC_HOST
 ./hogman invite revoke <id>
 ```
 
-Each invite prints a link like `https://<PUBLIC_HOST>/join#t=…`. Send it however you like.
+Each invite prints a link like `https://<PUBLIC_HOST>/join#i=xxxx-xxxx-xxxx`. Send it however you like.
 Opening it shows a page with one command to copy into a terminal:
 
 ```bash
-curl -fsSL --proto '=https' --proto-redir '=https' https://<PUBLIC_HOST>/start \
-  | HOGMAN_EXPECTED_HOST='<PUBLIC_HOST>' sh -s -- '<the link>'
+curl -fsS https://<PUBLIC_HOST>/start | sh -s -- i=xxxx-xxxx-xxxx
 ```
 
 The join tool ([join/](join/)) runs side by side as your own user (no root, no `TUN` device, no OS trust-store changes):

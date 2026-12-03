@@ -21,7 +21,7 @@ func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.noteSet = cmd.Flags().Changed("note")
-			if len(args) == 0 && !o.linkStdin && o.stateDir == "" && !o.enrollOnly && u.IsTerminal() {
+			if len(args) == 0 && !o.linkStdin && o.shareCode == "" && o.stateDir == "" && !o.enrollOnly && u.IsTerminal() {
 				res, err := share.RunWizard(share.StartOptions{
 					Pen:             o.pen,
 					ControlCA:       o.controlCA,
@@ -41,6 +41,9 @@ func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 				o.privateName = res.PrivateName
 				o.note = res.Note
 				o.noteSet = res.NoteSet
+				if link.LooksLikePenCode(res.RawLink) {
+					o.shareCode = res.RawLink
+				}
 				return h.shareStart(res.Name, res.Target, res.RawLink, *o)
 			}
 			if o.privateName {
@@ -61,7 +64,15 @@ func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 					if o.linkStdin {
 						return usageErrorf("cannot pass both a share link argument and --link-stdin")
 					}
+					if o.shareCode != "" {
+						return usageErrorf("cannot pass both a share link argument and --code")
+					}
 					rawLink = args[1]
+				} else if o.shareCode != "" {
+					if o.linkStdin {
+						return usageErrorf("cannot pass both --code and --link-stdin")
+					}
+					rawLink = o.shareCode
 				} else if o.linkStdin {
 					raw, err := u.ReadJoinLink(true, nil)
 					if err != nil {
@@ -72,14 +83,22 @@ func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 				return h.shareStart("", args[0], rawLink, *o)
 			}
 			if len(args) != 2 && len(args) != 3 {
-				return usageErrorf("usage: hogman share <name> <target> ['<server link>']\n  (run 'hogman share --help' for more)")
+				return usageErrorf("usage: hogman share <name> <target> [--code <pen>/<code> | '<server link>']\n  (run 'hogman share --help' for more)")
 			}
 			rawLink := ""
 			if len(args) == 3 {
 				if o.linkStdin {
 					return usageErrorf("cannot pass both a share link argument and --link-stdin")
 				}
+				if o.shareCode != "" {
+					return usageErrorf("cannot pass both a share link argument and --code")
+				}
 				rawLink = args[2]
+			} else if o.shareCode != "" {
+				if o.linkStdin {
+					return usageErrorf("cannot pass both --code and --link-stdin")
+				}
+				rawLink = o.shareCode
 			} else if o.linkStdin {
 				raw, err := u.ReadJoinLink(true, nil)
 				if err != nil {
@@ -96,6 +115,7 @@ func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {
 	shareC.Flags().BoolVar(&o.background, "background", false, "run in the background and start at login (default; kept for older scripts)")
 	shareC.Flags().BoolVar(&o.noService, "no-service", false, "don't register a login item, just run in the background")
 	shareC.Flags().StringVar(&o.pen, "pen", "", "which pen, if this computer is on more than one (short name or full zone; or set HOGMAN_PEN)")
+	shareC.Flags().StringVar(&o.shareCode, "code", "", "one-time server share code (<pen>/<code> or https://<host>/join#s=<code>) for sharing from a computer not joined to the pen")
 	shareC.Flags().StringVar(&o.stateDir, "state-dir", "", "store share state in this directory instead of the default config folder (for containers)")
 	shareC.Flags().BoolVar(&o.enrollOnly, "enroll-only", false, "enroll the share, claim its name and certificate, then exit 0 (for one-shot container setup)")
 	shareC.Flags().BoolVar(&o.linkStdin, "link-stdin", false, "read the server share link from standard input instead of an argument")

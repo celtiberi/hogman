@@ -1,0 +1,270 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"hogman/registrar/internal/api"
+	"hogman/registrar/internal/registrar"
+	"hogman/registrar/internal/store"
+)
+
+func TestStartScriptsBakeConfiguredHostAndIgnoreForgedHostHeader(t *testing.T) {
+	e := newTestEnvWithConfig(t, func(c *registrar.Config) {
+		c.Zone = "bobo.pens.example.test"
+		c.PublicHost = "bobo.gate.example.test"
+	})
+
+	joinDir := t.TempDir()
+	shBytes, err := os.ReadFile(filepath.Join("..", "join-page", "start.sh"))
+	if err != nil {
+		t.Fatalf("read start.sh: %v", err)
+	}
+	ps1Bytes, err := os.ReadFile(filepath.Join("..", "join-page", "start.ps1"))
+	if err != nil {
+		t.Fatalf("read start.ps1: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(joinDir, "start.sh"), shBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(joinDir, "start.ps1"), ps1Bytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := api.PublicHandlerWithOptions(e.svc, api.PublicHandlerOptions{
+		JoinPageDir: joinDir,
+	})
+
+	// 1. GET /start answers 200 directly (no redirect) with configured host baked in,
+	//    ignoring a forged Host header.
+	req := httptest.NewRequest(http.MethodGet, "https://evil.attacker.example/start", nil)
+	req.Host = "evil.attacker.example"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /start status = %d, want 200", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "" {
+		t.Fatalf("GET /start must never redirect, got Location=%q", loc)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `HOGMAN_BAKED_HOST='bobo.gate.example.test'`) {
+		t.Fatalf("GET /start missing configured baked host")
+	}
+	if strings.Contains(body, "evil.attacker.example") {
+		t.Fatalf("GET /start echoed forged Host header!")
+	}
+
+	// 2. GET /start.ps1 answers 200 directly (no redirect) with configured host baked in,
+	//    ignoring a forged Host header.
+	reqPS := httptest.NewRequest(http.MethodGet, "https://evil.attacker.example/start.ps1", nil)
+	reqPS.Host = "evil.attacker.example"
+	recPS := httptest.NewRecorder()
+	h.ServeHTTP(recPS, reqPS)
+	if recPS.Code != http.StatusOK {
+		t.Fatalf("GET /start.ps1 status = %d, want 200", recPS.Code)
+	}
+	if loc := recPS.Header().Get("Location"); loc != "" {
+		t.Fatalf("GET /start.ps1 must never redirect, got Location=%q", loc)
+	}
+	bodyPS := recPS.Body.String()
+	if !strings.Contains(bodyPS, `$HogmanBakedHost = 'bobo.gate.example.test'`) {
+		t.Fatalf("GET /start.ps1 missing configured baked host")
+	}
+	if strings.Contains(bodyPS, "evil.attacker.example") {
+		t.Fatalf("GET /start.ps1 echoed forged Host header!")
+	}
+}
+
+func TestOneTimeCodesRoleIsolationAtomicSingleUseHashAtRestAndLegacyCompat(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	e := newTestEnvWithConfig(t, func(c *registrar.Config) {
+		c.Zone = "bobo.pens.example.test"
+		c.PublicHost = "bobo.gate.example.test"
+		c.DeviceKeyTTL = 7 * 24 * time.Hour
+		c.Now = func() time.Time { return now }
+	})
+	ctx := context.Background()
+	cli := registrar.Actor{CLI: true}
+	if _, err := e.svc.AddMember(ctx, cli, "alice", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	e.addDevice(t, "alice", "personal", "alice-laptop", "100.64.0.10", "")
+
+	meshH := e.meshHandler(e.svc)
+	pubH := api.PublicHandlerWithOptions(e.svc, api.PublicHandlerOptions{
+		RedeemTotalLimit: 100,
+		PenCodeFailLimit: 5,
+	})
+	js := map[string]string{"Content-Type": "application/json"}
+
+	// 1. Mint a server-share code via POST /api/devices {kind:"server"}.
+	rec := doMeshReq(meshH, "POST", "/api/devices", "100.64.0.10", `{"kind":"server"}`, js)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/devices server = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var srvCode struct {
+		ID        int64  `json:"id"`
+		Code      string `json:"code"`
+		ShortJoin string `json:"short_join"`
+		JoinLink  string `json:"join_link"`
+		AuthKey   string `json:"auth_key"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &srvCode); err != nil {
+		t.Fatal(err)
+	}
+	if srvCode.AuthKey != "" {
+		t.Fatalf("POST /api/devices must not return raw auth_key before redeem, got %q", srvCode.AuthKey)
+	}
+	if !strings.HasSuffix(srvCode.JoinLink, "/join#s="+srvCode.Code) {
+		t.Fatalf("unexpected server join_link: %q (code=%q)", srvCode.JoinLink, srvCode.Code)
+	}
+
+	// Plaintext code must NOT exist anywhere in SQLite device_keys.
+	canonSrv, ok := registrar.CanonicalizePenCode(srvCode.Code)
+	if !ok || len(canonSrv) != 12 {
+		t.Fatalf("invalid server code %q", srvCode.Code)
+	}
+	var storedHash string
+	if err := e.st.DB().QueryRow(`SELECT code_hash FROM device_keys WHERE id = ?`, srvCode.ID).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash == canonSrv || storedHash == srvCode.Code || storedHash != registrar.HashOneTimeCode("bobo.pens.example.test", canonSrv) {
+		t.Fatalf("device_keys.code_hash must store zone-salted SHA-256 only, got %q", storedHash)
+	}
+
+	redeemHTTP := func(ip, token, handle, purpose string) *httptest.ResponseRecorder {
+		payload, _ := json.Marshal(map[string]string{"token": token, "handle": handle, "purpose": purpose})
+		req := httptest.NewRequest(http.MethodPost, "/hogman/v1/redeem", strings.NewReader(string(payload)))
+		req.RemoteAddr = "10.200.0.1:1234"
+		req.Header.Set("X-Forwarded-For", ip)
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		pubH.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 2. Role isolation: passing the server-share code with purpose="personal"
+	//    (even forged with hmp_ prefix) is refused WITHOUT consuming the code!
+	if rr := redeemHTTP("203.0.113.10", "hmp_"+strings.ToUpper(srvCode.Code), "", "personal"); rr.Code != http.StatusForbidden {
+		t.Fatalf("server code with purpose=personal = %d body=%s, want 403", rr.Code, rr.Body.String())
+	}
+
+	// 3. Atomic single-use redeem: 8 concurrent callers redeem the server code
+	//    using Crockford confusable / uppercase formatting -> strictly 1 wins!
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	var winEnr registrar.Enrolment
+	var winMu sync.Mutex
+	confusable := strings.ToUpper(strings.ReplaceAll(srvCode.Code, "0", "O"))
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rr := redeemHTTP("203.0.113.11", "hmo_"+confusable, "", "share")
+			if rr.Code == http.StatusCreated {
+				wins.Add(1)
+				var enr registrar.Enrolment
+				if err := json.Unmarshal(rr.Body.Bytes(), &enr); err == nil {
+					winMu.Lock()
+					winEnr = enr
+					winMu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("concurrent server code redeems won = %d, want strictly 1", wins.Load())
+	}
+	if winEnr.Kind != "server" || winEnr.Handle != "alice" || winEnr.AuthKey == "" {
+		t.Fatalf("unexpected server redeem enrolment: %+v", winEnr)
+	}
+	// Verify Headscale key was minted with tag:server!
+	e.hs.mu.Lock()
+	var gotTags []string
+	for _, k := range e.hs.keys {
+		if k.Key == winEnr.AuthKey {
+			gotTags = append([]string(nil), k.ACLTags...)
+		}
+	}
+	e.hs.mu.Unlock()
+	if len(gotTags) != 1 || gotTags[0] != "tag:server" {
+		t.Fatalf("server code minted Headscale key with tags %v, want [tag:server]", gotTags)
+	}
+
+	// 4. Personal device code (minted by alice herself via POST /api/devices)
+	//    is refused for purpose="share" WITHOUT consuming it, then succeeds for
+	//    purpose="personal" with empty handle (no handle prompt needed!).
+	persHTTP := doMeshReq(meshH, "POST", "/api/devices", "100.64.0.10", `{"kind":"personal"}`, js)
+	if persHTTP.Code != http.StatusCreated {
+		t.Fatalf("POST /api/devices personal = %d body=%s", persHTTP.Code, persHTTP.Body.String())
+	}
+	var persRec struct {
+		ID       int64  `json:"id"`
+		Code     string `json:"code"`
+		JoinLink string `json:"join_link"`
+	}
+	if err := json.Unmarshal(persHTTP.Body.Bytes(), &persRec); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(persRec.JoinLink, "/join#d="+persRec.Code) {
+		t.Fatalf("personal join_link = %q", persRec.JoinLink)
+	}
+	if rr := redeemHTTP("203.0.113.12", "hmo_"+persRec.Code, "", "share"); rr.Code != http.StatusForbidden {
+		t.Fatalf("personal code with purpose=share = %d, want 403", rr.Code)
+	}
+	if rr := redeemHTTP("203.0.113.12", "hmp_"+persRec.Code, "", "personal"); rr.Code != http.StatusCreated {
+		t.Fatalf("personal code with purpose=personal = %d body=%s, want 201", rr.Code, rr.Body.String())
+	} else {
+		var enr registrar.Enrolment
+		_ = json.Unmarshal(rr.Body.Bytes(), &enr)
+		if enr.Kind != "personal" || enr.Handle != "alice" || enr.AuthKey == "" {
+			t.Fatalf("personal code enrolment = %+v", enr)
+		}
+	}
+	// Second redeem fails!
+	if rr := redeemHTTP("203.0.113.12", "hmo_"+persRec.Code, "", "personal"); rr.Code != http.StatusForbidden {
+		t.Fatalf("second personal code redeem = %d, want 403", rr.Code)
+	}
+
+	// 5. Single-use invite code refused for share, asks for handle when empty,
+	//    then redeems once for a new member.
+	inv, err := e.svc.MintInvite(cli, "member", "friend", 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := redeemHTTP("203.0.113.13", inv.Token, "", "share"); rr.Code != http.StatusForbidden {
+		t.Fatalf("invite code with purpose=share = %d, want 403", rr.Code)
+	}
+	if rr := redeemHTTP("203.0.113.13", inv.Token, "", "personal"); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), `"code":"handle_required"`) {
+		t.Fatalf("invite code with empty handle = %d body=%s, want 400 handle_required", rr.Code, rr.Body.String())
+	}
+	if rr := redeemHTTP("203.0.113.13", inv.Token, "carol", "personal"); rr.Code != http.StatusCreated {
+		t.Fatalf("invite code redeem = %d body=%s, want 201", rr.Code, rr.Body.String())
+	}
+
+	// 6. Legacy in-flight hmi_ invite remains redeemable during 7-day cutover window.
+	legacyTok := "hmi_legacyinflighttoken1234567890"
+	sum := sha256.Sum256([]byte(legacyTok))
+	legacyInv := &store.Invite{Role: "member", Note: "legacy", CreatedAt: now.Unix(), ExpiresAt: now.Add(24 * time.Hour).Unix()}
+	if err := e.st.InsertInviteAudited(hex.EncodeToString(sum[:]), legacyInv, func(id int64) store.AuditRecord {
+		return store.AuditRecord{Actor: "cli", Action: "invite.mint", Target: "legacy"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rr := redeemHTTP("203.0.113.14", legacyTok, "dave", "personal"); rr.Code != http.StatusCreated {
+		t.Fatalf("legacy hmi_ invite redeem = %d body=%s, want 201", rr.Code, rr.Body.String())
+	}
+}

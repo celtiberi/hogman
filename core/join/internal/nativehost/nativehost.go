@@ -84,6 +84,8 @@ type PenEntry struct {
 	Zone           string `json:"zone"`
 	Port           int    `json:"port"`
 	Up             bool   `json:"up"`
+	Deleted        bool   `json:"deleted,omitempty"`
+	State          string `json:"state,omitempty"`
 	Hosted         bool   `json:"hosted"`
 	Squatted       bool   `json:"squatted,omitempty"`
 	configuredPort int
@@ -396,7 +398,12 @@ func collectPensWith(configBase string, cfgBinFn func(string) string, liveAgentF
 			configuredPort: port,
 			statusReason:   detail.Reason,
 		}
-		if st == agent.EndpointSquatted {
+		if st == agent.EndpointDeleted {
+			entry.Port = 0
+			entry.Up = false
+			entry.Deleted = true
+			entry.State = "deleted"
+		} else if st == agent.EndpointSquatted {
 			entry.Port = 0
 			entry.Squatted = true
 			if (detail.HTTPStatus == http.StatusForbidden || detail.HTTPStatus == http.StatusOK) &&

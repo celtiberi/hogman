@@ -38,6 +38,7 @@ type StartOptions struct {
 	EnrollOnly      bool
 	UpstreamHost    string
 	IdentityHeaders bool
+	FromCode        bool
 }
 
 // EnsureBinaryFunc ensures the canonical hogman binary under configBase is up to date.
@@ -375,11 +376,18 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 	if err != nil {
 		return nil, "", link.Errorf("%v", err)
 	}
-	if l.IsPenCode {
-		return nil, "", link.Errorf("pen codes join a personal device, not a shared server. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)")
+	if l.CodeHint == "c" {
+		return nil, "", link.Errorf("pen codes join a personal device, not a shared server. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
 	}
-	if l.DeviceKey == "" {
-		return nil, "", link.Errorf("that is an invite. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)")
+	if l.CodeHint == "d" || l.CodeHint == "i" {
+		return nil, "", link.Errorf("that is a personal join/invite code. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
+	}
+	if l.IsPenCode && !o.FromCode {
+		return nil, "", link.Errorf("pen codes join a personal device, not a shared server. To share with a one-time server setup code (from Add a site → On another computer on your pen's home page), pass --code <pen>/<code>")
+	}
+	isShortServerCode := l.InviteToken != "" && (l.ForShare || (o.FromCode && l.ShortCode != ""))
+	if l.DeviceKey == "" && !isShortServerCode {
+		return nil, "", link.Errorf("that is an invite. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
 	}
 	client, err := penapi.ControlClient(o.ControlCA)
 	if err != nil {
@@ -395,6 +403,19 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 	if n.DNSServer == "" {
 		return nil, "", link.Errorf("this pen's server is too old to share from here (it does not publish its DNS address)")
 	}
+	authKey := l.DeviceKey
+	if authKey == "" {
+		redeemSpin := u.Spin("Redeeming server setup code")
+		en, rerr := penapi.RedeemWithPurpose(client, l.Host, l.InviteToken, "", "share")
+		redeemSpin.Stop()
+		if rerr != nil {
+			return nil, "", link.Errorf("the server setup code was not accepted: %v", rerr)
+		}
+		if en.Kind != "server" || en.AuthKey == "" {
+			return nil, "", link.Errorf("refusing: this code did not yield a server share key")
+		}
+		authKey = en.AuthKey
+	}
 	cfg := &state.ShareConfig{Name: name, Zone: n.Zone, LoginServer: n.LoginServer, DNSServer: n.DNSServer}
 	if o.ControlCA != "" {
 		b, err := os.ReadFile(o.ControlCA)
@@ -403,7 +424,7 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 		}
 		cfg.ControlCA = string(b)
 	}
-	return cfg, l.DeviceKey, nil
+	return cfg, authKey, nil
 }
 
 func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, string, error) {

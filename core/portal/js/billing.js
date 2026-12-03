@@ -88,6 +88,85 @@ export function renderBillingBanner({ doc, api, navigate, now = () => Date.now()
   banner.hidden = false;
 }
 
+export function renderSettingsPlan({ doc, api, navigate }, me, isWork = false) {
+  const $ = id => doc.getElementById(id);
+  const kv = $('settings-kv');
+  if (!kv || !me) return;
+  kv.replaceChildren();
+
+  const addRow = (label, value, warn = false) => {
+    kv.append(el(doc, 'dt', '', label));
+    kv.append(el(doc, 'dd', warn ? 'warn-text' : '', value));
+  };
+
+  addRow(isWork ? 'Network' : 'Pen', me.zone || '—');
+  if (me.member) {
+    const role = me.member.role || (me.is_owner ? 'owner' : (me.is_admin ? 'admin' : 'member'));
+    addRow('Signed in as', `${me.member.handle} (${role})`);
+  }
+  if (me.this_device && me.this_device.name) {
+    addRow('This device', me.this_device.name);
+  }
+  if (me.is_admin && typeof me.owners === 'number' && me.owners > 0) {
+    const ownerText = me.owners === 1
+      ? (me.is_owner ? '1 owner — appoint a backup owner under Members' : '1 owner — no backup owner')
+      : `${me.owners} owners`;
+    addRow('Owners', ownerText, me.owners === 1);
+  }
+
+  const b = me.billing;
+  const planLabel = b && b.plan
+    ? (b.plan === 'work' ? 'Work' : (b.plan === 'personal' ? 'Personal' : (b.plan === 'free' ? 'Free' : String(b.plan))))
+    : '';
+  let statusText = planLabel || 'Active';
+  let statusWarn = false;
+  if (b && b.state === 'grace') {
+    const graceDate = formatUTCDate(b.grace_until);
+    statusText = `${planLabel ? planLabel + ' · ' : ''}Grace period${graceDate ? ' (sleeps ' + graceDate + ')' : ''}`;
+    statusWarn = true;
+  } else if (b && b.state === 'renew_only') {
+    statusText = 'Temporary wake for renewal';
+    statusWarn = true;
+  } else if (b && b.state === 'active') {
+    const paidDate = formatUTCDate(b.paid_until);
+    statusText = paidDate ? `${planLabel || 'Active'} · Paid until ${paidDate}` : (planLabel || 'Active');
+  }
+  addRow('Plan & status', statusText, statusWarn);
+
+  const renewRow = $('settings-renew-row');
+  const errEl = $('settings-plan-err');
+  if (errEl) errEl.hidden = true;
+  if (renewRow) {
+    renewRow.replaceChildren();
+    if (b && b.can_renew && (b.state === 'grace' || b.state === 'renew_only')) {
+      const btn = el(doc, 'button', 'primary', 'Renew now');
+      btn.type = 'button';
+      btn.onclick = async () => {
+        btn.disabled = true;
+        if (errEl) errEl.hidden = true;
+        try {
+          const r = await api('POST', '/billing/renew-token', {});
+          if (typeof r.url === 'string' && r.url.startsWith('https://')) {
+            navigate(r.url);
+            return;
+          }
+          throw new Error('Renewal link was not returned.');
+        } catch (e) {
+          if (errEl) {
+            errEl.textContent = e.message;
+            errEl.hidden = false;
+          }
+          btn.disabled = false;
+        }
+      };
+      renewRow.append(btn);
+      renewRow.hidden = false;
+    } else {
+      renewRow.hidden = true;
+    }
+  }
+}
+
 export function renderPenDelete({ doc, api, navigate }, me) {
   const $ = id => doc.getElementById(id);
   const sec = $('pen-delete');

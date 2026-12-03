@@ -143,9 +143,25 @@ test("createSerializedRunner coalesces overlapping calls into one trailing rerun
 
 test("describePenDetail and formatErrorMessage cover all states", () => {
   assert.equal(describePenDetail({ squatted: true, port: 0, allowedByProfile: true }), "blocked (unverified port listener)");
+  assert.equal(
+    describePenDetail({ deleted: true, zone: "gone.pens.hogman.network", port: 0, allowedByProfile: true }),
+    "run ~/hogman leave gone.pens.hogman.network",
+  );
   assert.equal(describePenDetail({ squatted: false, port: 18000, allowedByProfile: false }), "blocked in this profile");
   assert.equal(describePenDetail({ squatted: false, port: 18000, allowedByProfile: true }), "127.0.0.1:18000");
   assert.equal(describePenDetail({ squatted: false, port: 0, allowedByProfile: true }), "unavailable");
+
+  assert.deepEqual(
+    computeBadge({
+      paused: false,
+      conflict: "",
+      nativeError: "",
+      proxyError: "",
+      missingHostPermission: false,
+      entries: [{ zone: "gone.pens.hogman.network", routeStatus: "deleted" }],
+    }),
+    { text: "", color: "#15803d" },
+  );
 
   assert.equal(formatErrorMessage(new Error("oops")), "oops");
   assert.equal(formatErrorMessage("raw string"), "raw string");

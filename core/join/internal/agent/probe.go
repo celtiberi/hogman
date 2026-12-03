@@ -24,12 +24,14 @@ const (
 	EndpointDown EndpointState = iota
 	EndpointUp
 	EndpointSquatted
+	EndpointDeleted
 )
 
 // EndpointDetail holds verified metadata returned alongside EndpointState.
 type EndpointDetail struct {
 	Reason     string
 	NeedsLogin bool
+	Deleted    bool
 	Verified   bool // true only when status.token HMAC proof matched
 	HTTPStatus int  // HTTP status code observed from /status (0 if unreachable)
 }
@@ -125,6 +127,17 @@ func ProbeStatus(dir string, cfg *state.AgentConfig, timeout time.Duration) Prob
 			Err:        fmt.Errorf("unverified process listening on %s", cfg.ProxyAddr),
 		}
 	}
+	if st.Deleted || strings.EqualFold(strings.TrimSpace(st.State), "deleted") {
+		st.Up = false
+		st.Deleted = true
+		st.State = "deleted"
+		return ProbeResult{
+			State:      EndpointDeleted,
+			Status:     &st,
+			Verified:   true,
+			HTTPStatus: resp.StatusCode,
+		}
+	}
 	if !st.Up {
 		return ProbeResult{
 			State:      EndpointDown,
@@ -173,7 +186,10 @@ func VerifyEndpointDetail(dir string, cfg *state.AgentConfig) (EndpointState, En
 		return res.State, detail
 	}
 	detail.Verified = true
-	if res.State == EndpointDown && res.Status != nil {
+	if res.State == EndpointDeleted && res.Status != nil {
+		detail.Deleted = true
+		detail.Reason = strings.TrimSpace(res.Status.Error)
+	} else if res.State == EndpointDown && res.Status != nil {
 		detail.Reason = strings.TrimSpace(res.Status.Error)
 		detail.NeedsLogin = res.Status.NeedsLogin
 	}

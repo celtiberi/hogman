@@ -115,6 +115,7 @@ services:
       TSNET_CA_FILE: /edge-trust/root.crt
       TSNET_UP_TIMEOUT: ${TSNET_UP_TIMEOUT:-2m}
       PORTAL_DIR: /srv/portal
+      JOIN_PAGE_DIR: /srv/join-page
       CHALLENGE_DNS_URL: unix:///run/hogman-acme/api.sock
       CHALLENGE_DNS_TOKEN_FILE: /secrets/challenge_dns_token
       HOME_TLS_DIR: /home-tls
@@ -129,6 +130,7 @@ services:
     volumes:
       - ./data/registrar:/var/lib/registrar
       - ./portal:/srv/portal:ro
+      - ./join-page:/srv/join-page:ro
       - ./data/home-tls:/home-tls
       - ./data/edge-trust:/edge-trust:ro
       - ./data/secrets/registrar:/secrets:ro

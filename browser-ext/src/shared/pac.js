@@ -44,7 +44,8 @@ export function sanitizeNativeSnapshot(raw) {
     const zone = normalizeHost(item.zone);
     if (!zone || seen.has(zone) || !isHostedZone(zone)) continue;
     const squatted = Boolean(item.squatted);
-    const validPort = !squatted && isValidHogmanPort(item.port);
+    const deleted = Boolean(item.deleted) || item.state === "deleted";
+    const validPort = !squatted && !deleted && isValidHogmanPort(item.port);
     seen.add(zone);
     pens.push({
       zone,
@@ -52,6 +53,7 @@ export function sanitizeNativeSnapshot(raw) {
       up: Boolean(item.up) && validPort,
       hosted: true,
       squatted,
+      deleted,
     });
   }
   pens.sort((a, b) => (b.zone.length - a.zone.length) || a.zone.localeCompare(b.zone));
@@ -81,9 +83,15 @@ export function computeEffectiveRoutes(pens, profilePrefs = {}) {
     const allowedByProfile = Boolean(enabled[pen.zone]);
     let target = FAIL_CLOSED_PROXY;
     let routeStatus = "disabled";
-    if (pen.squatted || !isValidHogmanPort(pen.port)) {
+    if (pen.squatted) {
       target = FAIL_CLOSED_PROXY;
-      routeStatus = pen.squatted ? "squatted" : "down";
+      routeStatus = "squatted";
+    } else if (pen.deleted) {
+      target = FAIL_CLOSED_PROXY;
+      routeStatus = "deleted";
+    } else if (!isValidHogmanPort(pen.port)) {
+      target = FAIL_CLOSED_PROXY;
+      routeStatus = "down";
     } else if (allowedByProfile) {
       target = `PROXY 127.0.0.1:${pen.port}`;
       routeStatus = pen.up ? "active" : "offline";

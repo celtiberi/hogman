@@ -105,6 +105,7 @@ export function createPopupController(doc, api) {
         !st.paused &&
         e.routeStatus === "active" &&
         !e.squatted &&
+        !e.deleted &&
         Boolean(e.allowedByProfile) &&
         typeof e.zone === "string" &&
         HOSTED_ZONE_RE.test(e.zone);
@@ -139,8 +140,8 @@ export function createPopupController(doc, api) {
 
       const toggle = doc.createElement("input");
       toggle.type = "checkbox";
-      toggle.checked = Boolean(e.allowedByProfile);
-      toggle.disabled = Boolean(e.squatted);
+      toggle.checked = Boolean(e.allowedByProfile) && !e.deleted;
+      toggle.disabled = Boolean(e.squatted || e.deleted);
       toggle.title = `Allow ${e.zone} in this browser profile`;
       toggle.setAttribute("aria-label", `Allow ${e.zone} in this browser profile`);
       toggle.onchange = async () => {

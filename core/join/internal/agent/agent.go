@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -27,6 +28,7 @@ import (
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
 	"hogman/join/internal/mesh"
+	"hogman/join/internal/penapi"
 	"hogman/join/internal/state"
 )
 
@@ -35,6 +37,8 @@ type Status struct {
 	Zone       string   `json:"zone"`
 	Up         bool     `json:"up"`
 	Enrolled   bool     `json:"enrolled,omitempty"` // true once UpNode succeeded on the control plane
+	State      string   `json:"state,omitempty"`    // "deleted" once authoritative pinned-TLS 410 tombstone confirmed
+	Deleted    bool     `json:"deleted,omitempty"`
 	NeedsLogin bool     `json:"needs_login,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	IPs        []string `json:"ips,omitempty"`
@@ -79,9 +83,9 @@ func Run(dir string) error {
 	key, _ := os.ReadFile(keyFile)
 	authKey := strings.TrimSpace(string(key))
 	node := mesh.NewNode(dir, c, authKey)
-	defer node.Close()
 
 	a := New(c, node)
+	defer a.closeMesh()
 	a.ConfigBase = filepath.Dir(dir)
 	a.StatusToken = statusTok
 	if exe, err := fsutil.ResolvedExePath(); err == nil {
@@ -93,18 +97,31 @@ func Run(dir string) error {
 	go func() { _ = srv.Serve(ln) }()
 
 	logger := fsutil.DaemonLogger()
+	monCtx, monCancel := context.WithCancel(context.Background())
+	defer monCancel()
+	go a.RunTombstoneMonitor(monCtx, logger)
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(monCtx, 2*time.Minute)
 		defer cancel()
 		st, err := mesh.UpNode(ctx, node, authKey != "")
-		a.mu.Lock()
-		defer a.mu.Unlock()
 		if err != nil {
-			a.err = err.Error()
+			a.mu.Lock()
+			if !a.deleted {
+				a.err = err.Error()
+			}
+			a.startupFailed = true
+			a.mu.Unlock()
 			logger.Error("could not join pen", "zone", c.Zone, "err", err)
+			a.NotifyControlFailure()
 			return
 		}
 		_ = os.Remove(keyFile) // single use, and now spent
+		a.mu.Lock()
+		if a.deleted {
+			a.mu.Unlock()
+			return
+		}
 		for _, ip := range st.TailscaleIPs {
 			a.ips = append(a.ips, ip.String())
 		}
@@ -121,15 +138,25 @@ func Run(dir string) error {
 				}
 			}
 		}
+		a.mu.Unlock()
 	}()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
+	monCancel()
 	shut, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shut)
 	return nil
+}
+
+// DefaultTombstoneBackoff is the probe backoff sequence after a control-plane
+// connection failure (1m -> 5m -> 30m, never a tight loop).
+var DefaultTombstoneBackoff = []time.Duration{
+	1 * time.Minute,
+	5 * time.Minute,
+	30 * time.Minute,
 }
 
 // Agent serves the per-pen loopback HTTPS CONNECT proxy, /proxy.pac, and /status.
@@ -147,20 +174,56 @@ type Agent struct {
 	// Only those may be dialed: tsnet's Dial quietly uses the computer's own
 	// network for anything else, so a pen whose DNS answered 127.0.0.1, a LAN
 	// address or another tailnet's 100.x address would otherwise reach it.
-	IsPeer     func(ctx context.Context, ip netip.Addr) bool
-	LiveStatus func(ctx context.Context) (up bool, needsLogin bool, reason string, ok bool)
+	IsPeer           func(ctx context.Context, ip netip.Addr) bool
+	LiveStatus       func(ctx context.Context) (up bool, needsLogin bool, reason string, ok bool)
+	ControlConnected func(ctx context.Context) (connected bool, ok bool)
+	ProbePenStatus   func(loginServer, caFile, caPEM string) penapi.PenStatus
+	CloseMesh        func()
+	PeerPenDeleted   func(dir string, cfg *state.AgentConfig) bool
 
-	mu     sync.Mutex
-	up     bool
-	err    string
-	ips    []string
-	server bool
+	TombstoneBackoff       []time.Duration
+	TombstoneCheckInterval time.Duration
+	TombstoneInitialDelay  time.Duration
+	Now                    func() time.Time
+
+	closeOnce     sync.Once
+	controlFailCh chan struct{}
+
+	mu                sync.Mutex
+	up                bool
+	deleted           bool
+	deletedSince      int64
+	startupFailed     bool
+	err               string
+	ips               []string
+	server            bool
+	tombstoneInFail   bool
+	tombstoneFailures int
+	tombstoneNextAt   time.Time
+	tombstoneLastAt   time.Time
 }
 
 // New constructs an Agent backed by node (node may be nil in unit tests).
 func New(c *state.AgentConfig, node *tsnet.Server) *Agent {
-	a := &Agent{Cfg: c, Node: node}
+	a := &Agent{
+		Cfg:                    c,
+		Node:                   node,
+		TombstoneBackoff:       append([]time.Duration(nil), DefaultTombstoneBackoff...),
+		TombstoneCheckInterval: 15 * time.Second,
+		TombstoneInitialDelay:  5 * time.Second,
+		Now:                    time.Now,
+		controlFailCh:          make(chan struct{}, 1),
+		ProbePenStatus: func(loginServer, caFile, caPEM string) penapi.PenStatus {
+			return penapi.ProbePenStatus(loginServer, caFile, caPEM, 4*time.Second)
+		},
+		PeerPenDeleted: func(dir string, cfg *state.AgentConfig) bool {
+			return ProbeStatus(dir, cfg, 150*time.Millisecond).State == EndpointDeleted
+		},
+	}
 	if node != nil {
+		a.CloseMesh = func() {
+			_ = node.Close()
+		}
 		a.resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			// The pen's DNS server is a dial like any other: only to a device
 			// this pen's node knows. Prefer the configured DNSServer; if the
@@ -235,8 +298,195 @@ func New(c *state.AgentConfig, node *tsnet.Server) *Agent {
 			up, needsLogin, reason := mesh.EvaluateLiveNodeStatus(st, c.DNSServer)
 			return up, needsLogin, reason, true
 		}
+		a.ControlConnected = func(ctx context.Context) (bool, bool) {
+			lc, err := node.LocalClient()
+			if err != nil {
+				return false, false
+			}
+			st, err := lc.StatusWithoutPeers(ctx)
+			if err != nil || st == nil {
+				return false, false
+			}
+			connected := st.BackendState == "Running" && st.Self != nil && st.Self.Online
+			return connected, true
+		}
 	}
 	return a
+}
+
+func (a *Agent) closeMesh() {
+	a.closeOnce.Do(func() {
+		if a.CloseMesh != nil {
+			a.CloseMesh()
+		}
+	})
+}
+
+// IsDeleted reports whether this pen has been confirmed permanently deleted via
+// an authoritative pinned-TLS 410 tombstone from its gate.
+func (a *Agent) IsDeleted() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deleted
+}
+
+// MarkDeleted latches the pen into the permanently deleted state, disables
+// proxy traffic and PAC routing for this zone, and shuts down the mesh node
+// without removing any local config, login item, or data files.
+func (a *Agent) MarkDeleted(since int64) {
+	a.mu.Lock()
+	already := a.deleted
+	a.deleted = true
+	if since > 0 {
+		a.deletedSince = since
+	}
+	a.up = false
+	a.ips = nil
+	a.err = "pen was deleted"
+	a.mu.Unlock()
+	if !already {
+		a.closeMesh()
+	}
+}
+
+// NotifyControlFailure wakes the background tombstone monitor immediately when
+// a control-plane failure is observed.
+func (a *Agent) NotifyControlFailure() {
+	if a.controlFailCh == nil {
+		return
+	}
+	select {
+	case a.controlFailCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func (a *Agent) backoffFor(attempt int) time.Duration {
+	sched := a.TombstoneBackoff
+	if len(sched) == 0 {
+		sched = DefaultTombstoneBackoff
+	}
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt >= len(sched) {
+		return sched[len(sched)-1]
+	}
+	return sched[attempt]
+}
+
+// CheckTombstoneStep inspects the current control-plane state and, only when
+// control has failed and the backoff window has elapsed, probes the pen's gate
+// over pinned TLS for an authoritative 410 {"state":"deleted"} tombstone.
+// It returns true if a network probe was performed.
+func (a *Agent) CheckTombstoneStep(ctx context.Context, logger *slog.Logger) bool {
+	if a.IsDeleted() || a.Cfg == nil || strings.TrimSpace(a.Cfg.LoginServer) == "" || a.ProbePenStatus == nil {
+		return false
+	}
+
+	a.mu.Lock()
+	startupFailed := a.startupFailed
+	enrolled := a.up
+	a.mu.Unlock()
+
+	controlFailed := startupFailed
+	if !controlFailed && enrolled && a.ControlConnected != nil {
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		connected, ok := a.ControlConnected(pctx)
+		cancel()
+		if ok && !connected {
+			controlFailed = true
+		} else if ok && connected {
+			a.mu.Lock()
+			a.tombstoneInFail = false
+			a.tombstoneFailures = 0
+			a.tombstoneNextAt = time.Time{}
+			a.mu.Unlock()
+			return false
+		}
+	}
+	if !controlFailed {
+		return false
+	}
+
+	now := a.now()
+	a.mu.Lock()
+	if a.deleted {
+		a.mu.Unlock()
+		return false
+	}
+	if !a.tombstoneInFail {
+		a.tombstoneInFail = true
+		nextAt := now.Add(a.TombstoneInitialDelay)
+		// Even if control flaps rapidly up and down, never probe faster than
+		// the minimum backoff interval after a prior probe.
+		if !a.tombstoneLastAt.IsZero() {
+			minNext := a.tombstoneLastAt.Add(a.backoffFor(0))
+			if minNext.After(nextAt) {
+				nextAt = minNext
+			}
+		}
+		a.tombstoneNextAt = nextAt
+	}
+	if now.Before(a.tombstoneNextAt) {
+		a.mu.Unlock()
+		return false
+	}
+	loginServer := a.Cfg.LoginServer
+	controlCA := a.Cfg.ControlCA
+	a.mu.Unlock()
+
+	st := a.ProbePenStatus(loginServer, "", controlCA)
+	if st.Kind == penapi.PenStatusDeleted {
+		a.MarkDeleted(st.Since)
+		if logger != nil {
+			logger.Info("pen confirmed deleted via pinned-TLS 410 tombstone; proxy and PAC route disabled", "zone", a.Cfg.Zone)
+		}
+		return true
+	}
+
+	// Any non-deleted outcome (200 active, 503 sleeping, 5xx, timeout, DNS
+	// error, TLS/pin failure, non-JSON 410) changes nothing and backs off.
+	a.mu.Lock()
+	if !a.deleted {
+		delay := a.backoffFor(a.tombstoneFailures)
+		a.tombstoneFailures++
+		a.tombstoneLastAt = now
+		a.tombstoneNextAt = now.Add(delay)
+	}
+	a.mu.Unlock()
+	return true
+}
+
+// RunTombstoneMonitor watches for control-plane disconnects and runs backed-off
+// authoritative tombstone probes until ctx is cancelled or the pen is deleted.
+func (a *Agent) RunTombstoneMonitor(ctx context.Context, logger *slog.Logger) {
+	interval := a.TombstoneCheckInterval
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if a.IsDeleted() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.controlFailCh:
+			a.CheckTombstoneStep(ctx, logger)
+		case <-ticker.C:
+			a.CheckTombstoneStep(ctx, logger)
+		}
+	}
 }
 
 // SetReady sets the agent's latched ready state and IPs (used by tests).
@@ -296,6 +546,9 @@ func orderIPs(ips []string) []string {
 // Dial opens a connection to a pen host. Anything outside the pen is refused:
 // this is not a general-purpose proxy.
 func (a *Agent) Dial(ctx context.Context, hostport string) (net.Conn, error) {
+	if a.IsDeleted() {
+		return nil, errDeleted
+	}
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
 		return nil, err
@@ -346,6 +599,8 @@ var errOutside = errors.New("this proxy only serves the pen")
 
 var errPort = errors.New("this proxy only carries HTTPS (port 443) to the pen")
 
+var errDeleted = errors.New("pen was deleted")
+
 // webPort: Hogman carries HTTPS to pen names and nothing else (D-11).
 func webPort(hostport string) bool {
 	_, port, err := net.SplitHostPort(hostport)
@@ -366,8 +621,31 @@ func (a *Agent) allowed(ctx context.Context, ip netip.Addr) bool {
 }
 
 func (a *Agent) pac() string {
+	selfDeleted := a.IsDeleted()
 	if a.ConfigBase != "" {
-		return state.RenderPAC(state.NormalizePenConfigs(state.LoadInstalledPenConfigs(a.ConfigBase), a.Cfg))
+		var extra *state.AgentConfig
+		if !selfDeleted {
+			extra = a.Cfg
+		}
+		all := state.NormalizePenConfigs(state.LoadInstalledPenConfigs(a.ConfigBase), extra)
+		active := make([]*state.AgentConfig, 0, len(all))
+		for _, p := range all {
+			if a.Cfg != nil && strings.EqualFold(p.Zone, a.Cfg.Zone) {
+				if selfDeleted {
+					continue
+				}
+				active = append(active, p)
+				continue
+			}
+			if a.PeerPenDeleted != nil && a.PeerPenDeleted(filepath.Join(a.ConfigBase, p.Zone), p) {
+				continue
+			}
+			active = append(active, p)
+		}
+		return state.RenderPAC(active)
+	}
+	if selfDeleted {
+		return state.RenderPAC(nil)
 	}
 	return a.Cfg.PAC()
 }
@@ -443,9 +721,22 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.mu.Lock()
-		st := Status{Zone: a.Cfg.Zone, Up: a.up, Enrolled: a.up, Error: a.err, IPs: a.ips, Server: a.server, BinSHA256: a.BinSHA256}
+		st := Status{
+			Zone:      a.Cfg.Zone,
+			Up:        a.up && !a.deleted,
+			Enrolled:  a.up && !a.deleted,
+			Deleted:   a.deleted,
+			Error:     a.err,
+			IPs:       a.ips,
+			Server:    a.server,
+			BinSHA256: a.BinSHA256,
+		}
+		if a.deleted {
+			st.State = "deleted"
+			st.IPs = nil
+		}
 		a.mu.Unlock()
-		if st.Up && a.LiveStatus != nil {
+		if !st.Deleted && st.Up && a.LiveStatus != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
 			liveUp, needsLogin, liveErr, ok := a.LiveStatus(ctx)
 			cancel()
@@ -453,6 +744,7 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				st.Up = false
 				st.NeedsLogin = needsLogin
 				st.Error = liveErr
+				a.NotifyControlFailure()
 			}
 		}
 		w.Header().Set("X-Hogman-Proof", state.ComputeStatusProof(a.StatusToken, nonce, a.Cfg.Zone))
@@ -478,6 +770,10 @@ func (a *Agent) localHost(host string) bool {
 // connect handles "CONNECT host:443", which is how browsers reach HTTPS sites
 // through a proxy. The proxy only moves bytes; TLS stays end to end.
 func (a *Agent) connect(w http.ResponseWriter, r *http.Request) {
+	if a.IsDeleted() {
+		http.Error(w, errDeleted.Error(), http.StatusGone)
+		return
+	}
 	if !webPort(r.Host) {
 		http.Error(w, errPort.Error(), http.StatusForbidden)
 		return
@@ -531,6 +827,10 @@ func (a *Agent) connect(w http.ResponseWriter, r *http.Request) {
 // forward answers plain-HTTP requests for pen names itself, with a redirect
 // to HTTPS. Nothing is sent over the network: the pen carries HTTPS only.
 func (a *Agent) forward(w http.ResponseWriter, r *http.Request) {
+	if a.IsDeleted() {
+		http.Error(w, errDeleted.Error(), http.StatusGone)
+		return
+	}
 	if !strings.EqualFold(r.URL.Scheme, "http") {
 		http.Error(w, "use CONNECT for HTTPS", http.StatusForbidden)
 		return
@@ -594,18 +894,24 @@ func PickLocalAddr(_ string) (string, error) {
 }
 
 // PickPACHost picks the best pen agent to serve the combined /proxy.pac URL,
-// preferring an up agent, then any verified responding agent, then remaining[0].
+// preferring an up agent, then any non-deleted verified responding agent, then
+// any non-deleted entry, then remaining[0].
 func PickPACHost(remaining []*state.AgentConfig) *state.AgentConfig {
 	if len(remaining) == 0 {
 		return nil
 	}
 	for _, p := range remaining {
-		if st, err := State(p); err == nil && st.Up {
+		if st, err := State(p); err == nil && st.Up && !st.Deleted {
 			return p
 		}
 	}
 	for _, p := range remaining {
-		if _, err := State(p); err == nil {
+		if st, err := State(p); err == nil && !st.Deleted {
+			return p
+		}
+	}
+	for _, p := range remaining {
+		if _, err := State(p); err != nil {
 			return p
 		}
 	}
@@ -662,6 +968,9 @@ func WaitUpWithProgress(ctx context.Context, c *state.AgentConfig, d time.Durati
 			} else {
 				onPoll(nil)
 			}
+		}
+		if err == nil && (st.Deleted || strings.EqualFold(strings.TrimSpace(st.State), "deleted")) {
+			return nil, &JoinError{Msg: fmt.Sprintf("this pen was deleted — run 'hogman leave %s' to remove it from this computer", c.Zone)}
 		}
 		if err == nil && st.Error != "" {
 			// Only abort immediately on a fatal startup error (!Enrolled, e.g.

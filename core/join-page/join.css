@@ -233,6 +233,7 @@ button.chip:hover:not(:disabled) {
   margin-bottom: 0;
 }
 
+.callout.ok,
 .callout.danger { margin: 0 0 1.2rem; }
 
 /* ---------- Manual install disclosure ---------- */

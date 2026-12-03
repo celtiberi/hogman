@@ -222,8 +222,12 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 	if err != nil {
 		log.Fatalf("TRUSTED_PROXY_CIDRS: %v", err)
 	}
+	joinPageDir := env("JOIN_PAGE_DIR", "/srv/join-page")
+	joinPageBundleDir := strings.TrimSpace(os.Getenv("JOIN_PAGE_BUNDLE_DIR"))
 	pub := newHTTPServer(env("PUBLIC_ADDR", ":8081"), api.PublicHandlerWithOptions(s, api.PublicHandlerOptions{
-		TrustedProxies: trustedProxies,
+		TrustedProxies:    trustedProxies,
+		JoinPageDir:       joinPageDir,
+		JoinPageBundleDir: joinPageBundleDir,
 	}))
 	go func() {
 		logger.Info("public API listening", "addr", pub.Addr)

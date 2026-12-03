@@ -359,6 +359,7 @@ func cliInvite(s *registrar.Service, a registrar.Actor, sub string, rest []strin
 			return true, err
 		}
 		fmt.Printf("invite %d (%s), expires %s\n", inv.ID, inv.Role, ts(inv.ExpiresAt))
+		fmt.Printf("code:  %s\n", inv.Code)
 		fmt.Printf("token: %s\n", inv.Token)
 		fmt.Printf("link:  %s\n", inv.URL)
 	case "list":
@@ -429,13 +430,13 @@ func cliDevice(ctx context.Context, s *registrar.Service, a registrar.Actor, sub
 			return true, err
 		}
 		opts.ReplaceOpen = replaceOpen
-		rec, err := s.IssueDeviceKeyRecord(ctx, a, rest[0], rest[1], opts)
+		rec, err := s.IssueDeviceCodeRecord(ctx, a, rest[0], rest[1], opts)
 		if err != nil {
 			return true, err
 		}
 		fmt.Printf("id:    %d\n", rec.ID)
-		fmt.Printf("key:   %s\n", rec.Key)
-		fmt.Printf("link:  %s\n", s.DeviceLink(rec.Key, rest[1]))
+		fmt.Printf("code:  %s\n", rec.Code)
+		fmt.Printf("link:  %s\n", rec.JoinLink)
 		fmt.Printf("valid until %s, single use\n", ts(rec.ExpiresAt))
 	case "keys":
 		if err := checkExactArgs(rest, 0, "device keys [--json]"); err != nil {
