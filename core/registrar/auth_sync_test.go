@@ -1244,7 +1244,7 @@ func TestLegacyDBMigrationBackfillsKeysOnInitialSync(t *testing.T) {
 		IPAddresses: []string{"100.64.0.10"},
 		User:        &headscale.User{ID: "1", Name: "alice"},
 	}}
-	svc, err := registrar.NewService(registrar.Config{Zone: "bobo.hogman", PublicHost: "hs.example.com", CoreIP: "100.64.0.1"}, st, headscale.New(hs.srv.URL, "k"))
+	svc, err := registrar.NewService(registrar.Config{Zone: "bobo.hogman", PublicHost: "hs.example.com", CoreIP: "100.64.0.1", CodeHMACKeyPath: filepath.Join(t.TempDir(), "code_hmac.key")}, st, headscale.New(hs.srv.URL, "k"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1662,7 +1662,7 @@ func TestRealHeadscale0297FixtureMatchesTailcfgNodeKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	svc, err := registrar.NewService(registrar.Config{Zone: "bobo.hogman", PublicHost: "hs.example.com", CoreIP: "100.64.0.10"}, st, headscale.New(srv.URL, "k"))
+	svc, err := registrar.NewService(registrar.Config{Zone: "bobo.hogman", PublicHost: "hs.example.com", CoreIP: "100.64.0.10", CodeHMACKeyPath: filepath.Join(dir, "code_hmac.key")}, st, headscale.New(srv.URL, "k"))
 	if err != nil {
 		t.Fatal(err)
 	}

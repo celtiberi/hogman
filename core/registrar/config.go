@@ -134,20 +134,36 @@ func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 		acmeBackend = cli
 	}
 	dbPath := env("DB", "/var/lib/registrar/registrar.db")
+	codeHMACKeyPath := strings.TrimSpace(env("CODE_HMAC_KEY_FILE", ""))
+	codeHMACKeyReadOnly := codeHMACKeyPath != ""
+	if codeHMACKeyPath == "" {
+		sibling := filepath.Join(filepath.Dir(dbPath), "code_hmac.key")
+		if readOnly {
+			if _, err := os.Stat(sibling); err == nil {
+				codeHMACKeyPath = sibling
+				codeHMACKeyReadOnly = true
+			}
+		} else {
+			codeHMACKeyPath = sibling
+		}
+	}
 	cfg := registrar.Config{
-		Zone:              mustEnv("ZONE"),
-		PublicHost:        mustEnv("PUBLIC_HOST"),
-		CoreIP:            coreIP,
-		Theme:             env("THEME", ""),
-		InviteTTL:         durEnv("INVITE_TTL", 7*24*time.Hour),
-		DeviceKeyTTL:      durEnv("DEVICE_KEY_TTL", registrar.DefaultDeviceKeyTTL),
-		MembersCanInvite:  env("MEMBERS_CAN_INVITE", "false") == "true",
-		MaxMembers:        positiveIntEnv("MAX_MEMBERS", registrar.DefaultMaxMembers),
-		MaxDevices:        positiveIntEnv("MAX_DEVICES", registrar.DefaultMaxDevices),
-		BillingStatusPath: env("BILLING_STATUS_FILE", filepath.Join(filepath.Dir(dbPath), "billing-status.json")),
-		RenewKeyPath:      strings.TrimSpace(env("RENEW_KEY_FILE", "")),
-		ACMEBackend:       acmeBackend,
-		Logger:            slog.Default(),
+		Zone:                    mustEnv("ZONE"),
+		PublicHost:              mustEnv("PUBLIC_HOST"),
+		CoreIP:                  coreIP,
+		Theme:                   env("THEME", ""),
+		InviteTTL:               durEnv("INVITE_TTL", 7*24*time.Hour),
+		DeviceKeyTTL:            durEnv("DEVICE_KEY_TTL", registrar.DefaultDeviceKeyTTL),
+		MembersCanInvite:        env("MEMBERS_CAN_INVITE", "false") == "true",
+		MaxMembers:              positiveIntEnv("MAX_MEMBERS", registrar.DefaultMaxMembers),
+		MaxDevices:              positiveIntEnv("MAX_DEVICES", registrar.DefaultMaxDevices),
+		BillingStatusPath:       env("BILLING_STATUS_FILE", filepath.Join(filepath.Dir(dbPath), "billing-status.json")),
+		RenewKeyPath:            strings.TrimSpace(env("RENEW_KEY_FILE", "")),
+		CodeHMACKeyPath:         codeHMACKeyPath,
+		CodeHMACKeyReadOnly:     codeHMACKeyReadOnly,
+		AllowMissingCodeHMACKey: readOnly && codeHMACKeyPath == "",
+		ACMEBackend:             acmeBackend,
+		Logger:                  slog.Default(),
 	}
 	key, err := os.ReadFile(env("HEADSCALE_API_KEY_FILE", "/secrets/headscale_api_key"))
 	if err != nil {

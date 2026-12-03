@@ -275,9 +275,10 @@ func TestPublicCertNetworkInfoAndLinks(t *testing.T) {
 	t.Cleanup(func() { _ = st.DB().Close() })
 	hs := newFakeHeadscale(t)
 	pubSvc, err := registrar.NewService(registrar.Config{
-		Zone:       "bobo.pens.example.com",
-		PublicHost: "bobo.gate.example.com",
-		CoreIP:     "100.64.0.1",
+		Zone:            "bobo.pens.example.com",
+		PublicHost:      "bobo.gate.example.com",
+		CoreIP:          "100.64.0.1",
+		CodeHMACKeyPath: filepath.Join(dir, "code_hmac.key"),
 	}, st, headscale.New(hs.srv.URL, "test-key"))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

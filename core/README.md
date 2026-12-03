@@ -6,7 +6,7 @@ The backbone of a Hogman pen: control plane, registrar, portal, and the `hogman`
 
 | Service | Image | Where it is reachable |
 |---|---|---|
-| `headscale` | Headscale 0.29.7 | Behind shared front door (or `edge` in local tests); STUN on udp/3478 |
+| `headscale` | Headscale 0.29.8 | Behind shared front door (or `edge` in local tests); STUN on udp/3478 |
 | `edge` | Caddy 2.11.9 | Standalone test harness only: `https://<PUBLIC_HOST>` (in hosted production, the shared front door serves these routes directly) |
 | `registrar` | built from [registrar/](registrar/) | Single unprivileged (`65532:65532`, `read_only`, `cap_drop: ALL`) container embedding the `core` (`tag:infra`) mesh node via `tsnet`: serves authoritative DNS (`:53` UDP/TCP), `https://home.<ZONE>:443` portal static files and `/api/*` (with direct WireGuard `WhoIs` caller identity, no `X-Forwarded-For`), `home.<ZONE>` ACME TLS, `/api/acme/{txt,eab}`, and public `/hogman/*` (`:8081`) |
 

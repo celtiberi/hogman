@@ -2,6 +2,7 @@ package registrar
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -109,14 +110,17 @@ func FormatPenCode(canonical string) string {
 	return canonical[0:4] + "-" + canonical[4:8] + "-" + canonical[8:12]
 }
 
-// HashPenCode computes the zone-salted SHA-256 hex digest stored in pen_codes.
-func HashPenCode(zone, canonical string) string {
-	h := sha256.New()
-	h.Write([]byte("hogman-pencode-v1:"))
-	h.Write([]byte(zone))
-	h.Write([]byte{0})
-	h.Write([]byte(canonical))
-	return hex.EncodeToString(h.Sum(nil))
+// HashPenCode computes the keyed HMAC-SHA256 hex digest stored in pen_codes.
+func HashPenCode(key []byte, zone, canonical string) string {
+	if len(key) != CodeHMACKeyBytes {
+		panic(fmt.Sprintf("HashPenCode: invalid key length %d (want %d)", len(key), CodeHMACKeyBytes))
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("hogman-pencode-v2:"))
+	mac.Write([]byte(zone))
+	mac.Write([]byte{0})
+	mac.Write([]byte(canonical))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // ParsePenCodeTTL validates an admin-selected pen code TTL preset.
@@ -429,7 +433,7 @@ func (s *Service) OpenPenCode(a Actor, ttl time.Duration, maxUses int) (*PenCode
 	if err != nil {
 		return nil, err
 	}
-	hash := HashPenCode(s.cfg.Zone, canonical)
+	hash := s.HashPenCode(canonical)
 	expiresAt := s.clock().Add(ttl).Unix()
 	pc, _, err := s.st.OpenPenCode(hash, a.memberID(), expiresAt, maxUses, a.String())
 	if err != nil {
@@ -575,7 +579,7 @@ func (s *Service) redeemPenCode(ctx context.Context, rawToken, handle string) (*
 	if !ok {
 		return nil, invalidToken()
 	}
-	hash := HashPenCode(s.cfg.Zone, canonical)
+	hash := s.HashPenCode(canonical)
 	now := s.clock().Unix()
 	pc, err := s.st.PenCodeByHash(hash)
 	if errors.Is(err, ErrNotFound) {

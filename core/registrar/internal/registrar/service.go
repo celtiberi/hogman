@@ -62,6 +62,10 @@ type Config struct {
 	MembersCanInvite        bool
 	BillingStatusPath       string
 	RenewKeyPath            string
+	CodeHMACKey             []byte // optional 32-byte per-pen HMAC key for short-code hashes (tests)
+	CodeHMACKeyPath         string // path to 0600 32-byte hex per-pen HMAC secret outside SQLite
+	CodeHMACKeyReadOnly     bool   // true when host injects key read-only via CODE_HMAC_KEY_FILE
+	AllowMissingCodeHMACKey bool   // true only for read-only CLI inspection when no key exists yet
 	MaxMembers              int
 	MaxDevices              int
 	MaxOpenDeviceKeys       int
@@ -176,6 +180,7 @@ type Service struct {
 	penCodeMu        sync.Mutex
 	activePenCodeID  int64
 	activePenCode    []byte
+	codeHMACKey      []byte
 	lastBruteAlertAt time.Time
 	serverEABLim     *ratelimit.Window[int64]
 	memberEABLim     *ratelimit.Window[int64]
@@ -282,6 +287,10 @@ func NewService(cfg Config, st *store.Store, hs *headscale.Client) (*Service, er
 	}
 	cfg.Theme = theme
 	cfg = cfg.withDefaults()
+	codeHMACKey, err := resolveCodeHMACKey(cfg)
+	if err != nil {
+		return nil, err
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -295,6 +304,7 @@ func NewService(cfg Config, st *store.Store, hs *headscale.Client) (*Service, er
 		missingMKAlerted:   map[string]bool{},
 		baseCtx:            context.Background(),
 		deferredPendingDel: map[int64]bool{},
+		codeHMACKey:        codeHMACKey,
 		serverEABLim:       ratelimit.NewStrictWindow[int64](cfg.MaxServerEABPerDay, 24*time.Hour, ratelimit.DefaultMaxKeys),
 		memberEABLim:       ratelimit.NewStrictWindow[int64](cfg.MaxMemberEABPerDay, 24*time.Hour, ratelimit.DefaultMaxKeys),
 		memberTXTLim:       ratelimit.NewStrictWindow[int64](cfg.MaxMemberACMETXTPerHour, time.Hour, ratelimit.DefaultMaxKeys),
