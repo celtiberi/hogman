@@ -31,6 +31,9 @@ type PublicHandlerOptions struct {
 	PenWideAlertWindow           time.Duration
 	TrustedProxies               []netip.Prefix
 	DisableDefaultTrustedProxies bool
+	JoinPageDir                  string
+	JoinPageBundleDir            string
+	JoinPageOwnerUID             uint32
 }
 
 // PublicHandler serves the one thing reachable from the internet: redeeming
@@ -92,8 +95,9 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 			return
 		}
 		var in struct {
-			Token  string `json:"token"`
-			Handle string `json:"handle"`
+			Token   string `json:"token"`
+			Handle  string `json:"handle"`
+			Purpose string `json:"purpose"`
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -110,7 +114,7 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 				return
 			}
 		}
-		enr, err := s.Redeem(r.Context(), in.Token, strings.ToLower(strings.TrimSpace(in.Handle)))
+		enr, err := s.RedeemWithPurpose(r.Context(), in.Token, strings.ToLower(strings.TrimSpace(in.Handle)), in.Purpose)
 		if err != nil {
 			var de *registrar.Error
 			if !isSingleUse && errors.As(err, &de) && de.InvalidToken {
@@ -128,6 +132,15 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 	mux.HandleFunc("GET /hogman/v1/network", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.NetworkInfo())
 	})
+	if strings.TrimSpace(opts.JoinPageDir) != "" || strings.TrimSpace(opts.JoinPageBundleDir) != "" {
+		sh := newStartScriptHandler(s.PublicHost(), opts.JoinPageDir, opts.JoinPageBundleDir, opts.JoinPageOwnerUID, logger)
+		mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
+			sh.serve(w, r, "start.sh")
+		})
+		mux.HandleFunc("GET /start.ps1", func(w http.ResponseWriter, r *http.Request) {
+			sh.serve(w, r, "start.ps1")
+		})
+	}
 	return recoverAndLog(logger, mux)
 }
 
@@ -390,14 +403,14 @@ func (a *meshAPI) handleCreateDevice(w http.ResponseWriter, r *http.Request, c c
 	if !readJSON(w, r, &in) {
 		return
 	}
-	issued, err := s.IssueDeviceKeyRecord(r.Context(), c.actor(), c.member.Handle, in.Kind, registrar.DeviceKeyOptions{})
+	issued, err := s.IssueDeviceCodeRecord(r.Context(), c.actor(), c.member.Handle, in.Kind, registrar.DeviceKeyOptions{})
 	if err != nil {
 		writeError(a.logger, w, err)
 		return
 	}
-	link := s.DeviceLink(issued.Key, in.Kind)
+	link := issued.JoinLink
 	out := map[string]any{
-		"id": issued.ID, "auth_key": issued.Key,
+		"id": issued.ID, "code": issued.Code, "short_join": issued.ShortJoin,
 		"created_at": issued.CreatedAt, "expires_at": issued.ExpiresAt,
 		"login_server": s.LoginServer(),
 		"kind":         in.Kind, "join_link": link,

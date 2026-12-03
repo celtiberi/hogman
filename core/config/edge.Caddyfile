@@ -27,24 +27,10 @@ http://{$PUBLIC_HOST} {
 		respond 204
 	}
 	handle /start {
-		root * /srv/join-page
-		rewrite * /start.sh
-		header {
-			Content-Type "text/plain; charset=utf-8"
-			X-Content-Type-Options nosniff
-			Cache-Control no-store
-		}
-		file_server
+		reverse_proxy registrar:8081
 	}
 	handle /start.ps1 {
-		root * /srv/join-page
-		rewrite * /start.ps1
-		header {
-			Content-Type "text/plain; charset=utf-8"
-			X-Content-Type-Options nosniff
-			Cache-Control no-store
-		}
-		file_server
+		reverse_proxy registrar:8081
 	}
 	# The page an invite link opens, and the join tool downloads.
 	handle /join {

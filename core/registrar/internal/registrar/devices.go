@@ -21,10 +21,14 @@ type DeviceKeyOptions struct {
 	ReplaceOpen bool
 }
 
-// IssuedDeviceKey holds the newly created single-use key secret and ledger metadata.
+// IssuedDeviceKey holds the newly created single-use key secret or short
+// one-time code and its ledger metadata.
 type IssuedDeviceKey struct {
 	ID        int64
-	Key       string
+	Key       string // raw Headscale key (legacy IssueDeviceKeyRecord only)
+	Code      string // formatted xxxx-xxxx-xxxx one-time code (IssueDeviceCodeRecord)
+	ShortJoin string // <pen>/xxxx-xxxx-xxxx or <host>/xxxx-xxxx-xxxx
+	JoinLink  string // https://<host>/join#d=... or #s=...
 	CreatedAt int64
 	ExpiresAt int64
 }
@@ -53,6 +57,17 @@ func (s *Service) IssueDeviceKeyWithOptions(ctx context.Context, a Actor, handle
 }
 
 func (s *Service) IssueDeviceKeyRecord(ctx context.Context, a Actor, handle, kind string, opts DeviceKeyOptions) (*IssuedDeviceKey, error) {
+	return s.issueDeviceKeyInternal(ctx, a, handle, kind, opts, false)
+}
+
+// IssueDeviceCodeRecord issues a short 12-char Crockford base32 one-time code
+// bound server-side to (member, kind) without minting a Headscale pre-auth key
+// until the code is atomically redeemed via POST /hogman/v1/redeem (#2654/#2656).
+func (s *Service) IssueDeviceCodeRecord(ctx context.Context, a Actor, handle, kind string, opts DeviceKeyOptions) (*IssuedDeviceKey, error) {
+	return s.issueDeviceKeyInternal(ctx, a, handle, kind, opts, true)
+}
+
+func (s *Service) issueDeviceKeyInternal(ctx context.Context, a Actor, handle, kind string, opts DeviceKeyOptions, shortCode bool) (*IssuedDeviceKey, error) {
 	if kind != "personal" && kind != "server" {
 		return nil, bad("kind must be personal or server")
 	}
@@ -149,6 +164,9 @@ func (s *Service) IssueDeviceKeyRecord(ctx context.Context, a Actor, handle, kin
 		// tiny window right before ExpireKey is properly enrolled and triggers
 		// HasJoined instead of being deleted as a stray.
 		for _, k := range personalOpen {
+			if strings.HasPrefix(k.HSKeyID, pendingCodeHSKeyPrefix) {
+				continue
+			}
 			if err := s.hs.ExpireKey(ctx, k.HSKeyID); err != nil && !headscale.IsNotFound(err) && !headscale.IsAlreadyExpired(err) {
 				s.mu.Unlock()
 				locked = false
@@ -247,12 +265,18 @@ func (s *Service) IssueDeviceKeyRecord(ctx context.Context, a Actor, handle, kin
 			}
 		}
 	}
-	issued, err := s.issueKeyCapped(ctx, m, kind, ttl, maxDevices, maxOpen, ownerFloor, bypassCap, &store.AuditRecord{
+	auditRec := &store.AuditRecord{
 		Actor:  a.String(),
 		Action: "device.key",
 		Target: handle,
 		Detail: detail,
-	})
+	}
+	var issued *IssuedDeviceKey
+	if shortCode {
+		issued, err = s.issueDeviceCodeCapped(m, kind, ttl, maxDevices, maxOpen, ownerFloor, bypassCap, auditRec)
+	} else {
+		issued, err = s.issueKeyCapped(ctx, m, kind, ttl, maxDevices, maxOpen, ownerFloor, bypassCap, auditRec)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrOpenKeyCapReached):
@@ -400,14 +424,16 @@ func (s *Service) CancelDeviceKey(ctx context.Context, a Actor, id int64) error 
 	if k.UsedAt != nil || k.RevokedAt != nil || k.ExpiresAt <= now {
 		return missing("device key not found")
 	}
-	opCtx, cancel := context.WithTimeout(ctx, removeDeviceTimeout)
-	defer cancel()
-	if err := s.hs.ExpireKey(opCtx, k.HSKeyID); err != nil {
-		if headscale.IsAlreadyUsed(err) {
-			return missing("device key not found")
-		}
-		if !headscale.IsNotFound(err) && !headscale.IsAlreadyExpired(err) {
-			return err
+	if !strings.HasPrefix(k.HSKeyID, pendingCodeHSKeyPrefix) {
+		opCtx, cancel := context.WithTimeout(ctx, removeDeviceTimeout)
+		defer cancel()
+		if err := s.hs.ExpireKey(opCtx, k.HSKeyID); err != nil {
+			if headscale.IsAlreadyUsed(err) {
+				return missing("device key not found")
+			}
+			if !headscale.IsNotFound(err) && !headscale.IsAlreadyExpired(err) {
+				return err
+			}
 		}
 	}
 	err = s.st.CommitCancelDeviceKey(k.ID, store.AuditRecord{

@@ -1,7 +1,7 @@
 # Join a Hogman pen on Windows (PowerShell 5.1 and PowerShell 7+).
 #
-#   $s = curl.exe -fsSL --proto '=https' --proto-redir '=https' 'https://<your pen>/start.ps1' | Out-String
-#   if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -ExpectedHost '<your pen>' '<invite link>' }
+#   $s = curl.exe -fsS 'https://<your pen>/start.ps1' | Out-String
+#   if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) '<invite link or code>' }
 #
 # It's safe to read this first: it's short. It validates your invite link,
 # downloads hogman.exe for this computer from the address in that link,
@@ -25,6 +25,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# Pen gate host baked in by registrar at serve time (empty in static source).
+$HogmanBakedHost = ''
 
 function Say([string]$Message) {
     [Console]::Out.WriteLine($Message)
@@ -210,6 +213,19 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
     if ([string]::IsNullOrWhiteSpace($expected) -and -not [string]::IsNullOrWhiteSpace($env:HOGMAN_EXPECTED_HOST)) {
         $expected = $env:HOGMAN_EXPECTED_HOST.Trim()
     }
+    if (-not [string]::IsNullOrWhiteSpace($HogmanBakedHost)) {
+        $baked = $HogmanBakedHost.Trim()
+        if ($baked -notmatch '^[a-zA-Z0-9.:-]+\z') {
+            Die "unexpected baked host: $baked"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($expected)) {
+            if ($baked.ToLowerInvariant() -ne $expected.ToLowerInvariant()) {
+                Die "refusing: script is pinned to $baked (expected $expected)"
+            }
+        } else {
+            $expected = $baked
+        }
+    }
 
     # Check if this computer already belongs to any Hogman pens.
     $hasPens = $false
@@ -326,19 +342,20 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
             Die "that doesn't look like a Hogman invite link (invalid token)"
         }
         $link = "https://$expected/join#$link"
-    } elseif ($link -match '^c=(.*)$') {
-        $rawCode = $Matches[1]
+    } elseif ($link -match '^(c|d|s|i)=(.*)$') {
+        $codePrefix = $Matches[1]
+        $rawCode = $Matches[2]
         if ([string]::IsNullOrWhiteSpace($expected)) {
-            Die "short pen code requires -ExpectedHost; paste the full https://<host>/join#c=... link or <pen>/<code> instead"
+            Die "short code requires -ExpectedHost; paste the full https://<host>/join#$codePrefix=... link or <pen>/<code> instead"
         }
         if ($expected -notmatch '^[a-zA-Z0-9.:-]+\z') {
             Die "unexpected host: $expected"
         }
         $fmtCode = ConvertTo-CanonicalPenCode -Raw $rawCode
         if ([string]::IsNullOrEmpty($fmtCode)) {
-            Die "that doesn't look like a Hogman pen code (invalid code)"
+            Die "that doesn't look like a Hogman code (invalid code)"
         }
-        $link = "https://$expected/join#c=$fmtCode"
+        $link = "https://$expected/join#$codePrefix=$fmtCode"
     } elseif (($link -notmatch '^https?://') -and ($link -match '^([^/]+)/([^/]+)\z')) {
         $left = $Matches[1]
         $right = $Matches[2]
@@ -369,18 +386,19 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
     if ($link -notmatch '^https://') {
         Die "that doesn't look like a Hogman invite link (it starts https:// and contains /join#)"
     }
-    if ($link -match '^https://([a-zA-Z0-9.:-]+)/join#c=([^&\s]+)\z') {
+    if ($link -match '^https://([a-zA-Z0-9.:-]+)/join#(c|d|s|i)=([^&\s]+)(?:&fresh=1)?\z') {
         $linkHost = $Matches[1]
-        $rawCode = $Matches[2]
+        $codePrefix = $Matches[2]
+        $rawCode = $Matches[3]
         $fmtCode = ConvertTo-CanonicalPenCode -Raw $rawCode
         if ([string]::IsNullOrEmpty($fmtCode)) {
-            Die "that doesn't look like a Hogman pen code (invalid code)"
+            Die "that doesn't look like a Hogman code (invalid code)"
         }
-        $link = "https://$linkHost/join#c=$fmtCode"
+        $link = "https://$linkHost/join#$codePrefix=$fmtCode"
     } elseif ($link -match '^https://([a-zA-Z0-9.:-]+)/join#(t|k)=([^&\s]+)(&.*)?$') {
         $linkHost = $Matches[1]
     } else {
-        Die "that doesn't look like a Hogman invite link (expected https://<host>/join#t=..., #k=..., or #c=...)"
+        Die "that doesn't look like a Hogman invite link (expected https://<host>/join#d=..., #s=..., #i=..., #c=..., #t=..., or #k=...)"
     }
 
     if (-not [string]::IsNullOrWhiteSpace($expected) -and $linkHost.ToLowerInvariant() -ne $expected.ToLowerInvariant()) {

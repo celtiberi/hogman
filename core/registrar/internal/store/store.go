@@ -115,9 +115,11 @@ CREATE TABLE IF NOT EXISTS device_keys (
 	hs_key_id   TEXT NOT NULL UNIQUE,
 	created_at  INTEGER NOT NULL,
 	expires_at  INTEGER NOT NULL,
-	used_at     INTEGER,
-	revoked_at  INTEGER,
-	bypass_cap  INTEGER NOT NULL DEFAULT 0
+	used_at          INTEGER,
+	revoked_at       INTEGER,
+	bypass_cap       INTEGER NOT NULL DEFAULT 0,
+	code_hash        TEXT,
+	code_redeemed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS device_keys_open ON device_keys(expires_at) WHERE used_at IS NULL AND revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS devices (
@@ -196,12 +198,18 @@ func Open(path string) (*Store, error) {
 		{"devices", "machine_key", "TEXT NOT NULL DEFAULT ''"},
 		{"devices", "hs_delete_pending", "INTEGER NOT NULL DEFAULT 0"},
 		{"device_keys", "bypass_cap", "INTEGER NOT NULL DEFAULT 0"},
+		{"device_keys", "code_hash", "TEXT"},
+		{"device_keys", "code_redeemed_at", "INTEGER"},
 		{"members", "pen_code_id", "INTEGER REFERENCES pen_codes(id)"},
 	} {
 		if err := ensureColumn(db, m.table, m.col, m.def); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("migrate %s.%s: %w", m.table, m.col, err)
 		}
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS device_keys_code_hash ON device_keys(code_hash) WHERE code_hash IS NOT NULL`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate device_keys_code_hash: %w", err)
 	}
 	if err := migratePolicyTriggers(db); err != nil {
 		_ = db.Close()

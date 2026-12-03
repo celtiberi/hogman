@@ -169,3 +169,42 @@ test("resolveFirefoxProxy and isKnownPenHost handle active, disabled, apex, unkn
   assert.equal(isKnownPenHost("home.other.pens.hogman.network", routes), false);
   assert.equal(isKnownPenHost("custom.example.org", routes), false);
 });
+
+test("deleted pens always fail closed with port 0, up false, and routeStatus deleted", () => {
+  const snap = sanitizeNativeSnapshot({
+    ok: true,
+    version: "1",
+    pens: [
+      { zone: "gone.pens.hogman.network", port: 18123, up: true, deleted: true, state: "deleted" },
+      { zone: "gone2.pens.hogman.network", port: 18124, up: true, state: "deleted" },
+      { zone: "live.pens.hogman.network", port: 18125, up: true },
+    ],
+  });
+  const byZone = Object.fromEntries(snap.pens.map((p) => [p.zone, p]));
+  assert.equal(byZone["gone.pens.hogman.network"].deleted, true);
+  assert.equal(byZone["gone.pens.hogman.network"].port, 0);
+  assert.equal(byZone["gone.pens.hogman.network"].up, false);
+  assert.equal(byZone["gone2.pens.hogman.network"].deleted, true);
+  assert.equal(byZone["gone2.pens.hogman.network"].port, 0);
+  assert.equal(byZone["live.pens.hogman.network"].deleted, false);
+
+  const { routes, entries } = computeEffectiveRoutes(snap.pens, {
+    enabledZones: {
+      "gone.pens.hogman.network": true,
+      "gone2.pens.hogman.network": true,
+      "live.pens.hogman.network": true,
+    },
+  });
+  const entryByZone = Object.fromEntries(entries.map((e) => [e.zone, e]));
+  assert.equal(entryByZone["gone.pens.hogman.network"].routeStatus, "deleted");
+  assert.equal(routes["gone.pens.hogman.network"], FAIL_CLOSED_PROXY);
+  assert.equal(entryByZone["gone2.pens.hogman.network"].routeStatus, "deleted");
+  assert.equal(routes["gone2.pens.hogman.network"], FAIL_CLOSED_PROXY);
+  assert.equal(entryByZone["live.pens.hogman.network"].routeStatus, "active");
+  assert.equal(routes["live.pens.hogman.network"], "PROXY 127.0.0.1:18125");
+
+  assert.deepEqual(resolveFirefoxProxy("home.gone.pens.hogman.network", routes), FAIL_CLOSED_FIREFOX);
+  const pac = buildPACScript(routes);
+  assert.ok(!pac.includes("127.0.0.1:18123"));
+  assert.ok(pac.includes("127.0.0.1:18125"));
+});

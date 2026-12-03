@@ -51,6 +51,16 @@ export function createInvitesSection({ doc, api, pressTwice, clipboard, getMe })
       $('invite-exp').textContent = `Works once, until ${formatTimestamp(r.expires_at)}.`;
       $('invite-copy').textContent = 'Copy link';
       $('invite-copy').onclick = () => copyToClipboard(r.url, $('invite-copy'), clipboard);
+      const shortVal = r.short_join || r.code || '';
+      if ($('invite-copy-code')) {
+        if (shortVal) {
+          $('invite-copy-code').hidden = false;
+          $('invite-copy-code').textContent = 'Copy code';
+          $('invite-copy-code').onclick = () => copyToClipboard(shortVal, $('invite-copy-code'), clipboard);
+        } else {
+          $('invite-copy-code').hidden = true;
+        }
+      }
       $('invite-new').hidden = false;
       $('invite-note').value = '';
       await load();
@@ -77,8 +87,17 @@ export function createPenCodeSection({
 }) {
   const $ = id => doc.getElementById(id);
   let currentView = null;
+  let userExpanded = false;
 
   const codeNoun = () => (getIsWork() ? 'join code' : 'pen code');
+
+  const setCardOpen = open => {
+    userExpanded = Boolean(open);
+    const card = $('pen-code-card');
+    if (card) card.hidden = !userExpanded;
+    const toggleBtn = $('toggle-pen-code-btn');
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(userExpanded));
+  };
 
   const setInfo = msg => {
     const elInfo = $('pen-code-info');
@@ -91,18 +110,36 @@ export function createPenCodeSection({
     currentView = view;
     const me = getMe();
     const card = $('pen-code-card');
+    const toggleBtn = $('toggle-pen-code-btn');
     if (!card) return;
     if (!me || !me.is_admin || !me.pen_code_supported || !view) {
       card.hidden = true;
+      if (toggleBtn) toggleBtn.hidden = true;
       if (onChanged) onChanged(null);
       return;
     }
-    card.hidden = false;
+    const hasLeak = Boolean(
+      (view.open && Array.isArray(view.removable_handles) && view.removable_handles.length > 0) ||
+      (view.recent_closed && Array.isArray(view.recent_closed.removable_handles) && view.recent_closed.removable_handles.length > 0),
+    );
+    if (toggleBtn) {
+      toggleBtn.hidden = false;
+      if (view.open || hasLeak) userExpanded = true;
+      card.hidden = !userExpanded;
+      toggleBtn.setAttribute('aria-expanded', String(userExpanded));
+    } else {
+      card.hidden = false;
+    }
 
     const badge = $('pen-code-badge');
     if (badge) {
       badge.textContent = view.open ? 'Open' : 'Closed';
       badge.className = view.open ? 'here' : 'tag';
+    }
+    const btnBadge = $('pen-code-btn-badge');
+    if (btnBadge) {
+      btnBadge.textContent = view.open ? 'Open' : 'Closed';
+      btnBadge.className = view.open ? 'here' : 'tag';
     }
     if ($('pen-code-closed')) $('pen-code-closed').hidden = Boolean(view.open);
     if ($('pen-code-open')) $('pen-code-open').hidden = !view.open;
@@ -366,7 +403,14 @@ export function createPenCodeSection({
     };
   }
 
-  return { load, getView: () => currentView };
+  if ($('toggle-pen-code-btn')) {
+    $('toggle-pen-code-btn').onclick = () => setCardOpen(!userExpanded);
+  }
+  if ($('close-pen-code-card')) {
+    $('close-pen-code-card').onclick = () => setCardOpen(false);
+  }
+
+  return { load, setCardOpen, getView: () => currentView };
 }
 
 export function createHerdSection({

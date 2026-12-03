@@ -448,16 +448,18 @@ func TestKeeperPageAPI(t *testing.T) {
 
 	rec = doMeshReq(h, "POST", "/api/invites", "100.64.0.10", `{"note":"alice"}`, js)
 	var inv struct {
-		ID    int64  `json:"id"`
-		URL   string `json:"url"`
-		Token string `json:"token"`
-		Note  string `json:"note"`
-		QR    string `json:"qr_svg"`
+		ID        int64  `json:"id"`
+		Code      string `json:"code"`
+		ShortJoin string `json:"short_join"`
+		URL       string `json:"url"`
+		Token     string `json:"token"`
+		Note      string `json:"note"`
+		QR        string `json:"qr_svg"`
 	}
 	if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &inv) != nil {
 		t.Fatalf("mint invite: %d %s", rec.Code, rec.Body.String())
 	}
-	if inv.ID == 0 || inv.Note != "alice" || !strings.Contains(inv.URL, "/join#t="+inv.Token) || !strings.HasPrefix(inv.QR, "<svg") {
+	if inv.ID == 0 || inv.Note != "alice" || inv.Code == "" || !strings.HasPrefix(inv.Token, "hmo_") || !strings.Contains(inv.URL, "/join#i="+inv.Code) || !strings.HasPrefix(inv.QR, "<svg") {
 		t.Fatalf("invite response missing fields: %+v", inv)
 	}
 	if rec := doMeshReq(h, "POST", "/api/invites", "100.64.0.11", `{}`, js); rec.Code != 403 {

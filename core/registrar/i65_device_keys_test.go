@@ -128,13 +128,16 @@ func TestI65PendingListMetadataOnlyAndRoleScoping(t *testing.T) {
 			t.Fatalf("POST /api/devices (%s, %s): status=%d body=%s", ip, kind, rec.Code, rec.Body.String())
 		}
 		var out struct {
-			ID      int64  `json:"id"`
-			AuthKey string `json:"auth_key"`
+			ID   int64  `json:"id"`
+			Code string `json:"code"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		return out.ID, out.AuthKey
+		if out.Code == "" {
+			t.Fatalf("POST /api/devices (%s, %s) missing short code: %s", ip, kind, rec.Body.String())
+		}
+		return out.ID, out.Code
 	}
 
 	rootKeyID, rootSecret := mint("100.64.0.10", "personal")
@@ -244,24 +247,31 @@ func TestI65CancelUniform404AuditExpiryAndCapFreeing(t *testing.T) {
 
 	h := e.meshHandler(e.svc)
 	js := map[string]string{"Content-Type": "application/json"}
-	mint := func(ip, kind string) int64 {
+	mint := func(ip, kind string) (int64, string) {
 		t.Helper()
 		rec := doMeshReq(h, "POST", "/api/devices", ip, `{"kind":"`+kind+`"}`, js)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("POST /api/devices (%s, %s): status=%d body=%s", ip, kind, rec.Code, rec.Body.String())
 		}
 		var out struct {
-			ID int64 `json:"id"`
+			ID   int64  `json:"id"`
+			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
-		return out.ID
+		return out.ID, out.Code
 	}
 
-	rootKeyID := mint("100.64.0.10", "server")
-	adm2KeyID := mint("100.64.0.14", "personal")
-	bobKey1 := mint("100.64.0.12", "personal")
-	bobKey2 := mint("100.64.0.12", "server")
-	carolKeyID := mint("100.64.0.13", "personal")
+	rootKeyID, _ := mint("100.64.0.10", "server")
+	adm2KeyID, _ := mint("100.64.0.14", "personal")
+	bobKey1, bobCode1 := mint("100.64.0.12", "personal")
+	bobKey2, _ := mint("100.64.0.12", "server")
+	carolKeyID, _ := mint("100.64.0.13", "personal")
+
+	// Redeem bobCode1 so bobKey1 is bound to a real Headscale pre-auth key and
+	// tests Headscale ExpireKey fail-closed behavior on cancel.
+	if _, err := e.svc.Redeem(ctx, "hmo_"+bobCode1, ""); err != nil {
+		t.Fatalf("redeem bobCode1: %v", err)
+	}
 
 	// Bob is at MaxOpenDeviceKeys (2/2): 3rd mint fails with 409.
 	if rec := doMeshReq(h, "POST", "/api/devices", "100.64.0.12", `{"kind":"server"}`, js); rec.Code != http.StatusConflict {
@@ -341,7 +351,7 @@ func TestI65CancelUniform404AuditExpiryAndCapFreeing(t *testing.T) {
 	wantUniform404("double cancel", "100.64.0.12", bobKey1)
 
 	// Cancelling freed a cap slot: bob can now mint a new key (and 4th hits cap again).
-	bobKey3 := mint("100.64.0.12", "server")
+	bobKey3, _ := mint("100.64.0.12", "server")
 	if rec := doMeshReq(h, "POST", "/api/devices", "100.64.0.12", `{"kind":"server"}`, js); rec.Code != http.StatusConflict {
 		t.Fatalf("bob over cap after refill: status=%d want 409", rec.Code)
 	}
@@ -499,9 +509,15 @@ func TestI65CancelVsJoinConcurrencyAndCancelledKeyNeverJoins(t *testing.T) {
 		t.Fatalf("mint server key: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var minted struct {
-		ID int64 `json:"id"`
+		ID   int64  `json:"id"`
+		Code string `json:"code"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &minted)
+	// Redeem the short code first so a Headscale pre-auth key is bound and
+	// can race with Sync() after cancellation.
+	if _, err := e.svc.Redeem(ctx, "hmo_"+minted.Code, ""); err != nil {
+		t.Fatalf("redeem minted server code: %v", err)
+	}
 	dkBefore, err := e.st.DeviceKeyByID(minted.ID)
 	if err != nil {
 		t.Fatal(err)

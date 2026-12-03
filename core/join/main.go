@@ -44,6 +44,7 @@ type options struct {
 	privateName                 bool   // share: allocate a random private hostname on the registrar
 	stateDir                    string // share: explicit state directory (container/sidecar deployments)
 	enrollOnly                  bool   // share: enroll state into --state-dir and exit 0
+	shareCode                   string // share: short one-time server share code (--code <pen>/<code>)
 	upstreamHost                string // share: optional Host header override for unix:// upstreams
 	identityHeaders             bool   // share: pass verified X-Hogman-* caller identity headers to local upstreams
 	chromeID                    string // browser-setup: optional unpacked Chrome extension ID
@@ -113,9 +114,37 @@ func orAsk(h string) string {
 func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u *ui.UI) (*penapi.Enrolment, error) {
 	handle := strings.ToLower(strings.TrimSpace(o.handle))
 	kindLabel := "invite"
-	if l.IsPenCode {
+	switch {
+	case l.CodeHint == "d":
+		kindLabel = "device code"
+	case l.IsPenCode:
+		kindLabel = "code"
+	}
+
+	// Personal device codes (#d=) never need a handle (member is bound
+	// server-side). Bare <pen>/<code> codes without --handle are also probed
+	// with an empty handle first so personal device codes redeem in one step
+	// while invites and pen codes cleanly request a handle via handle_required.
+	if l.CodeHint == "d" || (l.ShortCode != "" && l.CodeHint == "" && handle == "") {
+		redeemSpin := u.Spin("Redeeming %s", kindLabel)
+		en, err := penapi.RedeemWithPurpose(c, l.Host, l.InviteToken, "", "personal")
+		redeemSpin.Stop()
+		if err == nil {
+			if en.Kind == "server" {
+				return nil, errorf("this is a server share code — use 'hogman share' to host a site")
+			}
+			return en, nil
+		}
+		var re *penapi.RedeemError
+		if l.CodeHint == "d" || !errors.As(err, &re) || re.Status != 400 || re.Code != "handle_required" {
+			if errors.As(err, &re) {
+				return nil, errorf("the %s was not accepted: %s", kindLabel, re.Msg)
+			}
+			return nil, err
+		}
 		kindLabel = "pen code"
 	}
+
 	for attempt := 0; ; attempt++ {
 		if handle == "" {
 			if !u.IsTerminal() {
@@ -132,7 +161,7 @@ func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u 
 			continue
 		}
 		redeemSpin := u.Spin("Redeeming %s", kindLabel)
-		en, err := penapi.Redeem(c, l.Host, l.InviteToken, handle)
+		en, err := penapi.RedeemWithPurpose(c, l.Host, l.InviteToken, handle, "personal")
 		redeemSpin.Stop()
 		var re *penapi.RedeemError
 		if errors.As(err, &re) {
@@ -149,6 +178,9 @@ func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u 
 				return nil, errorf("%s. Already in this network on another computer? Open %s there and click Add a device instead of using a pen code", re.Msg, portal)
 			}
 			return nil, errorf("the %s was not accepted: %s", kindLabel, re.Msg)
+		}
+		if err == nil && en.Kind == "server" {
+			return nil, errorf("this is a server share code — use 'hogman share' to host a site")
 		}
 		return en, err
 	}

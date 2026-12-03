@@ -13,10 +13,10 @@ export function renderPendingDeviceKeys({
   doc,
   api,
   pressTwice,
-  wrapId,
-  listId,
-  errId,
-  keyPrefix,
+  wrapId = 'pending-keys-wrap',
+  listId = 'pending-keys',
+  errId = 'pending-keys-err',
+  keyPrefix = 'pendkey',
   showMember = false,
   onAfterCancel,
 }, keys) {
@@ -67,70 +67,6 @@ export function renderPendingDeviceKeys({
   }
 }
 
-export function renderMyDevices({
-  doc,
-  api,
-  pressTwice,
-  isWork = false,
-  onAfterDelete,
-  onAfterCancelKey,
-}, me) {
-  const $ = id => doc.getElementById(id);
-  if (!me.devices) return; // servers get a short answer and no device controls
-  $('mine').hidden = false;
-
-  const hint = $('device-card-hint');
-  if (hint) {
-    const ttl = formatDuration(me.device_key_ttl_seconds);
-    const validClause = ttl ? ` (valid ${ttl})` : '';
-    hint.textContent = isWork
-      ? `Connect another Mac, Linux, or Windows workstation under your account. Works once${validClause} \u2014 cancel it here any time before it's used.`
-      : `Connect another Mac, Linux, or Windows computer as you so you can browse and manage this pen from it. Works once${validClause} \u2014 cancel it here any time before it's used.`;
-  }
-
-  const ul = $('devices');
-  ul.replaceChildren();
-  for (const d of me.devices) {
-    const li = doc.createElement('li');
-    const name = el(doc, 'span', 'grow', d.name);
-    const kind = el(doc, 'span', 'tag', d.kind);
-    li.append(name, kind);
-    if (d.id === me.this_device.id) {
-      li.append(el(doc, 'span', 'here', 'this device'));
-    } else {
-      const rm = el(doc, 'button', 'link danger', 'Remove');
-      rm.type = 'button';
-      rm.onclick = async () => {
-        if (!pressTwice('mydev' + d.id, rm, `Remove ${d.name}?`)) return;
-        rm.disabled = true;
-        $('adderr').hidden = true;
-        try {
-          await api('DELETE', '/devices/' + d.id);
-        } catch (e) {
-          rm.disabled = false;
-          showErrorIn(doc, 'adderr', e);
-          return;
-        }
-        await onAfterDelete();
-      };
-      li.append(rm);
-    }
-    ul.append(li);
-  }
-
-  renderPendingDeviceKeys({
-    doc,
-    api,
-    pressTwice,
-    wrapId: 'my-pending-keys-wrap',
-    listId: 'my-pending-keys',
-    errId: 'my-pending-keys-err',
-    keyPrefix: 'mykey',
-    showMember: false,
-    onAfterCancel: onAfterCancelKey,
-  }, me.pending_device_keys);
-}
-
 export function createDeviceLinkAdder({
   doc,
   api,
@@ -149,37 +85,69 @@ export function createDeviceLinkAdder({
     clearIntervalFn(timer);
     timer = null;
     if ($('newlink')) $('newlink').hidden = true;
+    if ($('add-device-card')) $('add-device-card').hidden = true;
     if ($('linktext')) $('linktext').textContent = '';
+    if ($('device-cli-wrap')) $('device-cli-wrap').hidden = true;
+    if ($('device-cli')) $('device-cli').textContent = '';
+    if ($('copy-device-code')) $('copy-device-code').hidden = true;
     if ($('qr')) setQR($('qr'), '', false);
   }
 
   async function addPersonal() {
-    $('adderr').hidden = true;
-    $('add-personal').disabled = true;
+    if ($('add-device-card')) $('add-device-card').hidden = false;
+    if ($('adderr')) $('adderr').hidden = true;
+    if ($('add-personal')) $('add-personal').disabled = true;
     try {
       const r = await api('POST', '/devices', { kind: 'personal' });
       activeKeyId = r.id ?? null;
-      setQR($('qr'), r.join_qr_svg, true);
+      if ($('qr')) setQR($('qr'), r.join_qr_svg, true);
       if ($('computer-line')) {
         $('computer-line').textContent = 'Open this link on your other computer and follow the steps:';
       }
-      $('linktext').textContent = r.join_link;
-      $('newlink').hidden = false;
-      $('copy').onclick = () => copyToClipboard(r.join_link, $('copy'), clipboard);
-      $('copy').textContent = 'Copy link';
+      if ($('linktext')) $('linktext').textContent = r.join_link;
+      if ($('newlink')) $('newlink').hidden = false;
+      if ($('copy')) {
+        $('copy').onclick = () => copyToClipboard(r.join_link, $('copy'), clipboard);
+        $('copy').textContent = 'Copy link';
+      }
+      const shortVal = r.short_join || r.code || '';
+      if ($('copy-device-code')) {
+        if (shortVal) {
+          $('copy-device-code').hidden = false;
+          $('copy-device-code').textContent = 'Copy code';
+          $('copy-device-code').onclick = () => copyToClipboard(shortVal, $('copy-device-code'), clipboard);
+        } else {
+          $('copy-device-code').hidden = true;
+        }
+      }
+      if ($('device-cli-wrap')) {
+        if (shortVal) {
+          const cliCmd = `~/hogman join ${shortVal}`;
+          if ($('device-cli')) $('device-cli').textContent = cliCmd;
+          if ($('copy-device-cli')) {
+            $('copy-device-cli').textContent = 'Copy command';
+            $('copy-device-cli').onclick = () => copyToClipboard(cliCmd, $('copy-device-cli'), clipboard);
+          }
+          $('device-cli-wrap').hidden = false;
+        } else {
+          $('device-cli-wrap').hidden = true;
+        }
+      }
       clearIntervalFn(timer);
       const tick = () => {
         const leftText = formatTimeLeft(r.expires_at, now());
         if (!leftText) {
-          $('expires').textContent = 'Expired. Make a new one.';
-          $('qr').classList.add('expired');
+          if ($('expires')) $('expires').textContent = 'Expired. Make a new one.';
+          if ($('qr')) $('qr').classList.add('expired');
           clearIntervalFn(timer);
           timer = null;
           return;
         }
-        $('expires').textContent = `Works once \u00b7 expires in ${leftText} (${formatTimestamp(r.expires_at)}).`;
+        if ($('expires')) {
+          $('expires').textContent = `Works once \u00b7 expires in ${leftText} (${formatTimestamp(r.expires_at)}).`;
+        }
       };
-      $('qr').classList.remove('expired');
+      if ($('qr')) $('qr').classList.remove('expired');
       tick();
       timer = setIntervalFn(tick, 15000);
       if (onKeyCreated) {
@@ -188,11 +156,16 @@ export function createDeviceLinkAdder({
     } catch (e) {
       showErrorIn(doc, 'adderr', e);
     } finally {
-      $('add-personal').disabled = false;
+      if ($('add-personal')) $('add-personal').disabled = false;
     }
   }
 
-  $('add-personal').onclick = () => addPersonal();
+  if ($('add-personal')) $('add-personal').onclick = () => addPersonal();
+  if ($('add-device-close')) {
+    $('add-device-close').onclick = () => {
+      if ($('add-device-card')) $('add-device-card').hidden = true;
+    };
+  }
   return {
     add: addPersonal,
     notifyKeyCancelled(id) {
@@ -203,132 +176,232 @@ export function createDeviceLinkAdder({
   };
 }
 
-export function createAdminDevicesSection({
+export function createDevicesSection({
   doc,
   api,
   pressTwice,
   getMe,
+  getIsWork = () => false,
   onAfterDelete,
   onAfterCancelKey,
   onLoaded,
 }) {
   const $ = id => doc.getElementById(id);
-  let cached = [];
-  let cachedPendingKeys = [];
-  const filter = { q: '', kind: 'all' };
+  let adminDevices = [];
+  let adminLoaded = false;
+  let adminPendingKeys = [];
+  const filter = { q: '', scope: 'all' };
+
+  function updateCardHint(me, isWork) {
+    const hint = $('device-card-hint');
+    if (!hint || !me) return;
+    const ttl = formatDuration(me.device_key_ttl_seconds);
+    const validClause = ttl ? ` (valid ${ttl})` : '';
+    hint.textContent = isWork
+      ? `Connect another Mac, Linux, or Windows workstation under your account. Works once${validClause} \u2014 cancel it here any time before it's used.`
+      : `Connect another Mac, Linux, or Windows computer as you so you can browse and manage this pen from it. Works once${validClause} \u2014 cancel it here any time before it's used.`;
+  }
 
   function render() {
     const me = getMe();
-    const ul = $('all-devices-list');
-    ul.replaceChildren();
-    const { q, kind } = filter;
-    const filtered = cached.filter(d => {
-      if (kind !== 'all' && d.kind !== kind) return false;
-      if (!q) return true;
-      const hay = `${d.name || ''} ${d.member || ''} ${d.ipv4 || ''} ${d.kind || ''}`.toLowerCase();
-      return hay.includes(q);
-    });
-    const onlineCount = cached.filter(d => d.online === true).length;
-    const hasPresence = cached.some(d => typeof d.online === 'boolean');
-    $('all-devices-count').textContent = hasPresence
-      ? `${onlineCount} online · ${filtered.length}/${cached.length} shown`
-      : `${filtered.length}${filtered.length === cached.length ? '' : '/' + cached.length} device${filtered.length === 1 ? '' : 's'}`;
-    $('all-devices-empty').hidden = filtered.length > 0;
+    if (!me || !me.devices) return;
+    const isWork = getIsWork();
+    const isAdmin = Boolean(me.is_admin);
+    const myHandle = me.member && me.member.handle ? me.member.handle : '';
+    const myIds = new Set((me.devices || []).map(d => d.id));
 
-    for (const d of filtered) {
-      const li = el(doc, 'li', 'device-row');
-      const main = el(doc, 'div', 'device-main');
-      const titleRow = el(doc, 'div', 'device-title');
-      titleRow.append(el(doc, 'span', 'member-name', d.name || `device #${d.id}`));
-      titleRow.append(el(doc, 'span', 'tag', d.kind || 'personal'));
-      const badge = presenceBadge(doc, d.online, d.last_seen);
-      if (badge) titleRow.append(badge);
-      main.append(titleRow);
-
-      const metaParts = [];
-      if (d.member) metaParts.push(d.member);
-      if (d.ipv4) metaParts.push(d.ipv4);
-      if (d.created_at) metaParts.push(`added ${formatTimestamp(d.created_at)}`);
-      main.append(el(doc, 'div', 'muted small device-meta', metaParts.join(' · ')));
-
-      const right = el(doc, 'div', 'device-right');
-      if (me && me.this_device && d.id === me.this_device.id) {
-        right.append(el(doc, 'span', 'here', 'this device'));
+    updateCardHint(me, isWork);
+    if ($('devices-filter-bar')) $('devices-filter-bar').hidden = !isAdmin;
+    if ($('devices-refresh')) $('devices-refresh').hidden = !isAdmin;
+    if ($('devices-intro')) {
+      if (isAdmin) {
+        $('devices-intro').textContent = isWork
+          ? 'Every enrolled staff workstation and bridge server across this pen. Remove a lost laptop or retired bridge at any time.'
+          : 'Every enrolled computer and server across this pen. Filter to Mine or remove a lost computer at any time.';
       } else {
-        const rm = el(doc, 'button', 'link danger', 'Remove');
-        rm.type = 'button';
-        rm.onclick = async () => {
-          if (!pressTwice('admdev' + d.id, rm, `Remove ${d.name}?`)) return;
-          rm.disabled = true;
-          $('all-devices-err').hidden = true;
-          try {
-            await api('DELETE', '/devices/' + d.id);
-          } catch (e) {
-            rm.disabled = false;
-            showErrorIn(doc, 'all-devices-err', e);
-            return;
-          }
-          await onAfterDelete();
-        };
-        right.append(rm);
+        $('devices-intro').textContent = isWork
+          ? 'Your enrolled workstations on this pen. Remove a lost computer at any time.'
+          : 'Your enrolled computers on this pen. Remove a lost computer at any time.';
       }
-      li.append(main, right);
-      ul.append(li);
     }
 
+    const source = isAdmin && adminLoaded
+      ? adminDevices
+      : (me.devices || []).map(d => ({ ...d, member: d.member || myHandle }));
+    const { q, scope } = filter;
+    const filtered = isAdmin
+      ? source.filter(d => {
+          if (scope === 'mine') {
+            if (d.member ? d.member !== myHandle : !myIds.has(d.id)) return false;
+          } else if (scope === 'personal' && d.kind !== 'personal') {
+            return false;
+          } else if (scope === 'server' && d.kind !== 'server') {
+            return false;
+          }
+          if (!q) return true;
+          const hay = `${d.name || ''} ${d.member || ''} ${d.ipv4 || ''} ${d.kind || ''}`.toLowerCase();
+          return hay.includes(q);
+        })
+      : source;
+
+    const countEl = $('devices-count');
+    if (countEl) {
+      const hasPresence = source.some(d => typeof d.online === 'boolean');
+      if (isAdmin && hasPresence) {
+        const onlineCount = source.filter(d => d.online === true).length;
+        countEl.textContent = `${onlineCount} online \u00b7 ${filtered.length}/${source.length} shown`;
+      } else {
+        countEl.textContent = `${filtered.length}${filtered.length === source.length ? '' : '/' + source.length} device${filtered.length === 1 ? '' : 's'}`;
+      }
+    }
+    if ($('devices-empty')) $('devices-empty').hidden = filtered.length > 0;
+
+    const ul = $('devices');
+    if (ul) {
+      ul.replaceChildren();
+      for (const d of filtered) {
+        const li = el(doc, 'li', 'device-row');
+        const main = el(doc, 'div', 'device-main');
+        const titleRow = el(doc, 'div', 'device-title');
+        titleRow.append(el(doc, 'span', 'member-name', d.name || `device #${d.id}`));
+        titleRow.append(el(doc, 'span', 'tag', d.kind || 'personal'));
+        const badge = presenceBadge(doc, d.online, d.last_seen);
+        if (badge) titleRow.append(badge);
+        main.append(titleRow);
+
+        const metaParts = [];
+        if (isAdmin && scope !== 'mine' && d.member) metaParts.push(d.member);
+        if (d.ipv4) metaParts.push(d.ipv4);
+        if (d.created_at) metaParts.push(`added ${formatTimestamp(d.created_at)}`);
+        if (metaParts.length > 0) {
+          main.append(el(doc, 'div', 'muted small device-meta', metaParts.join(' \u00b7 ')));
+        }
+
+        const right = el(doc, 'div', 'device-right');
+        if (me.this_device && d.id === me.this_device.id) {
+          right.append(el(doc, 'span', 'here', 'this device'));
+        } else {
+          const rm = el(doc, 'button', 'link danger', 'Remove');
+          rm.type = 'button';
+          rm.onclick = async () => {
+            if (!pressTwice('dev' + d.id, rm, `Remove ${d.name}?`)) return;
+            rm.disabled = true;
+            if ($('devices-err')) $('devices-err').hidden = true;
+            try {
+              await api('DELETE', '/devices/' + d.id);
+            } catch (e) {
+              rm.disabled = false;
+              showErrorIn(doc, 'devices-err', e);
+              return;
+            }
+            if (onAfterDelete) await onAfterDelete();
+          };
+          right.append(rm);
+        }
+        li.append(main, right);
+        ul.append(li);
+      }
+    }
+
+    // Single unified Pending setup links list (never duplicated across two panels).
+    const showAllMembers = isAdmin && scope !== 'mine';
+    const pendingList = isAdmin && adminLoaded
+      ? (scope === 'mine'
+          ? adminPendingKeys.filter(k => k.member === myHandle)
+          : adminPendingKeys)
+      : (me.pending_device_keys || []);
+    if ($('pending-keys-title')) {
+      $('pending-keys-title').textContent = showAllMembers
+        ? 'Pending setup links across this pen'
+        : 'Pending setup links';
+    }
     renderPendingDeviceKeys({
       doc,
       api,
       pressTwice,
-      wrapId: 'admin-pending-keys-wrap',
-      listId: 'admin-pending-keys',
-      errId: 'admin-pending-keys-err',
-      keyPrefix: 'admkey',
-      showMember: true,
+      wrapId: 'pending-keys-wrap',
+      listId: 'pending-keys',
+      errId: 'pending-keys-err',
+      keyPrefix: 'pendkey',
+      showMember: showAllMembers,
       onAfterCancel: onAfterCancelKey || onAfterDelete,
-    }, cachedPendingKeys);
+    }, pendingList);
   }
 
   async function loadPendingKeys() {
+    const me = getMe();
+    if (!me || !me.is_admin) {
+      render();
+      return;
+    }
     const keys = await api('GET', '/admin/device-keys');
-    cachedPendingKeys = Array.isArray(keys) ? keys : [];
+    adminPendingKeys = Array.isArray(keys) ? keys : [];
     render();
   }
 
   async function load() {
-    $('all-devices-err').hidden = true;
+    const me = getMe();
+    if (!me || !me.is_admin) {
+      render();
+      return;
+    }
+    if ($('devices-err')) $('devices-err').hidden = true;
     const [ds, keys] = await Promise.all([
       api('GET', '/admin/devices'),
       api('GET', '/admin/device-keys').catch(() => []),
     ]);
-    cached = Array.isArray(ds) ? ds : [];
-    cachedPendingKeys = Array.isArray(keys) ? keys : [];
+    adminDevices = Array.isArray(ds) ? ds : [];
+    adminPendingKeys = Array.isArray(keys) ? keys : [];
+    adminLoaded = true;
     render();
-    onLoaded(cached);
+    if (onLoaded) onLoaded(adminDevices);
   }
 
-  $('all-devices-q').oninput = () => {
-    const raw = $('all-devices-q').value.trim().toLowerCase();
-    if ([...raw].length > 64) {
-      showErrorIn(doc, 'all-devices-err', new Error('Filter query is too long (max 64 characters).'));
-      return;
-    }
-    $('all-devices-err').hidden = true;
-    filter.q = raw;
-    render();
-  };
-  $('all-devices-kind').addEventListener('click', ev => {
-    const btn = ev.target.closest('button[data-kind]');
-    if (!btn) return;
-    filter.kind = btn.dataset.kind;
-    $('all-devices-kind').querySelectorAll('button[data-kind]').forEach(b => {
-      const active = b === btn;
-      b.classList.toggle('active', active);
-      b.setAttribute('aria-pressed', String(active));
+  if ($('devices-q')) {
+    $('devices-q').oninput = () => {
+      const raw = $('devices-q').value.trim().toLowerCase();
+      if ([...raw].length > 64) {
+        showErrorIn(doc, 'devices-err', new Error('Filter query is too long (max 64 characters).'));
+        return;
+      }
+      if ($('devices-err')) $('devices-err').hidden = true;
+      filter.q = raw;
+      render();
+    };
+  }
+  if ($('devices-filter')) {
+    $('devices-filter').addEventListener('click', ev => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-scope]') : null;
+      if (!btn) return;
+      filter.scope = btn.dataset.scope;
+      $('devices-filter').querySelectorAll('button[data-scope]').forEach(b => {
+        const active = b === btn;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      render();
     });
-    render();
-  });
-  $('all-devices-refresh').onclick = () => load().catch(e => showErrorIn(doc, 'all-devices-err', e));
+  }
+  if ($('devices-refresh')) {
+    $('devices-refresh').onclick = () => load().catch(e => showErrorIn(doc, 'devices-err', e));
+  }
 
-  return { load, loadPendingKeys, render, getCached: () => cached, getPendingKeys: () => cachedPendingKeys };
+  return {
+    load,
+    loadPendingKeys,
+    render,
+    setScope(scope) {
+      filter.scope = scope;
+      if ($('devices-filter') && $('devices-filter').querySelectorAll) {
+        $('devices-filter').querySelectorAll('button[data-scope]').forEach(b => {
+          const active = b.dataset.scope === scope;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', String(active));
+        });
+      }
+      render();
+    },
+    getCached: () => adminDevices,
+    getPendingKeys: () => adminPendingKeys,
+  };
 }

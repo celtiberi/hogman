@@ -10,17 +10,19 @@ import (
 // ------------------------------------------------------------ device keys --
 
 type DeviceKey struct {
-	ID         int64
-	MemberID   int64
-	Member     string
-	MemberRole string
-	Kind       string
-	HSKeyID    string
-	CreatedAt  int64
-	ExpiresAt  int64
-	UsedAt     *int64
-	RevokedAt  *int64
-	BypassCap  bool
+	ID             int64
+	MemberID       int64
+	Member         string
+	MemberRole     string
+	Kind           string
+	HSKeyID        string
+	CreatedAt      int64
+	ExpiresAt      int64
+	UsedAt         *int64
+	RevokedAt      *int64
+	BypassCap      bool
+	CodeHash       string
+	CodeRedeemedAt *int64
 }
 
 func (s *Store) InsertDeviceKey(k *DeviceKey) error {
@@ -102,8 +104,12 @@ func (s *Store) InsertDeviceKeyCappedAudited(k *DeviceKey, maxDevices, maxOpenFo
 		if k.BypassCap {
 			bypass = 1
 		}
-		res, err := c.ExecContext(ctx, `INSERT INTO device_keys (member_id, kind, hs_key_id, created_at, expires_at, bypass_cap) VALUES (?,?,?,?,?,?)`,
-			k.MemberID, k.Kind, k.HSKeyID, ts, k.ExpiresAt, bypass)
+		var codeHash any
+		if k.CodeHash != "" {
+			codeHash = k.CodeHash
+		}
+		res, err := c.ExecContext(ctx, `INSERT INTO device_keys (member_id, kind, hs_key_id, created_at, expires_at, bypass_cap, code_hash) VALUES (?,?,?,?,?,?,?)`,
+			k.MemberID, k.Kind, k.HSKeyID, ts, k.ExpiresAt, bypass, codeHash)
 		if err != nil {
 			return err
 		}
@@ -120,7 +126,7 @@ func (s *Store) InsertDeviceKeyCappedAudited(k *DeviceKey, maxDevices, maxOpenFo
 
 func (s *Store) PendingDeviceKeys(cutoff int64) (map[string]*DeviceKey, error) {
 	rows, err := s.db.Query(`SELECT id, member_id, kind, hs_key_id, expires_at, used_at, revoked_at, bypass_cap FROM device_keys
-		WHERE used_at IS NULL AND expires_at > ?`, cutoff)
+		WHERE used_at IS NULL AND expires_at > ? AND hs_key_id NOT LIKE 'pending:%'`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +215,79 @@ func scanDeviceKey(r interface{ Scan(...any) error }) (*DeviceKey, error) {
 
 func (s *Store) DeviceKeyByID(id int64) (*DeviceKey, error) {
 	return scanDeviceKey(s.db.QueryRow(`SELECT `+deviceKeyCols+deviceKeyFrom+`WHERE dk.id = ?`, id))
+}
+
+// DeviceKeyByCodeHash looks up a device/server-share one-time code by its
+// zone-salted SHA-256 hash.
+func (s *Store) DeviceKeyByCodeHash(hash string) (*DeviceKey, error) {
+	var k DeviceKey
+	var bypass int
+	var codeHash sql.NullString
+	err := s.db.QueryRow(`SELECT `+deviceKeyCols+`, dk.code_hash, dk.code_redeemed_at`+deviceKeyFrom+`WHERE dk.code_hash = ?`, hash).
+		Scan(&k.ID, &k.MemberID, &k.Member, &k.MemberRole, &k.Kind, &k.HSKeyID, &k.CreatedAt, &k.ExpiresAt, &k.UsedAt, &k.RevokedAt, &bypass, &codeHash, &k.CodeRedeemedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	k.BypassCap = bypass != 0
+	k.CodeHash = codeHash.String
+	return &k, nil
+}
+
+// ClaimDeviceKeyCode atomically marks a short one-time device/share code as
+// redeemed in BEGIN IMMEDIATE iff it is still unredeemed, unused, unrevoked,
+// and unexpired. Returns false if another caller won or the code is closed.
+func (s *Store) ClaimDeviceKeyCode(id int64, now int64) (bool, error) {
+	var claimed bool
+	err := withImmediateTx(s.db, func(c *sql.Conn) error {
+		res, err := c.ExecContext(context.Background(), `UPDATE device_keys SET code_redeemed_at = ?
+			WHERE id = ? AND code_redeemed_at IS NULL AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+			now, id, now)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		claimed = n == 1
+		return nil
+	})
+	return claimed, err
+}
+
+// UnclaimDeviceKeyCode rolls back a pending ClaimDeviceKeyCode when Headscale
+// key creation fails before any secret leaves the server.
+func (s *Store) UnclaimDeviceKeyCode(id int64) error {
+	_, err := s.db.Exec(`UPDATE device_keys SET code_redeemed_at = NULL WHERE id = ? AND hs_key_id LIKE 'pending:%'`, id)
+	return err
+}
+
+// BindDeviceKeyHSKey attaches the newly minted Headscale pre-auth key ID and
+// short-lived expiry to a redeemed device code row and records the audit entry
+// atomically in BEGIN IMMEDIATE.
+func (s *Store) BindDeviceKeyHSKey(id int64, hsKeyID string, expiresAt int64, audit *AuditRecord) error {
+	return withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		ts := s.unixNow()
+		res, err := c.ExecContext(ctx, `UPDATE device_keys SET hs_key_id = ?, expires_at = ? WHERE id = ?`, hsKeyID, expiresAt, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrNotFound
+		}
+		if audit != nil {
+			if err := insertAuditTx(ctx, c, ts, *audit); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) queryOpenDeviceKeys(where string, args ...any) ([]*DeviceKey, error) {

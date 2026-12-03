@@ -205,3 +205,123 @@ func TestRedeemWithHandleNetworkFullDoesNotLoopAndHandleTakenHintsAddDevice(t *t
 		}
 	})
 }
+
+func TestShareCodeFlagAndOneStepDeviceCodeRedeem(t *testing.T) {
+	// 1. `hogman share <name> <target> --code <pen>/<code>` wires shareCode into rawLink + FromCode.
+	t.Run("share --code wiring and mutual exclusivity", func(t *testing.T) {
+		var gotName, gotTarget, gotRawLink string
+		var gotCode string
+		var out bytes.Buffer
+		u := &ui.UI{In: strings.NewReader(""), Out: &out, Err: &out}
+		h := cliHandlers{
+			ui:     u,
+			out:    &out,
+			errOut: &out,
+			shareStart: func(name, target, rawLink string, o options) error {
+				gotName, gotTarget, gotRawLink, gotCode = name, target, rawLink, o.shareCode
+				return nil
+			},
+		}
+		cmd := newRootCmd(h)
+		cmd.SetArgs([]string{"share", "photos", "8080", "--code", "bobo/k7m4-p9x2-q3w8"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("share --code: %v", err)
+		}
+		if gotName != "photos" || gotTarget != "8080" || gotRawLink != "bobo/k7m4-p9x2-q3w8" || gotCode != "bobo/k7m4-p9x2-q3w8" {
+			t.Fatalf("got (%q, %q, %q, %q)", gotName, gotTarget, gotRawLink, gotCode)
+		}
+
+		// --private-name with --code works too.
+		cmd2 := newRootCmd(h)
+		cmd2.SetArgs([]string{"share", "--private-name", "8080", "--code", "bobo/k7m4-p9x2-q3w8"})
+		if err := cmd2.Execute(); err != nil {
+			t.Fatalf("share --private-name --code: %v", err)
+		}
+		if gotName != "" || gotTarget != "8080" || gotRawLink != "bobo/k7m4-p9x2-q3w8" {
+			t.Fatalf("private-name got (%q, %q, %q)", gotName, gotTarget, gotRawLink)
+		}
+
+		// Mutual exclusivity with --link-stdin and positional link.
+		for _, badArgs := range [][]string{
+			{"share", "photos", "8080", "--code", "bobo/k7m4-p9x2-q3w8", "--link-stdin"},
+			{"share", "photos", "8080", "https://bobo.gate.example.com/join#s=k7m4-p9x2-q3w8", "--code", "bobo/k7m4-p9x2-q3w8"},
+		} {
+			c := newRootCmd(h)
+			c.SetArgs(badArgs)
+			if err := c.Execute(); err == nil {
+				t.Fatalf("expected error for conflicting args %v", badArgs)
+			}
+		}
+	})
+
+	// 2. `#d=` device code redeems in one step without prompting for a handle, and refuses server kind.
+	t.Run("one-step #d= device code redeem and bare pen/code probe", func(t *testing.T) {
+		var gotPurposes []string
+		var gotHandles []string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Token   string `json:"token"`
+				Handle  string `json:"handle"`
+				Purpose string `json:"purpose"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			gotPurposes = append(gotPurposes, req.Purpose)
+			gotHandles = append(gotHandles, req.Handle)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Token == "hmo_k7m4p9x2q3w8" {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(penapi.Enrolment{
+					Handle:  "alice",
+					Kind:    "personal",
+					AuthKey: "hskey-dev-1",
+				})
+				return
+			}
+			if req.Handle == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error": "choose a handle",
+					"code":  "handle_required",
+				})
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(penapi.Enrolment{
+				Handle:  req.Handle,
+				Kind:    "personal",
+				AuthKey: "hskey-pen-2",
+			})
+		}))
+		defer srv.Close()
+
+		host := strings.TrimPrefix(srv.URL, "https://")
+		var out bytes.Buffer
+		// Non-terminal UI proves #d= does not prompt for handle.
+		u := &ui.UI{In: strings.NewReader(""), Out: &out, Err: &out, IsTerminalFn: func() bool { return false }}
+		l, err := link.Parse("https://" + host + "/join#d=k7m4-p9x2-q3w8")
+		if err != nil {
+			t.Fatal(err)
+		}
+		en, err := redeemWithHandle(srv.Client(), l, "", options{}, u)
+		if err != nil || en.Handle != "alice" || en.AuthKey != "hskey-dev-1" {
+			t.Fatalf("#d= redeem: en=%+v err=%v", en, err)
+		}
+		if len(gotPurposes) != 1 || gotPurposes[0] != "personal" || gotHandles[0] != "" {
+			t.Fatalf("unexpected #d= request: purposes=%v handles=%v", gotPurposes, gotHandles)
+		}
+
+		// Bare <host>/<code> probes empty handle -> gets 400 handle_required -> prompts and succeeds.
+		u2 := &ui.UI{In: strings.NewReader("bob\n"), Out: &out, Err: &out, IsTerminalFn: func() bool { return true }}
+		l2, err := link.Parse(host + "/k7m4-p9x2-q3w9")
+		if err != nil {
+			t.Fatal(err)
+		}
+		en2, err := redeemWithHandle(srv.Client(), l2, "", options{}, u2)
+		if err != nil || en2.Handle != "bob" || en2.AuthKey != "hskey-pen-2" {
+			t.Fatalf("bare code redeem: en=%+v err=%v", en2, err)
+		}
+		if len(gotHandles) != 3 || gotHandles[1] != "" || gotHandles[2] != "bob" {
+			t.Fatalf("unexpected bare code probe sequence: handles=%v", gotHandles)
+		}
+	})
+}

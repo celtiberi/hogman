@@ -450,7 +450,9 @@ func TestPenCodeRateLimitingOfficeNATAlertOnlyPenWideAndSingleUseIsolation(t *te
 		}
 	}
 
-	// 2. Per-IP fail limit blocks attacker after 5 bad hmp_ guesses, yet hmi_ single-use invite from same IP STILL works!
+	// 2. Per-IP fail limit blocks attacker after 5 bad short-code guesses (both
+	// hmp_ pen codes and hmo_ short one-time codes share the 5/5m per-IP fail
+	// bucket per #2656), while legacy high-entropy hmi_ invites stay isolated.
 	for i := 0; i < 5; i++ {
 		rec := redeem("10.200.0.1:1234", "198.51.100.10", "hmp_000000000000", "bad")
 		if rec.Code != http.StatusForbidden {
@@ -460,8 +462,11 @@ func TestPenCodeRateLimitingOfficeNATAlertOnlyPenWideAndSingleUseIsolation(t *te
 	if rec := redeem("10.200.0.1:1234", "198.51.100.10", "hmp_"+pc.Code, "blocked"); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("6th hmp_ from blocked IP = %d want 429", rec.Code)
 	}
-	if rec := redeem("10.200.0.1:1234", "198.51.100.10", singleInv.Token, "contractor1"); rec.Code != http.StatusCreated {
-		t.Fatalf("hmi_ single-use invite was blocked by hmp_ fail bucket: %d body=%s", rec.Code, rec.Body.String())
+	if rec := redeem("10.200.0.1:1234", "198.51.100.10", singleInv.Token, "blocked-otc"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("hmo_ short one-time invite from blocked IP = %d want 429", rec.Code)
+	}
+	if rec := redeem("10.200.0.1:1234", "203.0.113.88", singleInv.Token, "contractor1"); rec.Code != http.StatusCreated {
+		t.Fatalf("hmo_ single-use invite from clean IP failed: %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 3. Pen-wide fail burst across rotating IPs triggers alert + audit ONLY and NEVER blocks valid codes.

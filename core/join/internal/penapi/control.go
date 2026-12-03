@@ -37,6 +37,7 @@ type NetworkInfo struct {
 
 type Enrolment struct {
 	Handle  string `json:"handle"`
+	Kind    string `json:"kind,omitempty"`
 	AuthKey string `json:"auth_key"`
 }
 
@@ -50,6 +51,10 @@ func (e *RedeemError) Error() string { return e.Msg }
 
 func ControlClient(caFile string) (*http.Client, error) {
 	return controlHTTPClient(caFile, "", 20*time.Second)
+}
+
+func ControlClientWithPEM(caPEM string) (*http.Client, error) {
+	return controlHTTPClient("", caPEM, 20*time.Second)
 }
 
 func controlHTTPClient(caFile, caPEM string, timeout time.Duration) (*http.Client, error) {
@@ -270,7 +275,15 @@ func FetchNetwork(c *http.Client, host string) (*NetworkInfo, error) {
 }
 
 func Redeem(c *http.Client, host, token, handle string) (*Enrolment, error) {
-	body, _ := json.Marshal(map[string]string{"token": token, "handle": handle})
+	return RedeemWithPurpose(c, host, token, handle, "")
+}
+
+func RedeemWithPurpose(c *http.Client, host, token, handle, purpose string) (*Enrolment, error) {
+	payload := map[string]string{"token": token, "handle": handle}
+	if purpose != "" {
+		payload["purpose"] = purpose
+	}
+	body, _ := json.Marshal(payload)
 	resp, err := c.Post("https://"+host+"/hogman/v1/redeem", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, link.Errorf("cannot reach the network: %v", err)

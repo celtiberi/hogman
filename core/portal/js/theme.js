@@ -4,24 +4,32 @@ export function applyWorkTheme(doc) {
   const $ = id => doc.getElementById(id);
   doc.documentElement.dataset.theme = 'work';
   doc.title = 'Portal · Hogman for Work';
-  const meta = doc.querySelector('meta[name="theme-color"]');
+  const meta = doc.querySelector && doc.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', '#14181f');
 
-  $('brand-name').textContent = 'Hogman';
-  $('brand-tag').hidden = false;
+  if ($('brand-name')) $('brand-name').textContent = 'Hogman';
+  if ($('brand-tag')) $('brand-tag').hidden = false;
+  if ($('mobile-brand-name')) $('mobile-brand-name').textContent = 'Hogman';
+  if ($('mobile-brand-tag')) $('mobile-brand-tag').hidden = false;
 
-  $('nav-herd').textContent = 'Members';
-  $('nav-host').textContent = 'Bridge';
-  $('nav-docs').href = 'https://work.hogman.network/docs/';
-  $('stat-sites-label').textContent = 'Bridges & apps';
-  $('sites-title').textContent = 'Bridges & apps';
-  $('all-devices-intro').textContent = 'Every enrolled staff workstation and bridge server across this pen. Remove a lost laptop or retired bridge at any time.';
-  $('audit-intro').textContent = 'Audit log of member onboarding, offboarding, role changes, device enrollments, and bridged services in this pen.';
-  $('status-pill-text').textContent = 'Connected to private network \u00b7 HTTPS only';
+  if ($('nav-sites-label')) $('nav-sites-label').textContent = 'Bridges & apps';
+  if ($('nav-members-label')) $('nav-members-label').textContent = 'Members';
+  if ($('nav-docs')) $('nav-docs').href = 'https://work.hogman.network/docs/';
+  if ($('sites-title')) $('sites-title').textContent = 'Bridges & apps';
+  if ($('toggle-host-btn')) $('toggle-host-btn').textContent = '+ Add a bridge or app';
+  if ($('devices-intro')) {
+    $('devices-intro').textContent = 'Every enrolled staff workstation and bridge server across this pen. Remove a lost laptop or retired bridge at any time.';
+  }
+  if ($('audit-intro')) {
+    $('audit-intro').textContent = 'Audit log of member onboarding, offboarding, role changes, device enrollments, and bridged services in this pen.';
+  }
+  if ($('status-pill-text')) $('status-pill-text').textContent = 'Connected · Private HTTPS';
 
-  $('sites-host-link').textContent = '+ Add a bridge or app \u2193';
-  $('sites-empty').textContent = 'No bridged devices or apps yet. Use Add a site or bridge below to put a LAN controller or internal web app into this pen.';
+  if ($('sites-empty')) {
+    $('sites-empty').textContent = 'No bridged devices or apps yet. Click + Add a bridge or app to put a LAN controller or internal web app into this pen.';
+  }
 
+  if ($('add-personal')) $('add-personal').textContent = '+ Add my workstation';
   if ($('device-card-title')) {
     $('device-card-title').textContent = 'Add another workstation';
   }
@@ -30,12 +38,15 @@ export function applyWorkTheme(doc) {
       doc.createTextNode('Want to bridge equipment from an on-site computer instead? Use '),
       Object.assign(doc.createElement('a'), {
         href: '#host',
-        textContent: 'Add a site or bridge',
+        textContent: 'Bridges & apps \u2192 Add a bridge or app',
       }),
-      doc.createTextNode(' above.'),
+      doc.createTextNode('.'),
     );
   }
-  $('invite-note').placeholder = 'Who is it for? (e.g. Jordan \u2014 HVAC contractor, Store North)';
+  if ($('invite-note')) {
+    $('invite-note').placeholder = 'Who is it for? (e.g. Jordan \u2014 HVAC contractor, Store North)';
+  }
+  if ($('toggle-pen-code-label')) $('toggle-pen-code-label').textContent = 'Join code';
   if ($('pen-code-title')) $('pen-code-title').textContent = 'Join code';
   if ($('pen-code-intro')) {
     $('pen-code-intro').textContent =
@@ -44,23 +55,33 @@ export function applyWorkTheme(doc) {
   if ($('pen-code-open-btn')) $('pen-code-open-btn').textContent = 'Open join code';
   if ($('pen-code-qr')) $('pen-code-qr').setAttribute('alt', 'QR code for the join code');
 
-  $('herd-title').textContent = 'Members';
-  $('herd-intro').textContent = 'Everyone with access to this pen. Suspending cuts off all their devices in ~2 seconds and is reversible. Removing ends membership permanently and retires their handle and site names.';
-  $('herd-recovery').textContent = 'Someone lost every enrolled device? There is no account recovery: issue a new invite, restore their role, then remove the old account (demote an old owner to admin first).';
+  if ($('herd-title')) $('herd-title').textContent = 'Members';
+  if ($('herd-intro')) {
+    $('herd-intro').textContent = 'Everyone with access to this pen. Suspending cuts off all their devices in ~2 seconds and is reversible. Removing ends membership permanently and retires their handle and site names.';
+  }
+  if ($('herd-recovery')) {
+    $('herd-recovery').textContent = 'Someone lost every enrolled device? There is no account recovery: issue a new invite, restore their role, then remove the old account (demote an old owner to admin first).';
+  }
 
-  $('host-title').textContent = 'Add a site or bridge';
-  $('host-guide-link').textContent = 'Bridging guide \u2192';
-  $('host-guide-link').href = 'https://work.hogman.network/docs/share.html';
-  $('host-intro').textContent = 'Bridge an existing LAN controller (plain HTTP is fine on the LAN) or an internal web app into this pen over standard HTTPS (port 443).';
-  $('host-hint-ctlog').replaceChildren(
-    doc.createTextNode('Bridged site names appear in public certificate logs (traffic stays private) \u2014 check "Use a private random name" above if you want a random hostname. A pen hides devices from the internet; it does not patch firmware.'),
-  );
+  if ($('host-title')) $('host-title').textContent = 'Add a site or bridge';
+  if ($('host-guide-link')) {
+    $('host-guide-link').textContent = 'Bridging guide \u2192';
+    $('host-guide-link').href = 'https://work.hogman.network/docs/share.html';
+  }
+  if ($('host-intro')) {
+    $('host-intro').textContent = 'Bridge an existing LAN controller (plain HTTP is fine on the LAN) or an internal web app into this pen over standard HTTPS (port 443).';
+  }
+  if ($('host-hint-ctlog')) {
+    $('host-hint-ctlog').replaceChildren(
+      doc.createTextNode('Bridged site names appear in public certificate logs (traffic stays private) \u2014 check "Use a private random name" above if you want a random hostname. A pen hides devices from the internet; it does not patch firmware.'),
+    );
+  }
 
-  $('foot-tagline').textContent = 'Hogman for Work \u00b7 Open source (AGPL-3.0)';
+  if ($('settings-plan-title')) $('settings-plan-title').textContent = 'Network & plan';
+  if ($('foot-tagline')) $('foot-tagline').textContent = 'Hogman for Work \u00b7 Open source (AGPL-3.0)';
   replaceLinks(doc, $('foot-links'), [
-    ['work.hogman.network', 'https://work.hogman.network/'],
     ['Docs', 'https://work.hogman.network/docs/'],
-    ['Bridging guide', 'https://work.hogman.network/docs/share.html'],
+    ['Bridging', 'https://work.hogman.network/docs/share.html'],
     ['Security', 'https://work.hogman.network/docs/security.html'],
     ['FAQ', 'https://work.hogman.network/docs/faq.html'],
   ], ' \u00b7 ');

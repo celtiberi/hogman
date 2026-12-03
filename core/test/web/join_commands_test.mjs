@@ -109,11 +109,11 @@ test('buildJoinCommands generates compact zsh-safe and PowerShell-safe start and
   const personalJoin = buildJoinCommands({ host: HOST, cleanLink: link, forShare: false, isWork: false });
   assert.equal(
     personalJoin.startCmd,
-    `curl -fsSL --proto '=https' --proto-redir '=https' https://${HOST}/start | HOGMAN_EXPECTED_HOST='${HOST}' sh -s -- 'k=hskey-TEST'`,
+    `curl -fsS https://${HOST}/start | sh -s -- 'k=hskey-TEST'`,
   );
   assert.equal(
     personalJoin.manualCmd,
-    `curl -fsSL --proto '=https' --proto-redir '=https' -o hogman "https://${HOST}/join/dl/hogman-$(uname -s)-$(uname -m)" && chmod +x hogman && ./hogman '${link}'`,
+    `curl -fsS -o hogman "https://${HOST}/join/dl/hogman-$(uname -s)-$(uname -m)" && chmod +x hogman && ./hogman '${link}'`,
   );
 
   const shareLink = `https://${HOST}/join#k=hskey-TEST&for=share`;
@@ -135,7 +135,7 @@ test('buildJoinCommands generates compact zsh-safe and PowerShell-safe start and
   assert.equal(customShare.ok, true);
   assert.ok(customShare.startCmd.endsWith(`'k=hskey-TEST&for=share' share photos ~/'My Photos' --note='Mom'\\''s pics'`));
   assert.ok(customShare.manualCmd.endsWith(`share photos ~/'My Photos' --note='Mom'\\''s pics' '${shareLink}'`));
-  assert.ok(customShare.winStartCmd.endsWith(`-ExpectedHost '${HOST}' 'k=hskey-TEST&for=share' 'share' 'photos' ($HOME + '\\My Photos') '--note=Mom''s pics' }`));
+  assert.ok(customShare.winStartCmd.endsWith(`'k=hskey-TEST&for=share' 'share' 'photos' ($HOME + '\\My Photos') '--note=Mom''s pics' }`));
 
   const privateShare = buildJoinCommands({
     host: HOST,
@@ -145,7 +145,7 @@ test('buildJoinCommands generates compact zsh-safe and PowerShell-safe start and
   });
   assert.equal(privateShare.ok, true);
   assert.ok(privateShare.startCmd.endsWith(`'k=hskey-TEST&for=share' share --private-name 3000 --note='Internal status'`));
-  assert.ok(privateShare.winStartCmd.endsWith(`-ExpectedHost '${HOST}' 'k=hskey-TEST&for=share' 'share' '--private-name' '3000' '--note=Internal status' }`));
+  assert.ok(privateShare.winStartCmd.endsWith(`'k=hskey-TEST&for=share' 'share' '--private-name' '3000' '--note=Internal status' }`));
 
   // Local share helper for home.<pen> #host.
   const localShare = buildLocalShareCommands({ name: 'photos', target: '~/Photos', note: 'Trips', pen: 'bobo' });
@@ -200,17 +200,17 @@ test('buildJoinCommands generates compact zsh-safe and PowerShell-safe start and
   // --link-stdin / -LinkStdin forms keep the secret key completely out of the command line.
   assert.equal(
     customShare.startStdinCmd,
-    `curl -fsSL --proto '=https' --proto-redir '=https' https://${HOST}/start | HOGMAN_EXPECTED_HOST='${HOST}' sh -s -- --link-stdin share photos ~/'My Photos' --note='Mom'\\''s pics'`,
+    `curl -fsS https://${HOST}/start | sh -s -- --link-stdin share photos ~/'My Photos' --note='Mom'\\''s pics'`,
   );
   assert.equal(
     customShare.winStartStdinCmd,
-    `$s = curl.exe -fsSL --proto '=https' --proto-redir '=https' 'https://${HOST}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -ExpectedHost '${HOST}' -LinkStdin 'share' 'photos' ($HOME + '\\My Photos') '--note=Mom''s pics' }`,
+    `$s = curl.exe -fsS 'https://${HOST}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -LinkStdin 'share' 'photos' ($HOME + '\\My Photos') '--note=Mom''s pics' }`,
   );
   assert.ok(!customShare.startStdinCmd.includes('hskey-TEST'), 'startStdinCmd must not embed secret key');
   assert.ok(!customShare.winStartStdinCmd.includes('hskey-TEST'), 'winStartStdinCmd must not embed secret key');
 
-  // Windows PowerShell commands enforce HTTPS-only curl.exe, avoid PS 5.1-incompatible '&&',
-  // and pass -ExpectedHost and quoted arguments cleanly.
+  // Windows PowerShell commands enforce no-redirect curl.exe -fsS, avoid PS 5.1-incompatible '&&',
+  // rely on baked-in host pin inside /start.ps1, and quote arguments cleanly.
   for (const cmd of [
     personalJoin.winStartCmd,
     personalJoin.winStartStdinCmd,
@@ -228,13 +228,15 @@ test('buildJoinCommands generates compact zsh-safe and PowerShell-safe start and
     privateShare.winStartStdinCmd,
     privateShare.winManualCmd,
   ]) {
-    assert.ok(cmd.includes("curl.exe -fsSL --proto '=https' --proto-redir '=https'"), `missing strict curl.exe in: ${cmd}`);
+    assert.ok(cmd.includes('curl.exe -fsS '), `missing no-redirect curl.exe -fsS in: ${cmd}`);
+    assert.ok(!cmd.includes('-fsSL'), `must not follow redirects in: ${cmd}`);
+    assert.ok(!cmd.includes('-ExpectedHost'), `host pin is baked into /start.ps1, omit -ExpectedHost in: ${cmd}`);
     assert.ok(!cmd.includes('&&'), `Windows PowerShell 5.1 does not support '&&': ${cmd}`);
   }
   assert.ok(personalJoin.winStartCmd.includes(`'https://${HOST}/start.ps1'`));
-  assert.ok(personalJoin.winStartCmd.includes(`-ExpectedHost '${HOST}' 'k=hskey-TEST'`));
-  assert.ok(personalShare.winStartCmd.endsWith(`-ExpectedHost '${HOST}' 'k=hskey-TEST&for=share' 'share' 'blog' '8080' }`));
-  assert.ok(workShare.winStartCmd.endsWith(`-ExpectedHost '${HOST}' 'k=hskey-TEST&for=share' 'share' 'cooler-1' 'http://192.168.1.40' }`));
+  assert.ok(personalJoin.winStartCmd.includes(`'k=hskey-TEST'`));
+  assert.ok(personalShare.winStartCmd.endsWith(`'k=hskey-TEST&for=share' 'share' 'blog' '8080' }`));
+  assert.ok(workShare.winStartCmd.endsWith(`'k=hskey-TEST&for=share' 'share' 'cooler-1' 'http://192.168.1.40' }`));
   assert.ok(personalJoin.winManualCmd.includes('hogman-windows-$a.exe'));
   assert.ok(personalShare.winManualCmd.includes(`.\\hogman.exe 'share' 'blog' '8080' '${shareLink}'`));
   assert.ok(workShare.winManualCmd.includes(`.\\hogman.exe 'share' 'cooler-1' 'http://192.168.1.40' '${shareLink}'`));
@@ -491,14 +493,140 @@ test('parseJoinHash and buildJoinCommands handle #c= pen codes with strict no-re
   assert.equal(cmds.ok, true);
   assert.equal(
     cmds.startCmd,
-    `curl -fsS --proto '=https' https://${HOST}/start | HOGMAN_EXPECTED_HOST='${HOST}' sh -s -- 'c=k7m4-0912-13w8'`,
+    `curl -fsS https://${HOST}/start | sh -s -- c=k7m4-0912-13w8`,
   );
   assert.ok(!cmds.startCmd.includes('-fsSL'), 'pen-code startCmd must not follow redirects');
   assert.ok(!cmds.winStartCmd.includes('-fsSL'), 'pen-code winStartCmd must not follow redirects');
-  assert.ok(cmds.winStartCmd.includes(`curl.exe -fsS --proto '=https' 'https://${HOST}/start.ps1'`));
-  assert.ok(cmds.winStartCmd.includes(`-ExpectedHost '${HOST}' 'c=k7m4-0912-13w8'`));
+  assert.ok(!cmds.startCmd.includes('HOGMAN_EXPECTED_HOST'), 'startCmd relies on baked host pin');
+  assert.ok(cmds.winStartCmd.includes(`curl.exe -fsS 'https://${HOST}/start.ps1'`));
+  assert.ok(cmds.winStartCmd.includes(`'c=k7m4-0912-13w8'`));
   assert.equal(cmds.existingCmd, '~/hogman join example/k7m4-0912-13w8');
   assert.equal(cmds.winExistingCmd, `& "$env:USERPROFILE\\hogman.exe" join 'example/k7m4-0912-13w8'`);
+});
+
+test('parseJoinHash and buildJoinCommands handle short one-time #d=, #i=, #s= codes and &fresh=1', () => {
+  const dev = parseJoinHash('#d=K7M4-O9I2-L3W8&fresh=1', HOST);
+  assert.deepEqual(dev, {
+    ok: true,
+    kind: 'device',
+    forShare: false,
+    cleanLink: `https://${HOST}/join#d=k7m4-0912-13w8`,
+    code: 'k7m4-0912-13w8',
+    shortJoin: 'example/k7m4-0912-13w8',
+    fresh: true,
+  });
+  assert.ok(!dev.cleanLink.includes('fresh=1'), 'cleanLink must strip fresh=1');
+
+  const inv = parseJoinHash('#i=k7m4-p9x2-q3w8&fresh=1', HOST);
+  assert.equal(inv.ok, true);
+  assert.equal(inv.kind, 'invite');
+  assert.equal(inv.fresh, undefined, 'fresh=1 only applies to owner device links');
+
+  const srv = parseJoinHash('#s=k7m4-p9x2-q3w8', HOST);
+  assert.deepEqual(srv, {
+    ok: true,
+    kind: 'share',
+    forShare: true,
+    cleanLink: `https://${HOST}/join#s=k7m4-p9x2-q3w8`,
+    code: 'k7m4-p9x2-q3w8',
+    shortJoin: 'example/k7m4-p9x2-q3w8',
+  });
+
+  for (const [label, hash] of [
+    ['d with for=share', 'd=k7m4-p9x2-q3w8&for=share'],
+    ['i with for=share', 'i=k7m4-p9x2-q3w8&for=share'],
+    ['d mixed with s', 'd=k7m4-p9x2-q3w8&s=k7m4-p9x2-q3w8'],
+    ['bad Crockford char u', 's=k7m4-p9x2-q3wu'],
+  ]) {
+    assert.equal(parseJoinHash(hash, HOST).ok, false, `expected failure for ${label}`);
+  }
+
+  const devCmds = buildJoinCommands({ host: HOST, cleanLink: dev.cleanLink, forShare: false });
+  assert.equal(devCmds.startCmd, `curl -fsS https://${HOST}/start | sh -s -- d=k7m4-0912-13w8`);
+  assert.equal(devCmds.existingCmd, '~/hogman join example/k7m4-0912-13w8');
+  assert.equal(devCmds.winExistingCmd, `& "$env:USERPROFILE\\hogman.exe" join 'example/k7m4-0912-13w8'`);
+
+  const srvCmds = buildJoinCommands({
+    host: HOST,
+    cleanLink: srv.cleanLink,
+    forShare: true,
+    share: { name: 'photos', target: '~/Photos', privateName: false, note: '' },
+  });
+  assert.equal(srvCmds.ok, true);
+  assert.equal(srvCmds.startCmd, `curl -fsS https://${HOST}/start | sh -s -- s=k7m4-p9x2-q3w8 share photos ~/Photos`);
+  assert.equal(srvCmds.existingCmd, '~/hogman share photos ~/Photos --code example/k7m4-p9x2-q3w8');
+  assert.equal(
+    srvCmds.winExistingCmd,
+    `& "$env:USERPROFILE\\hogman.exe" 'share' 'photos' ($HOME + '\\Photos') '--code' 'example/k7m4-p9x2-q3w8'`,
+  );
+});
+
+test('initJoinPage shows #fresh-banner for &fresh=1 owner redirects and exposes --code existing commands for #s=', async () => {
+  const { doc, elems, presets } = makeJoinDOM();
+  for (const id of [
+    'fresh-banner', 'unix-existing-box', 'cmd-existing', 'copy-existing', 'copied-existing',
+    'win-existing-box', 'win-cmd-existing', 'win-copy-existing', 'win-copied-existing',
+  ]) {
+    elems.set(id, {
+      id,
+      textContent: '',
+      hidden: id === 'fresh-banner' || id.endsWith('-existing-box'),
+      children: [],
+      onclick: null,
+      setAttribute() {},
+      replaceChildren(...nodes) {
+        this.children = nodes;
+        this.textContent = nodes.map(n => n.textContent ?? n.text ?? '').join('');
+      },
+    });
+  }
+
+  let replacedPath = null;
+  await initJoinPage({
+    doc,
+    loc: { hash: '#d=k7m4-p9x2-q3w8&fresh=1', host: HOST, pathname: '/join' },
+    nav: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)', clipboard: { writeText: async () => {} } },
+    storage: null,
+    hist: { replaceState: (_s, _t, p) => { replacedPath = p; } },
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ zone: 'example.pens.hogman.network', theme: '' }),
+    }),
+  });
+  assert.equal(replacedPath, '/join');
+  assert.equal(elems.get('fresh-banner').hidden, false);
+  assert.match(elems.get('fresh-banner').textContent, /Your pen example\.pens\.hogman\.network is ready/);
+  assert.match(elems.get('fresh-banner').textContent, /backup copy.*email/i);
+  assert.equal(elems.get('unix-existing-box').hidden, false);
+  assert.equal(elems.get('cmd-existing').textContent, '~/hogman join example/k7m4-p9x2-q3w8');
+  assert.ok(!elems.get('cmd').textContent.includes('fresh=1'));
+
+  // Now verify #s= share builder also reveals unix-existing-box with --code once valid.
+  const dom2 = makeJoinDOM();
+  for (const id of ['fresh-banner', 'unix-existing-box', 'cmd-existing', 'win-existing-box', 'win-cmd-existing']) {
+    dom2.elems.set(id, { id, textContent: '', hidden: true, onclick: null, setAttribute() {}, replaceChildren() {} });
+  }
+  await initJoinPage({
+    doc: dom2.doc,
+    loc: { hash: '#s=k7m4-p9x2-q3w8', host: HOST, pathname: '/join' },
+    nav: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)', clipboard: { writeText: async () => {} } },
+    storage: null,
+    hist: { replaceState() {} },
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ zone: 'example.pens.hogman.network', theme: '' }),
+    }),
+  });
+  assert.equal(dom2.elems.get('fresh-banner').hidden, true);
+  assert.equal(dom2.elems.get('unix-existing-box').hidden, true);
+  dom2.elems.get('share-name').value = 'photos';
+  dom2.elems.get('share-name').oninput();
+  dom2.presets[1].onclick();
+  assert.equal(dom2.elems.get('unix-existing-box').hidden, false);
+  assert.equal(dom2.elems.get('cmd-existing').textContent, '~/hogman share photos ~/Photos --code example/k7m4-p9x2-q3w8');
+  assert.equal(dom2.elems.get('cmd').textContent, `curl -fsS https://${HOST}/start | sh -s -- s=k7m4-p9x2-q3w8 share photos ~/Photos`);
 });
 
 test('initJoinPage renders mobile QR pen-code card on phones and desktop pen-code controls on desktop', async () => {

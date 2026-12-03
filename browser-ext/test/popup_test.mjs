@@ -265,3 +265,58 @@ test("only active, unpaused, valid pens render clickable home links", async () =
   const pausedLinks = collectMatching(byId["pen-list"], (e) => e.tag === "a");
   assert.equal(pausedLinks.length, 0, "paused extension must not render active pen links");
 });
+
+test("deleted pens render red deleted pill, leave hint, disabled checkbox, and never a clickable link", async () => {
+  const { doc, byId } = makeFakePopupDOM();
+  const api = {
+    runtime: {
+      async sendMessage() {
+        return {
+          state: {
+            browser: "chrome",
+            paused: false,
+            nativeError: "",
+            proxyError: "",
+            conflict: "",
+            conflictDetail: "",
+            incognitoAllowed: true,
+            missingHostPermission: false,
+            entries: [
+              {
+                zone: "gone.pens.hogman.network",
+                port: 0,
+                allowedByProfile: true,
+                squatted: false,
+                deleted: true,
+                routeStatus: "deleted",
+              },
+            ],
+          },
+        };
+      },
+    },
+    storage: { local: { async get() { return {}; }, async set() {} } },
+  };
+
+  const ctrl = createPopupController(doc, api);
+  await ctrl.load();
+
+  const links = collectMatching(byId["pen-list"], (e) => e.tag === "a");
+  assert.equal(links.length, 0, "deleted pen must never render clickable home link");
+
+  const pills = collectMatching(byId["pen-list"], (e) => e.className.includes("pill"));
+  assert.equal(pills.length, 1);
+  assert.equal(pills[0].className, "pill deleted");
+  assert.equal(pills[0].textContent, "deleted");
+
+  const spans = collectMatching(byId["pen-list"], (e) => e.tag === "span");
+  assert.ok(
+    spans.some((s) => s.textContent === "run ~/hogman leave gone.pens.hogman.network"),
+    "expected leave hint for deleted pen",
+  );
+
+  const checkboxes = collectMatching(byId["pen-list"], (e) => e.tag === "input" && e.type === "checkbox");
+  assert.equal(checkboxes.length, 1);
+  assert.equal(checkboxes[0].disabled, true);
+  assert.equal(checkboxes[0].checked, false);
+});

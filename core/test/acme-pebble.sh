@@ -386,7 +386,15 @@ retry 60 1 dc exec -T registrar registrar health >/dev/null || fail "registrar h
 dc exec -T registrar registrar member add alice >/dev/null
 dc exec -T registrar registrar member add bob >/dev/null
 issue_key() {
-  dc exec -T registrar registrar device key "$1" "$2" | awk '/^key:/ {print $2}'
+  local code purpose="personal"
+  code="$(dc exec -T registrar registrar device key "$1" "$2" | awk '/^code:/ {print $2}')"
+  [ -n "$code" ] || fail "failed minting device code for $1 ($2)"
+  if [ "$2" = "server" ]; then purpose="share"; fi
+  docker run --rm --network "${PROJECT}_acme" \
+    -v "$WORKDIR/data/edge-trust:/t:ro" nicolaka/netshoot:v0.14 \
+    curl -sf --cacert /t/root.crt -X POST "https://${ACME_PUBLIC_HOST}/hogman/v1/redeem" \
+      -H 'content-type: application/json' \
+      -d "{\"token\":\"hmo_${code}\",\"purpose\":\"$purpose\"}" | jq -r .auth_key
 }
 export ALICE_LAPTOP_KEY="$(issue_key alice personal)"
 export ALICE_SRV1_KEY="$(issue_key alice server)"

@@ -271,6 +271,15 @@ button:disabled {
 
 .callout.warn strong { color: var(--warn-strong); }
 
+.callout.ok {
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+  border-left: 3.5px solid var(--ok);
+  color: var(--ink);
+}
+
+.callout.ok strong { color: var(--ok); }
+
 /* ---------- Footer ---------- */
 .foot {
   max-width: var(--page-max);

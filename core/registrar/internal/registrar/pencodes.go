@@ -699,6 +699,7 @@ func (s *Service) redeemPenCode(ctx context.Context, rawToken, handle string) (*
 	}
 	return &Enrolment{
 		Handle:         handle,
+		Kind:           "personal",
 		Zone:           s.cfg.Zone,
 		LoginServer:    s.LoginServer(),
 		AuthKey:        hsKey.Key,

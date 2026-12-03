@@ -15,7 +15,7 @@ check() {  # check <label> <command>
   local label="$1" cmd="$2"
   # pipefail: a failure on the left of "| sh" must not be hidden by sh's
   # result; any zsh complaint on stderr also counts as a failure.
-  if out="$(zsh -fc "setopt pipefail; curl() { :; }; sh() { :; }; chmod() { :; }; $cmd" 2>&1)" && [ -z "$out" ]; then
+  if out="$(zsh -fc "setopt pipefail; curl() { :; }; sh() { :; }; chmod() { :; }; hogman() { :; }; $cmd" 2>&1)" && [ -z "$out" ]; then
     echo "ok   $label"
   else
     echo "FAIL $label: $out"; echo "     $cmd"; fail=1
@@ -35,14 +35,20 @@ const host = process.argv[1];
 const link = process.argv[2];
 const shareLink = `${link}&for=share`;
 const penCodeLink = `https://${host}/join#c=k7m4-p9x2-q3w8`;
+const devCodeLink = `https://${host}/join#d=k7m4-p9x2-q3w8`;
+const invCodeLink = `https://${host}/join#i=k7m4-p9x2-q3w8`;
+const srvCodeLink = `https://${host}/join#s=k7m4-p9x2-q3w8`;
 for (const opts of [
   { host, cleanLink: link, forShare: false, isWork: false },
   { host, cleanLink: penCodeLink, forShare: false, isWork: false },
+  { host, cleanLink: devCodeLink, forShare: false, isWork: false },
+  { host, cleanLink: invCodeLink, forShare: false, isWork: false },
+  { host, cleanLink: srvCodeLink, forShare: true, isWork: false },
   { host, cleanLink: shareLink, forShare: true, isWork: false },
   { host, cleanLink: shareLink, forShare: true, isWork: true },
   {
     host,
-    cleanLink: shareLink,
+    cleanLink: srvCodeLink,
     forShare: true,
     isWork: false,
     share: { name: "photos", target: "~/My Photos", privateName: false, note: "Mom'\''s $(trip) photos" },
@@ -55,10 +61,11 @@ for (const opts of [
     share: { name: "", target: "8080", privateName: true, note: "Private app label" },
   },
 ]) {
-  const { startCmd, startStdinCmd, manualCmd } = buildJoinCommands(opts);
+  const { startCmd, startStdinCmd, manualCmd, existingCmd } = buildJoinCommands(opts);
   console.log(startCmd);
   console.log(startStdinCmd);
   console.log(manualCmd);
+  if (existingCmd) console.log(existingCmd.replace(/^~\/hogman /, "hogman "));
 }
 ' "$host" "$link")
 if [ "$join_count" -eq 0 ]; then

@@ -50,7 +50,7 @@ under [AGPL-3.0](LICENSE) with SLSA-attested release binaries.
 Invited to a pen? Open the invite link and run the single command it shows:
 
 ```text
-$ curl -fsSL --proto '=https' --proto-redir '=https' https://<your-pen>.gate.hogman.network/start | HOGMAN_EXPECTED_HOST='<your-pen>.gate.hogman.network' sh -s -- 'https://<your-pen>.gate.hogman.network/join#t=...'
+$ curl -fsS https://<your-pen>.gate.hogman.network/start | sh -s -- i=k7m4-p9x2-q3w8
 
 • Downloading hogman for Darwin arm64 from <your-pen>.gate.hogman.network
   checked: SHA-256 matches

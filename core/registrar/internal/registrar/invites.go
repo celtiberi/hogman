@@ -2,9 +2,7 @@ package registrar
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base32"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,14 +14,6 @@ import (
 	"hogman/registrar/internal/store"
 )
 
-func newToken() string {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	return "hmi_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
-}
-
 func hashToken(t string) string {
 	sum := sha256.Sum256([]byte(t))
 	return hex.EncodeToString(sum[:])
@@ -31,8 +21,10 @@ func hashToken(t string) string {
 
 type MintedInvite struct {
 	*store.Invite
-	Token string `json:"token"`
-	URL   string `json:"url"`
+	Code      string `json:"code"`
+	ShortJoin string `json:"short_join"`
+	Token     string `json:"token"`
+	URL       string `json:"url"`
 }
 
 func cleanInviteNote(raw string) string {
@@ -98,11 +90,16 @@ func (s *Service) MintInvite(a Actor, role, note string, ttl time.Duration) (*Mi
 			return nil, conflict("too many open invites")
 		}
 	}
-	tok := newToken()
+	canonical, err := GeneratePenCode()
+	if err != nil {
+		return nil, err
+	}
+	formatted := FormatPenCode(canonical)
+	tok := OneTimeCodeTokenPrefix + canonical
 	ts := s.clock()
 	inv := &store.Invite{MintedBy: a.memberID(), Role: role, Note: note, CreatedAt: ts.Unix(), ExpiresAt: ts.Add(ttl).Unix()}
 	actorName := a.String()
-	if err := s.st.InsertInviteAudited(hashToken(tok), inv, func(id int64) store.AuditRecord {
+	if err := s.st.InsertInviteAudited(HashOneTimeCode(s.cfg.Zone, canonical), inv, func(id int64) store.AuditRecord {
 		return store.AuditRecord{
 			Actor:  actorName,
 			Action: "invite.mint",
@@ -112,7 +109,13 @@ func (s *Service) MintInvite(a Actor, role, note string, ttl time.Duration) (*Mi
 	}); err != nil {
 		return nil, err
 	}
-	return &MintedInvite{Invite: inv, Token: tok, URL: s.InviteLink(tok)}, nil
+	return &MintedInvite{
+		Invite:    inv,
+		Code:      formatted,
+		ShortJoin: s.ShortPenJoin(formatted),
+		Token:     tok,
+		URL:       s.InviteCodeLink(formatted),
+	}, nil
 }
 
 func (s *Service) RevokeInvite(a Actor, id int64) error {
@@ -144,6 +147,7 @@ func (s *Service) RevokeInvite(a Actor, id int64) error {
 
 type Enrolment struct {
 	Handle         string `json:"handle"`
+	Kind           string `json:"kind,omitempty"`
 	Zone           string `json:"zone"`
 	LoginServer    string `json:"login_server"`
 	AuthKey        string `json:"auth_key"`
@@ -151,17 +155,32 @@ type Enrolment struct {
 	Portal         string `json:"portal"`
 }
 
-// Redeem turns an invite or pen code into a membership plus a key for the first
-// device. This is the only operation reachable from the public internet.
+// Redeem turns an invite, pen code, or one-time device/share code into an
+// enrolment plus a short-lived Headscale auth key. This is the only write
+// operation reachable from the public internet.
 func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment, error) {
+	return s.RedeemWithPurpose(ctx, token, handle, "")
+}
+
+// RedeemWithPurpose behaves like Redeem and enforces an optional client
+// purpose guard ("personal" or "share") against the server-bound code role
+// BEFORE consuming single-use codes (#2656).
+func (s *Service) RedeemWithPurpose(ctx context.Context, token, handle, purpose string) (*Enrolment, error) {
 	tok := strings.TrimSpace(token)
-	if strings.HasPrefix(tok, PenCodeTokenPrefix) {
-		return s.redeemPenCode(ctx, tok, handle)
+	purpose = strings.ToLower(strings.TrimSpace(purpose))
+	if purpose != "" && purpose != "personal" && purpose != "share" {
+		return nil, bad("invalid purpose %q", purpose)
+	}
+	if strings.HasPrefix(tok, OneTimeCodeTokenPrefix) || strings.HasPrefix(tok, PenCodeTokenPrefix) {
+		return s.redeemShortCode(ctx, tok, handle, purpose)
 	}
 	if !strings.HasPrefix(tok, "hmi_") {
 		return nil, invalidToken()
 	}
-	hash := hashToken(tok)
+	return s.redeemInviteByHash(ctx, hashToken(tok), handle, purpose)
+}
+
+func (s *Service) redeemInviteByHash(ctx context.Context, hash, handle, purpose string) (*Enrolment, error) {
 	inv, err := s.st.InviteByHash(hash)
 	if errors.Is(err, ErrNotFound) {
 		return nil, invalidToken()
@@ -170,6 +189,12 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 	}
 	if st := inv.StateAt(s.clock().Unix()); st != "open" {
 		return nil, forbidden("invite %s", st)
+	}
+	if purpose == "share" {
+		return nil, forbiddenCode("wrong_code_kind", "this is a member invite code, not a server share code")
+	}
+	if strings.TrimSpace(handle) == "" {
+		return nil, badCode("handle_required", "choose a handle to join this pen")
 	}
 
 	s.mu.Lock()
@@ -257,7 +282,7 @@ func (s *Service) Redeem(ctx context.Context, token, handle string) (*Enrolment,
 		return nil, err
 	}
 	return &Enrolment{
-		Handle: handle, Zone: s.cfg.Zone, LoginServer: s.LoginServer(),
+		Handle: handle, Kind: "personal", Zone: s.cfg.Zone, LoginServer: s.LoginServer(),
 		AuthKey: issued.Key, AuthKeyExpires: issued.ExpiresAt,
 		Portal: "https://home." + s.cfg.Zone,
 	}, nil

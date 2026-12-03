@@ -62,7 +62,7 @@ check "bob can't use the admin API"   expect 403 bob-tools GET /api/admin/member
 check "alice (admin) can"             expect 200 alice-laptop-tools GET /api/admin/members
 page_invite() {  # an invite made from the home page comes with its link and QR code
   api alice-laptop-tools POST /api/invites '{"note":"from the page"}' \
-    | jq -e --arg h "$PUBLIC_HOST" '(.url | startswith("https://\($h)/join#t=")) and (.qr_svg | startswith("<svg"))'
+    | jq -e --arg h "$PUBLIC_HOST" '(.url | startswith("https://\($h)/join#i=")) and (.qr_svg | startswith("<svg"))'
 }
 check "alice (admin) makes an invite from the home page" page_invite
 invite_open()  { match 'open.*from the page' $H invite list; }

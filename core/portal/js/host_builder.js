@@ -55,6 +55,9 @@ export function createHostBuilderSection({
   const freshCmdBtn = $('host-fresh-cmd');
   const copiedEl = $('host-copied');
   const linkExpiresEl = $('host-link-expires');
+  const existingBoxEl = $('host-existing-box');
+  const existingCmdEl = $('host-existing-cmd');
+  const copyExistingBtn = $('host-copy-existing');
   const stdinRowEl = $('host-stdin-row');
   const stdinEl = $('host-stdin');
   const stdinLinkWrapEl = $('host-stdin-link-wrap');
@@ -78,6 +81,7 @@ export function createHostBuilderSection({
   let linkTimer = null;
   let minting = false;
   let currentCmd = '';
+  let currentExistingCmd = '';
   let commandReady = false;
   let lastFieldsValid = false;
   let expiredNotice = false;
@@ -261,6 +265,8 @@ export function createHostBuilderSection({
       if (cmdLeadEl) cmdLeadEl.hidden = true;
       if (freshCmdBtn) freshCmdBtn.hidden = true;
       if (linkExpiresEl) linkExpiresEl.hidden = true;
+      if (existingBoxEl) existingBoxEl.hidden = true;
+      currentExistingCmd = '';
       if (stdinRowEl) stdinRowEl.hidden = true;
       if (stdinLinkWrapEl) stdinLinkWrapEl.hidden = true;
       if (browserDetailsEl) browserDetailsEl.hidden = true;
@@ -303,6 +309,8 @@ export function createHostBuilderSection({
           }
         }
         if (keyWarnEl) keyWarnEl.hidden = true;
+        if (existingBoxEl) existingBoxEl.hidden = true;
+        currentExistingCmd = '';
         if (stdinRowEl) stdinRowEl.hidden = true;
         if (stdinLinkWrapEl) stdinLinkWrapEl.hidden = true;
         if (browserDetailsEl) browserDetailsEl.hidden = true;
@@ -341,10 +349,12 @@ export function createHostBuilderSection({
 
         if (!fieldsValid) {
           currentCmd = '';
+          currentExistingCmd = '';
           commandReady = false;
           cmdEl.textContent = privateName
             ? 'Fix the target above to build the command for that computer.'
             : 'Fix the site name and target above to build the command for that computer.';
+          if (existingBoxEl) existingBoxEl.hidden = true;
           if (stdinLinkWrapEl) stdinLinkWrapEl.hidden = true;
           if (keyWarnEl) keyWarnEl.hidden = true;
         } else {
@@ -358,11 +368,18 @@ export function createHostBuilderSection({
           if (remoteBuilt.ok) {
             if (useStdin) {
               currentCmd = os === 'win' ? remoteBuilt.winStartStdinCmd : remoteBuilt.startStdinCmd;
+              currentExistingCmd = '';
             } else {
               currentCmd = os === 'win' ? remoteBuilt.winStartCmd : remoteBuilt.startCmd;
+              currentExistingCmd = (os === 'win' ? remoteBuilt.winExistingCmd : remoteBuilt.existingCmd) || '';
             }
             commandReady = true;
             cmdEl.textContent = currentCmd;
+            if (existingBoxEl) {
+              existingBoxEl.hidden = !currentExistingCmd;
+              if (existingCmdEl) existingCmdEl.textContent = currentExistingCmd;
+              if (copyExistingBtn) copyExistingBtn.textContent = 'Copy short command';
+            }
             if (stdinLinkWrapEl) stdinLinkWrapEl.hidden = !useStdin;
             if (keyWarnEl) {
               const expDate = formatTimestamp(remoteLink.expiresAt);
@@ -374,8 +391,10 @@ export function createHostBuilderSection({
             }
           } else {
             currentCmd = '';
+            currentExistingCmd = '';
             commandReady = false;
             cmdEl.textContent = 'Fix the highlighted fields above to build the command.';
+            if (existingBoxEl) existingBoxEl.hidden = true;
             if (stdinLinkWrapEl) stdinLinkWrapEl.hidden = true;
             if (keyWarnEl) keyWarnEl.hidden = true;
           }
@@ -509,6 +528,13 @@ export function createHostBuilderSection({
       } catch (_) {
         if (copiedEl) copiedEl.textContent = 'Copy failed \u2014 select the command above.';
       }
+    };
+  }
+
+  if (copyExistingBtn) {
+    copyExistingBtn.onclick = () => {
+      if (!currentExistingCmd) return;
+      return copyToClipboard(currentExistingCmd, copyExistingBtn, clipboard);
     };
   }
 

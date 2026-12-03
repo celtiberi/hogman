@@ -375,4 +375,70 @@ sys.exit(proc.wait())
 			}
 		}
 	}
+
+	// 11. Baked HOGMAN_BAKED_HOST (as served by registrar GET /start) pins the host
+	// without requiring HOGMAN_EXPECTED_HOST, expands d=/s=/i=/c= short codes,
+	// strips &fresh=1, and rejects mismatched HOGMAN_EXPECTED_HOST or cross-host links.
+	{
+		rawStart, err := os.ReadFile(scriptPath)
+		if err != nil {
+			t.Fatalf("read start.sh: %v", err)
+		}
+		bakedSrc := strings.Replace(string(rawStart), `HOGMAN_BAKED_HOST=""`, `HOGMAN_BAKED_HOST="pen2.gate.example.com"`, 1)
+		if bakedSrc == string(rawStart) {
+			t.Fatal("start.sh missing HOGMAN_BAKED_HOST=\"\" placeholder")
+		}
+		bakedScript := filepath.Join(tmp, "start-baked.sh")
+		if err := os.WriteFile(bakedScript, []byte(bakedSrc), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runBaked := func(extraEnv []string, args ...string) (string, string, error) {
+			curlLog := filepath.Join(homeFresh, "curl-baked.log")
+			_ = os.Remove(curlLog)
+			cmd := exec.Command("/bin/sh", append([]string{bakedScript}, args...)...)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			cmd.Env = append(os.Environ(),
+				"HOME="+homeFresh,
+				"XDG_CONFIG_HOME="+filepath.Join(homeFresh, ".config"),
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"FAKE_DL_DIR="+dlDir,
+				"FAKE_CURL_LOG="+curlLog,
+			)
+			cmd.Env = append(cmd.Env, extraEnv...)
+			out, err := cmd.CombinedOutput()
+			logged, _ := os.ReadFile(curlLog)
+			return string(out), string(logged), err
+		}
+
+		// 11a. d=, i=, s= expand against HOGMAN_BAKED_HOST with zero env vars.
+		for _, tc := range []struct {
+			args     []string
+			wantArgs string
+		}{
+			{[]string{"d=K7M4-O9I2-L3W8"}, "FAKE_HOGMAN_ARGS:https://pen2.gate.example.com/join#d=k7m4-0912-13w8"},
+			{[]string{"i=k7m4-p9x2-q3w8"}, "FAKE_HOGMAN_ARGS:https://pen2.gate.example.com/join#i=k7m4-p9x2-q3w8"},
+			{[]string{"s=k7m4-p9x2-q3w8", "share", "photos", "8080"}, "FAKE_HOGMAN_ARGS:share photos 8080 https://pen2.gate.example.com/join#s=k7m4-p9x2-q3w8"},
+			{[]string{"https://pen2.gate.example.com/join#d=k7m4-p9x2-q3w8&fresh=1"}, "FAKE_HOGMAN_ARGS:https://pen2.gate.example.com/join#d=k7m4-p9x2-q3w8"},
+		} {
+			out, curlLog, err := runBaked(nil, tc.args...)
+			if err != nil || !strings.Contains(out, tc.wantArgs) {
+				t.Fatalf("case 11a (%v) failed: err=%v out=%s", tc.args, err, out)
+			}
+			if !strings.Contains(curlLog, "https://pen2.gate.example.com/join/dl/SHA256SUMS") {
+				t.Fatalf("case 11a (%v) wrong download host: %s", tc.args, curlLog)
+			}
+		}
+
+		// 11b. Mismatched HOGMAN_EXPECTED_HOST against HOGMAN_BAKED_HOST fails before curl.
+		out, curlLog, err := runBaked([]string{"HOGMAN_EXPECTED_HOST=evil.example.com"}, "d=k7m4-p9x2-q3w8")
+		if err == nil || !strings.Contains(out, "refusing: script is pinned to pen2.gate.example.com") || curlLog != "" {
+			t.Fatalf("case 11b (baked/expected conflict) must refuse before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+		}
+
+		// 11c. Cross-host link against HOGMAN_BAKED_HOST fails before curl.
+		out, curlLog, err = runBaked(nil, "https://evil.example.com/join#d=k7m4-p9x2-q3w8")
+		if err == nil || !strings.Contains(out, "refusing link for evil.example.com") || curlLog != "" {
+			t.Fatalf("case 11c (cross-host link on baked script) must refuse before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
+		}
+	}
 }
