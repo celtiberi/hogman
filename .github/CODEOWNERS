@@ -1,0 +1,6 @@
+# Require maintainer (@celtiberi) approval via "Require review from Code Owners"
+# in the protect-main ruleset (D-65 condition 1).
+/.github/                 @celtiberi
+/deploy/release.sh        @celtiberi
+/core/join-page/start.sh  @celtiberi
+/core/join-page/start.ps1 @celtiberi

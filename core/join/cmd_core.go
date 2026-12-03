@@ -122,6 +122,32 @@ func newDoctorCmd(h cliHandlers, o *options) *cobra.Command {
 	return cmd
 }
 
+func newStartCmd(h cliHandlers, o *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "start [pen]",
+		Short: "Start stopped pen agent(s) on this computer",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return h.start(args, *o)
+		},
+	}
+	cmd.Flags().BoolVar(&o.noService, "no-service", false, "start in the background without registering a login item")
+	return cmd
+}
+
+func newRestartCmd(h cliHandlers, o *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "restart [pen]",
+		Short: "Restart pen agent(s) on this computer",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return h.restart(args, *o)
+		},
+	}
+	cmd.Flags().BoolVar(&o.noService, "no-service", false, "restart in the background without registering a login item")
+	return cmd
+}
+
 func newBrowserSetupCmd(h cliHandlers, o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "browser-setup",

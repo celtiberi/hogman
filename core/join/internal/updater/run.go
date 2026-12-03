@@ -80,6 +80,16 @@ func Run(args []string, o Options, u *ui.UI) error {
 	if !st.anyUpdate() {
 		u.Say("\n✓ %s is already up to date (%s).", o.binaryName(), wantHex)
 		ReportNonActivePenStatuses(plan, statuses, o, u)
+		for i := range plan.Pens {
+			p := &plan.Pens[i]
+			if p.Cfg == nil || AgentRunning(p.Dir, p.Cfg) {
+				continue
+			}
+			if stVal, ok := statuses[p.Zone]; ok && stVal.Kind != penapi.PenStatusActive {
+				continue
+			}
+			u.Note("%s: stopped — run '%s start %s' to start it", p.Zone, o.binaryName(), p.Zone)
+		}
 		if !o.DryRun {
 			WarnMissingSystemProxyServices(state.LoadInstalledPenConfigs(configBase), u)
 		}

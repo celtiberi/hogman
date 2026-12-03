@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -212,5 +213,100 @@ func TestCLIDeviceKeysJSONI75(t *testing.T) {
 	}
 	if !strings.Contains(tblOut, "ID") || !strings.Contains(tblOut, "alice") || !strings.Contains(tblOut, "personal") {
 		t.Fatalf("unexpected device keys table:\n%s", tblOut)
+	}
+}
+
+// TestCLIDeviceCancel verifies `registrar device cancel <id>` (#2678):
+// revokes an open key in Headscale + SQLite, writes an audit entry, prints no
+// secret, rejects already-cancelled/unknown/invalid IDs and extra flags.
+func TestCLIDeviceCancel(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	cliActor := registrar.Actor{CLI: true}
+	if _, err := e.svc.AddMember(ctx, cliActor, "alice", "owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	mintOut, err := captureStdout(t, func() error {
+		return cli(ctx, e.svc, []string{"device", "key", "alice", "server"})
+	})
+	if err != nil {
+		t.Fatalf("device key alice server: %v", err)
+	}
+	var rawKey, printedID string
+	for _, line := range strings.Split(mintOut, "\n") {
+		if after, ok := strings.CutPrefix(line, "id:"); ok {
+			printedID = strings.TrimSpace(after)
+		}
+		if after, ok := strings.CutPrefix(line, "key:"); ok {
+			rawKey = strings.TrimSpace(after)
+		}
+	}
+	if rawKey == "" || printedID == "" {
+		t.Fatalf("expected id: and key: lines from device key, got:\n%s", mintOut)
+	}
+	keys, err := e.svc.ListAdminOpenDeviceKeys(cliActor)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("open keys = %+v, err=%v", keys, err)
+	}
+	idStr := fmt.Sprintf("%d", keys[0].ID)
+	if printedID != idStr {
+		t.Fatalf("device key printed id=%q, want %q", printedID, idStr)
+	}
+
+	if isReadOnlyCLI([]string{"device", "cancel", idStr}) {
+		t.Fatal("device cancel must not be classified as read-only CLI")
+	}
+
+	out, err := captureStdout(t, func() error {
+		return cli(ctx, e.svc, []string{"device", "cancel", idStr})
+	})
+	if err != nil {
+		t.Fatalf("device cancel %s: %v", idStr, err)
+	}
+	if strings.Contains(out, rawKey) {
+		t.Fatalf("device cancel leaked raw key secret: %s", out)
+	}
+	if strings.TrimSpace(out) != "cancelled device key "+idStr {
+		t.Fatalf("device cancel output = %q, want %q", strings.TrimSpace(out), "cancelled device key "+idStr)
+	}
+
+	// Open keys list is now empty.
+	after, err := e.svc.ListAdminOpenDeviceKeys(cliActor)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("open keys after cancel = %+v, err=%v (want empty)", after, err)
+	}
+
+	// Audit log contains device.key_revoke without any raw secret.
+	entries, err := e.svc.ListAuditLog(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundAudit := false
+	for _, entry := range entries {
+		if strings.Contains(entry.Target, rawKey) || strings.Contains(entry.Detail, rawKey) {
+			t.Fatalf("audit entry leaked raw key secret: %+v", entry)
+		}
+		if entry.Action == "device.key_revoke" && entry.Target == "alice/server#"+idStr {
+			foundAudit = true
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("missing device.key_revoke audit entry for alice/server#%s: %+v", idStr, entries)
+	}
+
+	// Second cancel fails (already cancelled), and invalid args/flags fail closed.
+	for _, badArgs := range [][]string{
+		{"device", "cancel", idStr},
+		{"device", "cancel"},
+		{"device", "cancel", "0"},
+		{"device", "cancel", "-1"},
+		{"device", "cancel", "abc"},
+		{"device", "cancel", idStr, "extra"},
+		{"device", "cancel", idStr, "--json"},
+	} {
+		if err := cli(ctx, e.svc, badArgs); err == nil {
+			t.Errorf("cli(%v) succeeded, want error", badArgs)
+		}
 	}
 }
