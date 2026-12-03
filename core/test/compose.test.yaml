@@ -3,7 +3,7 @@
 # They cannot reach the core services except through the mesh.
 
 x-device: &device
-  image: tailscale/tailscale:v1.104.7
+  image: tailscale/tailscale:v1.106.3@sha256:c5566a976f36ba480daa74c8cb059eba6004e902c9998c08ab876a643ce050b4
   cap_add: [NET_ADMIN, NET_RAW]
   devices: [/dev/net/tun:/dev/net/tun]
   networks: [outside]
@@ -26,7 +26,7 @@ x-acme-env: &acme-env
   HOGMAN_ACME_PROPAGATION_TIMEOUT: 30s
 
 x-fresh-computer: &fresh-computer
-  image: tailscale/tailscale:v1.104.7
+  image: tailscale/tailscale:v1.106.3@sha256:c5566a976f36ba480daa74c8cb059eba6004e902c9998c08ab876a643ce050b4
   cap_add: [NET_ADMIN, NET_RAW]
   devices: [/dev/net/tun:/dev/net/tun]
   networks: [outside]

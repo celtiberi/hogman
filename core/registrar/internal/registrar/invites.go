@@ -99,7 +99,7 @@ func (s *Service) MintInvite(a Actor, role, note string, ttl time.Duration) (*Mi
 	ts := s.clock()
 	inv := &store.Invite{MintedBy: a.memberID(), Role: role, Note: note, CreatedAt: ts.Unix(), ExpiresAt: ts.Add(ttl).Unix()}
 	actorName := a.String()
-	if err := s.st.InsertInviteAudited(HashOneTimeCode(s.cfg.Zone, canonical), inv, func(id int64) store.AuditRecord {
+	if err := s.st.InsertInviteAudited(s.HashOneTimeCode(canonical), inv, func(id int64) store.AuditRecord {
 		return store.AuditRecord{
 			Actor:  actorName,
 			Action: "invite.mint",

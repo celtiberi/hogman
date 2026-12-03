@@ -145,8 +145,13 @@ func TestOneTimeCodesRoleIsolationAtomicSingleUseHashAtRestAndLegacyCompat(t *te
 	if err := e.st.DB().QueryRow(`SELECT code_hash FROM device_keys WHERE id = ?`, srvCode.ID).Scan(&storedHash); err != nil {
 		t.Fatal(err)
 	}
-	if storedHash == canonSrv || storedHash == srvCode.Code || storedHash != registrar.HashOneTimeCode("bobo.pens.example.test", canonSrv) {
-		t.Fatalf("device_keys.code_hash must store zone-salted SHA-256 only, got %q", storedHash)
+	if storedHash == canonSrv || storedHash == srvCode.Code || storedHash != e.svc.HashOneTimeCode(canonSrv) {
+		t.Fatalf("device_keys.code_hash must store per-pen keyed HMAC-SHA256 only, got %q", storedHash)
+	}
+	// Verify stored digest is NOT plain unkeyed zone-salted SHA-256.
+	unkeyed := sha256.Sum256([]byte("hogman-otc-v1:bobo.pens.example.test\x00" + canonSrv))
+	if storedHash == hex.EncodeToString(unkeyed[:]) {
+		t.Fatalf("device_keys.code_hash unexpectedly matched unkeyed SHA-256")
 	}
 
 	redeemHTTP := func(ip, token, handle, purpose string) *httptest.ResponseRecorder {
@@ -271,5 +276,64 @@ func TestOneTimeCodesRoleIsolationAtomicSingleUseHashAtRestAndLegacyCompat(t *te
 	}
 	if rr := redeemHTTP("203.0.113.14", legacyTok, "dave", "personal"); rr.Code != http.StatusCreated {
 		t.Fatalf("legacy hmi_ invite redeem = %d body=%s, want 201", rr.Code, rr.Body.String())
+	}
+}
+
+func TestCodeHMACKeyPersistenceReadOnlyAndDomainSeparation(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "code_hmac.key")
+
+	// 1. LoadOrCreateCodeHMACKey creates a 0600 32-byte hex key on first use
+	//    and returns the exact same bytes on subsequent loads.
+	k1, err := registrar.LoadOrCreateCodeHMACKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateCodeHMACKey(create): %v", err)
+	}
+	if len(k1) != registrar.CodeHMACKeyBytes {
+		t.Fatalf("key len = %d, want %d", len(k1), registrar.CodeHMACKeyBytes)
+	}
+	fi, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("code_hmac.key mode = %o, want 0600", fi.Mode().Perm())
+	}
+	k2, err := registrar.LoadOrCreateCodeHMACKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateCodeHMACKey(reload): %v", err)
+	}
+	if hex.EncodeToString(k1) != hex.EncodeToString(k2) {
+		t.Fatalf("reloaded key differed from created key")
+	}
+
+	// 2. Domain separation: same key + zone + canonical code produces distinct
+	//    digests for one-time codes vs reusable pen codes.
+	otc := registrar.HashOneTimeCode(k1, "bobo.pens.example.test", "k7m4p9x2q3w8")
+	pc := registrar.HashPenCode(k1, "bobo.pens.example.test", "k7m4p9x2q3w8")
+	if otc == pc {
+		t.Fatalf("HashOneTimeCode and HashPenCode collided: %s", otc)
+	}
+
+	// 3. Read-only mode fails closed on missing, corrupt, or oversized files.
+	if _, err := registrar.LoadReadOnlyCodeHMACKey(filepath.Join(dir, "missing.key")); err == nil {
+		t.Fatal("expected missing key file to fail closed")
+	}
+	corruptPath := filepath.Join(dir, "corrupt.key")
+	if err := os.WriteFile(corruptPath, []byte("not-valid-hex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registrar.LoadReadOnlyCodeHMACKey(corruptPath); err == nil {
+		t.Fatal("expected corrupt key file to fail closed")
+	}
+	if _, err := registrar.LoadOrCreateCodeHMACKey(corruptPath); err == nil {
+		t.Fatal("LoadOrCreateCodeHMACKey must fail closed on corrupt existing file, never silently rotate")
+	}
+	oversizedPath := filepath.Join(dir, "big.key")
+	if err := os.WriteFile(oversizedPath, []byte(strings.Repeat("ab", 200)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registrar.LoadReadOnlyCodeHMACKey(oversizedPath); err == nil {
+		t.Fatal("expected oversized key file to fail closed")
 	}
 }

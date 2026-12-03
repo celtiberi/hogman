@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -67,11 +68,17 @@ func TestPenCodeCrockfordAlphabetAndCanonicalization(t *testing.T) {
 		}
 	}
 
-	// Zone-salted hash differs across pens for the same code.
-	h1 := registrar.HashPenCode("alpha.pens.example.com", "0123456789ab")
-	h2 := registrar.HashPenCode("beta.pens.example.com", "0123456789ab")
+	// Zone-salted keyed HMAC differs across pens AND across different per-pen keys.
+	k1 := bytes.Repeat([]byte{0x11}, registrar.CodeHMACKeyBytes)
+	k2 := bytes.Repeat([]byte{0x22}, registrar.CodeHMACKeyBytes)
+	h1 := registrar.HashPenCode(k1, "alpha.pens.example.com", "0123456789ab")
+	h2 := registrar.HashPenCode(k1, "beta.pens.example.com", "0123456789ab")
+	h3 := registrar.HashPenCode(k2, "alpha.pens.example.com", "0123456789ab")
 	if h1 == h2 {
 		t.Fatal("HashPenCode produced identical hash across different zones")
+	}
+	if h1 == h3 {
+		t.Fatal("HashPenCode produced identical hash across different per-pen HMAC keys")
 	}
 }
 
@@ -164,12 +171,13 @@ func TestPenCodeLifecycleRAMOnlyZeroPlaintextOnDiskAndHealthz(t *testing.T) {
 
 	// Simulate registrar restart: fresh Service on same DB sees open=true, code hidden, yet redeem still succeeds!
 	svc2, err := registrar.NewService(registrar.Config{
-		Zone:         "bobo.pens.hogman.network",
-		PublicHost:   "bobo.gate.hogman.network",
-		CoreIP:       "100.64.0.1",
-		InviteTTL:    7 * 24 * time.Hour,
-		DeviceKeyTTL: time.Hour,
-		Now:          nowFn,
+		Zone:            "bobo.pens.hogman.network",
+		PublicHost:      "bobo.gate.hogman.network",
+		CoreIP:          "100.64.0.1",
+		InviteTTL:       7 * 24 * time.Hour,
+		DeviceKeyTTL:    time.Hour,
+		CodeHMACKeyPath: filepath.Join(e.dir, "code_hmac.key"),
+		Now:             nowFn,
 	}, st, e.hsClient)
 	if err != nil {
 		t.Fatal(err)

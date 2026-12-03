@@ -235,11 +235,12 @@ func newTestEnvWithConfig(t *testing.T, tweak func(*registrar.Config)) *testEnv 
 	hs := newFakeHeadscale(t)
 	hsClient := headscale.New(hs.srv.URL, "test-key")
 	cfg := registrar.Config{
-		Zone:         "bobo.hogman",
-		PublicHost:   "hs.example.com",
-		CoreIP:       "100.64.0.1",
-		InviteTTL:    7 * 24 * time.Hour,
-		DeviceKeyTTL: time.Hour,
+		Zone:            "bobo.hogman",
+		PublicHost:      "hs.example.com",
+		CoreIP:          "100.64.0.1",
+		InviteTTL:       7 * 24 * time.Hour,
+		DeviceKeyTTL:    time.Hour,
+		CodeHMACKeyPath: filepath.Join(dir, "code_hmac.key"),
 	}
 	if tweak != nil {
 		tweak(&cfg)

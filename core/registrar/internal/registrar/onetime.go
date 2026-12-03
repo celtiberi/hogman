@@ -2,10 +2,14 @@ package registrar
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,18 +25,118 @@ const (
 	// minted when a one-time device/share code is redeemed.
 	OneTimeCodeDeviceKeyTTL = 15 * time.Minute
 	pendingCodeHSKeyPrefix  = "pending:"
+	// CodeHMACKeyBytes is the mandatory length of the per-pen HMAC secret used
+	// to key short-code digests stored in SQLite (stored outside the database so
+	// an offline SQLite leak cannot brute-force 60-bit codes).
+	CodeHMACKeyBytes = 32
 )
 
-// HashOneTimeCode computes the zone-salted SHA-256 hex digest stored at rest
-// for one-time device, server-share, and single-use invite codes. Domain
-// separated from HashPenCode ("hogman-pencode-v1:") and legacy hmi_ hashes.
-func HashOneTimeCode(zone, canonical string) string {
-	h := sha256.New()
-	h.Write([]byte("hogman-otc-v1:"))
-	h.Write([]byte(zone))
-	h.Write([]byte{0})
-	h.Write([]byte(canonical))
-	return hex.EncodeToString(h.Sum(nil))
+// LoadReadOnlyCodeHMACKey strictly loads a 32-byte hex-encoded HMAC key from a
+// regular file (<=256 bytes), failing closed if missing or malformed.
+func LoadReadOnlyCodeHMACKey(path string) ([]byte, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("missing code_hmac.key path")
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read code_hmac.key: %w", err)
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 256 {
+		return nil, errors.New("invalid code_hmac.key")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read code_hmac.key: %w", err)
+	}
+	k, derr := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if derr != nil || len(k) != CodeHMACKeyBytes {
+		return nil, errors.New("corrupt code_hmac.key")
+	}
+	return k, nil
+}
+
+// LoadOrCreateCodeHMACKey loads an existing per-pen code_hmac.key or atomically
+// generates a fresh 0600 32-byte key on first use. Corrupt existing files fail
+// closed rather than silently rotating.
+func LoadOrCreateCodeHMACKey(path string) ([]byte, error) {
+	if _, err := os.Stat(path); err == nil {
+		return LoadReadOnlyCodeHMACKey(path)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat code_hmac.key: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	key := make([]byte, CodeHMACKeyBytes)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	encoded := []byte(hex.EncodeToString(key) + "\n")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return LoadReadOnlyCodeHMACKey(path)
+		}
+		return nil, err
+	}
+	_, werr := f.Write(encoded)
+	cerr := f.Close()
+	if werr != nil {
+		_ = os.Remove(path)
+		return nil, werr
+	}
+	if cerr != nil {
+		_ = os.Remove(path)
+		return nil, cerr
+	}
+	return key, nil
+}
+
+func resolveCodeHMACKey(cfg Config) ([]byte, error) {
+	if len(cfg.CodeHMACKey) > 0 {
+		if len(cfg.CodeHMACKey) != CodeHMACKeyBytes {
+			return nil, fmt.Errorf("CodeHMACKey must be %d bytes (got %d)", CodeHMACKeyBytes, len(cfg.CodeHMACKey))
+		}
+		out := make([]byte, CodeHMACKeyBytes)
+		copy(out, cfg.CodeHMACKey)
+		return out, nil
+	}
+	if strings.TrimSpace(cfg.CodeHMACKeyPath) != "" {
+		if cfg.CodeHMACKeyReadOnly {
+			return LoadReadOnlyCodeHMACKey(cfg.CodeHMACKeyPath)
+		}
+		return LoadOrCreateCodeHMACKey(cfg.CodeHMACKeyPath)
+	}
+	key := make([]byte, CodeHMACKeyBytes)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// HashOneTimeCode computes the keyed HMAC-SHA256 hex digest stored at rest for
+// one-time device, server-share, and single-use invite codes. Domain-separated
+// from HashPenCode ("hogman-pencode-v2:") and legacy hmi_ hashes.
+func HashOneTimeCode(key []byte, zone, canonical string) string {
+	if len(key) != CodeHMACKeyBytes {
+		panic(fmt.Sprintf("HashOneTimeCode: invalid key length %d (want %d)", len(key), CodeHMACKeyBytes))
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("hogman-otc-v2:"))
+	mac.Write([]byte(zone))
+	mac.Write([]byte{0})
+	mac.Write([]byte(canonical))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// HashOneTimeCode returns the service's keyed HMAC-SHA256 digest for canonical.
+func (s *Service) HashOneTimeCode(canonical string) string {
+	return HashOneTimeCode(s.codeHMACKey, s.cfg.Zone, canonical)
+}
+
+// HashPenCode returns the service's keyed HMAC-SHA256 digest for canonical.
+func (s *Service) HashPenCode(canonical string) string {
+	return HashPenCode(s.codeHMACKey, s.cfg.Zone, canonical)
 }
 
 // DeviceCodeLink returns the fragment-only /join URL for a short one-time
@@ -57,7 +161,7 @@ func (s *Service) issueDeviceCodeCapped(m *store.Member, kind string, ttl time.D
 		return nil, err
 	}
 	formatted := FormatPenCode(canonical)
-	codeHash := HashOneTimeCode(s.cfg.Zone, canonical)
+	codeHash := s.HashOneTimeCode(canonical)
 	dk := &store.DeviceKey{
 		MemberID:  m.ID,
 		Kind:      kind,
@@ -94,7 +198,7 @@ func (s *Service) redeemShortCode(ctx context.Context, rawToken, handle, purpose
 		return nil, invalidToken()
 	}
 
-	otcHash := HashOneTimeCode(s.cfg.Zone, canonical)
+	otcHash := s.HashOneTimeCode(canonical)
 	if dk, err := s.st.DeviceKeyByCodeHash(otcHash); err == nil {
 		return s.redeemDeviceCode(ctx, dk.ID, otcHash, purpose)
 	} else if !errors.Is(err, ErrNotFound) {
@@ -107,7 +211,7 @@ func (s *Service) redeemShortCode(ctx context.Context, rawToken, handle, purpose
 		return nil, err
 	}
 
-	pcHash := HashPenCode(s.cfg.Zone, canonical)
+	pcHash := s.HashPenCode(canonical)
 	if pc, err := s.st.PenCodeByHash(pcHash); err == nil {
 		now := s.clock().Unix()
 		if !pc.IsOpenAt(now) {
