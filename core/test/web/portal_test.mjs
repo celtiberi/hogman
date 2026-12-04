@@ -16,7 +16,7 @@ import {
   relativeTime,
 } from '../../portal/js/dom.js';
 import { createHostBuilderSection } from '../../portal/js/host_builder.js';
-import { createAuditSection, createHerdSection, createPenCodeSection } from '../../portal/js/members.js';
+import { createAuditSection, createHerdSection, createPenCodeSection, formatAuditDetail } from '../../portal/js/members.js';
 import { initPortal, PORTAL_VIEWS, resolvePortalView } from '../../portal/portal.js';
 
 class FakeClassList {
@@ -1485,4 +1485,23 @@ test('pen code meta and overview banner default omitted use_count (Go omitempty 
   });
   assert.match(ov.byId['overview-pen-code-badge'].textContent, /0 of 10 used/);
   assert.doesNotMatch(ov.byId['overview-pen-code-badge'].textContent, /undefined/);
+});
+
+test('formatAuditDetail and createAuditSection format raw Unix expires_at timestamps into readable dates', async () => {
+  const formatted = formatAuditDetail('max_uses=10 expires_at=1796482843');
+  assert.ok(formatted.startsWith('max_uses=10 expires '), `unexpected formatted detail: ${formatted}`);
+  assert.doesNotMatch(formatted, /1796482843/);
+  assert.equal(formatAuditDetail('role=member'), 'role=member');
+
+  const { byId, doc } = makeFakeDoc(['audit-list', 'audit-count', 'audit-empty', 'audit-more', 'audit-refresh', 'audit-err']);
+  const audit = createAuditSection({
+    doc,
+    api: async () => [
+      { id: 1, at: 1796396400, actor: 'alice', action: 'pen_code.open', target: 'pen_code#1', detail: 'max_uses=10 expires_at=1796482843' },
+    ],
+  });
+  await audit.load();
+  const rowJSON = JSON.stringify(byId['audit-list'].children);
+  assert.ok(rowJSON.includes('max_uses=10 expires '), `expected formatted expires timestamp in row: ${rowJSON}`);
+  assert.ok(!rowJSON.includes('1796482843'), `raw Unix epoch leaked into rendered audit row: ${rowJSON}`);
 });

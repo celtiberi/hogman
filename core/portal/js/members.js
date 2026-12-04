@@ -618,6 +618,15 @@ const WORK_AUDIT_ACTION_LABELS = {
   'pen_code.brute_force_alert': 'failed join-code burst',
 };
 
+export function formatAuditDetail(detail) {
+  return String(detail || '').replace(/\b(expires_at|closed_at|paid_until|grace_until)=(\d{9,12})\b/g, (match, key, secs) => {
+    const formatted = formatTimestamp(Number(secs));
+    if (!formatted) return match;
+    const label = key === 'expires_at' ? 'expires' : key.replace(/_/g, ' ');
+    return `${label} ${formatted}`;
+  });
+}
+
 export function createAuditSection({ doc, api, getIsWork = () => false }) {
   const $ = id => doc.getElementById(id);
   let cached = [];
@@ -646,7 +655,7 @@ export function createAuditSection({ doc, api, getIsWork = () => false }) {
       head.append(el(doc, 'span', 'audit-summary', summary));
       main.append(head);
       if (a.detail) {
-        main.append(el(doc, 'div', 'muted small audit-detail', a.detail));
+        main.append(el(doc, 'div', 'muted small audit-detail', formatAuditDetail(a.detail)));
       }
       const ts = el(doc, 'span', 'muted small audit-time', a.at ? formatTimestamp(a.at) : '');
       li.append(main, ts);
