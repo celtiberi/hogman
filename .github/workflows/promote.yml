@@ -65,8 +65,9 @@ jobs:
           import json, re, sys
           want_tag, want_ver, want_image = sys.argv[1:4]
           d = json.load(sys.stdin)
-          if d.get("tagName") != want_tag:
-              sys.stderr.write(f"promote: tag mismatch (got {d.get(\"tagName\")!r}, want {want_tag!r})\n")
+          got_tag = d.get("tagName")
+          if got_tag != want_tag:
+              sys.stderr.write(f"promote: tag mismatch (got {got_tag!r}, want {want_tag!r})\n")
               sys.exit(1)
           if d.get("isDraft") is not False:
               sys.stderr.write(f"promote: refusing draft release {want_tag}\n")
