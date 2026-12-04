@@ -40,7 +40,7 @@ export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices,
     if (pcOpen) {
       const label = isWork ? 'Join code is open' : 'Pen code is open';
       pcBanner.textContent =
-        `${label} \u00b7 ${penCodeView.use_count} of ${penCodeView.max_uses} used \u00b7 Closes ${formatTimestamp(penCodeView.expires_at)} \u00b7 Manage \u2192`;
+        `${label} \u00b7 ${penCodeView.use_count || 0} of ${penCodeView.max_uses || 0} used \u00b7 Closes ${formatTimestamp(penCodeView.expires_at)} \u00b7 Manage \u2192`;
       pcBanner.hidden = false;
     } else {
       pcBanner.textContent = '';

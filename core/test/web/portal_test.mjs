@@ -1410,3 +1410,52 @@ test('copyToClipboard keeps button labels static, shows auto-dismissing toast, a
   assert.doesNotMatch(html, /id="invite-copy-code"/);
   assert.doesNotMatch(html, /id="copy-device-code"/);
 });
+
+test('pen code meta and overview banner default omitted use_count (Go omitempty 0) to 0', async () => {
+  const freshView = {
+    open: true,
+    id: 9,
+    code: 'k7m4-p9x2-q3w8',
+    short_join: 'demo/k7m4-p9x2-q3w8',
+    url: 'https://demo.gate.hogman.network/join#c=k7m4-p9x2-q3w8',
+    qr_svg: '<svg/>',
+    expires_at: 1_700_100_000,
+    max_uses: 10,
+  };
+  const penIds = [
+    'pen-code-card', 'pen-code-title', 'pen-code-badge', 'pen-code-intro',
+    'pen-code-closed', 'pen-code-closed-cap', 'pen-code-open-form', 'pen-code-ttl',
+    'pen-code-max-uses', 'pen-code-open-btn', 'pen-code-open', 'pen-code-meta',
+    'pen-code-cap-note', 'pen-code-restart-note', 'pen-code-active-wrap',
+    'pen-code-qr', 'pen-code-url', 'pen-code-copy-url', 'pen-code-copy-code',
+    'pen-code-cli', 'pen-code-copy-cli', 'pen-code-extend-btn', 'pen-code-rotate-btn',
+    'pen-code-close-btn', 'pen-code-leak', 'pen-code-leak-summary',
+    'pen-code-leak-skipped', 'pen-code-revoke-btn', 'pen-code-err',
+  ];
+  const { byId, doc } = makeFakeDoc(penIds);
+  byId['pen-code-qr'].removeAttribute = () => {};
+  const section = createPenCodeSection({
+    doc,
+    api: async () => freshView,
+    pressTwice: createPressTwice({ setTimer: () => 1, clearTimer() {} }),
+    clipboard: { writeText: async () => {} },
+    getMe: () => ({ is_admin: true, pen_code_supported: true }),
+    getIsWork: () => false,
+  });
+  await section.load();
+  assert.match(byId['pen-code-meta'].textContent, /^0 of 10 used /);
+  assert.doesNotMatch(byId['pen-code-meta'].textContent, /undefined/);
+
+  const ov = makeFakeDoc([
+    'stat-sites', 'stat-devices', 'stat-members', 'stat-members-card',
+    'nav-members-dot', 'overview-pen-code-badge', 'nav-settings-dot',
+  ]);
+  renderOverview(ov.doc, {
+    me: { is_admin: true, devices: [] },
+    cachedSites: [],
+    isWork: false,
+    penCodeView: freshView,
+  });
+  assert.match(ov.byId['overview-pen-code-badge'].textContent, /0 of 10 used/);
+  assert.doesNotMatch(ov.byId['overview-pen-code-badge'].textContent, /undefined/);
+});

@@ -153,7 +153,7 @@ export function createPenCodeSection({
     } else {
       if ($('pen-code-meta')) {
         $('pen-code-meta').textContent =
-          `${view.use_count} of ${view.max_uses} used \u00b7 Closes ${formatTimestamp(view.expires_at)}`;
+          `${view.use_count || 0} of ${view.max_uses || 0} used \u00b7 Closes ${formatTimestamp(view.expires_at)}`;
       }
       const capNote = $('pen-code-cap-note');
       if (capNote) {
