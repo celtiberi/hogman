@@ -59,66 +59,58 @@ func LoadReadOnlyCodeHMACKey(path string) ([]byte, error) {
 // generates a fresh 0600 32-byte key on first use. Corrupt existing files fail
 // closed rather than silently rotating.
 func LoadOrCreateCodeHMACKey(path string) ([]byte, error) {
-	key, _, err := loadOrCreateCodeHMACKey(path)
-	return key, err
-}
-
-func loadOrCreateCodeHMACKey(path string) (key []byte, created bool, err error) {
 	if _, err := os.Stat(path); err == nil {
-		k, lerr := LoadReadOnlyCodeHMACKey(path)
-		return k, false, lerr
+		return LoadReadOnlyCodeHMACKey(path)
 	} else if !os.IsNotExist(err) {
-		return nil, false, fmt.Errorf("stat code_hmac.key: %w", err)
+		return nil, fmt.Errorf("stat code_hmac.key: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	key = make([]byte, CodeHMACKeyBytes)
+	key := make([]byte, CodeHMACKeyBytes)
 	if _, err := rand.Read(key); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	encoded := []byte(hex.EncodeToString(key) + "\n")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
-			k, lerr := LoadReadOnlyCodeHMACKey(path)
-			return k, false, lerr
+			return LoadReadOnlyCodeHMACKey(path)
 		}
-		return nil, false, err
+		return nil, err
 	}
 	_, werr := f.Write(encoded)
 	cerr := f.Close()
 	if werr != nil {
 		_ = os.Remove(path)
-		return nil, false, werr
+		return nil, werr
 	}
 	if cerr != nil {
 		_ = os.Remove(path)
-		return nil, false, cerr
+		return nil, cerr
 	}
-	return key, true, nil
+	return key, nil
 }
 
-func resolveCodeHMACKeyWithMeta(cfg Config) ([]byte, bool, error) {
+func resolveCodeHMACKey(cfg Config) ([]byte, error) {
 	if len(cfg.CodeHMACKey) > 0 {
 		if len(cfg.CodeHMACKey) != CodeHMACKeyBytes {
-			return nil, false, fmt.Errorf("CodeHMACKey must be %d bytes (got %d)", CodeHMACKeyBytes, len(cfg.CodeHMACKey))
+			return nil, fmt.Errorf("CodeHMACKey must be %d bytes (got %d)", CodeHMACKeyBytes, len(cfg.CodeHMACKey))
 		}
 		out := make([]byte, CodeHMACKeyBytes)
 		copy(out, cfg.CodeHMACKey)
-		return out, false, nil
+		return out, nil
 	}
 	if strings.TrimSpace(cfg.CodeHMACKeyPath) != "" {
 		if cfg.CodeHMACKeyReadOnly {
-			k, err := LoadReadOnlyCodeHMACKey(cfg.CodeHMACKeyPath)
-			return k, false, err
+			return LoadReadOnlyCodeHMACKey(cfg.CodeHMACKeyPath)
 		}
-		return loadOrCreateCodeHMACKey(cfg.CodeHMACKeyPath)
+		return LoadOrCreateCodeHMACKey(cfg.CodeHMACKeyPath)
 	}
 	if cfg.AllowMissingCodeHMACKey {
-		return nil, false, nil
+		return nil, nil
 	}
-	return nil, false, errors.New("CodeHMACKey or CodeHMACKeyPath is required")
+	return nil, errors.New("CodeHMACKey or CodeHMACKeyPath is required")
 }
 
 // CodeHMACKeyID returns a non-secret 16-hex-char fingerprint of a 32-byte
@@ -142,10 +134,9 @@ func (s *Service) CodeHMACKeyID() string {
 	return CodeHMACKeyID(s.codeHMACKey)
 }
 
-// ReconcileCodeHMACKey marks any open short-code rows (invites, device_keys,
-// pen_codes) keyed under a previous or pre-HMAC key as expired/closed and
-// records the current key fingerprint in sync_state. Intended for registrar
-// serve startup (never called by read-only CLI subcommands).
+// ReconcileCodeHMACKey marks any open short-code rows (invites, device_keys
+// with code_hash, pen_codes) whose hmac_key_id does not match the active key
+// as expired/closed. Intended for registrar serve startup.
 func (s *Service) ReconcileCodeHMACKey() (store.CodeHMACReconcileResult, error) {
 	keyID := s.CodeHMACKeyID()
 	if keyID == "" || s.st == nil {
@@ -153,7 +144,7 @@ func (s *Service) ReconcileCodeHMACKey() (store.CodeHMACReconcileResult, error) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.st.ReconcileCodeHMACKey(keyID, s.codeHMACKeyCreated)
+	res, err := s.st.ReconcileCodeHMACKey(keyID)
 	if err == nil && res.PenCodesClosed > 0 {
 		s.clearActivePenCode()
 	}
@@ -162,7 +153,7 @@ func (s *Service) ReconcileCodeHMACKey() (store.CodeHMACReconcileResult, error) 
 
 // HashOneTimeCode computes the keyed HMAC-SHA256 hex digest stored at rest for
 // one-time device, server-share, and single-use invite codes. Domain-separated
-// from HashPenCode ("hogman-pencode-v2:") and legacy hmi_ hashes.
+// from HashPenCode ("hogman-pencode-v2:").
 func HashOneTimeCode(key []byte, zone, canonical string) string {
 	if len(key) != CodeHMACKeyBytes {
 		panic(fmt.Sprintf("HashOneTimeCode: invalid key length %d (want %d)", len(key), CodeHMACKeyBytes))

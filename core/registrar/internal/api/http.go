@@ -102,22 +102,18 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 		if !readJSON(w, r, &in) {
 			return
 		}
-		tok := strings.TrimSpace(in.Token)
-		isSingleUse := strings.HasPrefix(tok, "hmi_")
-		if !isSingleUse {
-			if ok, retry := failLim.Check(ipKey, now); !ok {
-				writeError(logger, w, &apiError{
-					status:     http.StatusTooManyRequests,
-					msg:        "too many failed attempts; try again shortly",
-					retryAfter: retry,
-				})
-				return
-			}
+		if ok, retry := failLim.Check(ipKey, now); !ok {
+			writeError(logger, w, &apiError{
+				status:     http.StatusTooManyRequests,
+				msg:        "too many failed attempts; try again shortly",
+				retryAfter: retry,
+			})
+			return
 		}
 		enr, err := s.RedeemWithPurpose(r.Context(), in.Token, strings.ToLower(strings.TrimSpace(in.Handle)), in.Purpose)
 		if err != nil {
 			var de *registrar.Error
-			if !isSingleUse && errors.As(err, &de) && de.InvalidToken {
+			if errors.As(err, &de) && de.InvalidToken {
 				failLim.Record(ipKey, now)
 				if ok, _ := penWideAlertLim.Allow("pen", now); !ok {
 					s.RecordPenCodeBruteForceAlert(fmt.Sprintf("%d/%s", opts.PenWideAlertLimit, opts.PenWideAlertWindow))

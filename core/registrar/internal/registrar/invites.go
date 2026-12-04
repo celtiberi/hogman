@@ -2,8 +2,6 @@ package registrar
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,11 +11,6 @@ import (
 
 	"hogman/registrar/internal/store"
 )
-
-func hashToken(t string) string {
-	sum := sha256.Sum256([]byte(t))
-	return hex.EncodeToString(sum[:])
-}
 
 type MintedInvite struct {
 	*store.Invite
@@ -174,10 +167,7 @@ func (s *Service) RedeemWithPurpose(ctx context.Context, token, handle, purpose 
 	if strings.HasPrefix(tok, OneTimeCodeTokenPrefix) || strings.HasPrefix(tok, PenCodeTokenPrefix) {
 		return s.redeemShortCode(ctx, tok, handle, purpose)
 	}
-	if !strings.HasPrefix(tok, "hmi_") {
-		return nil, invalidToken()
-	}
-	return s.redeemInviteByHash(ctx, hashToken(tok), handle, purpose)
+	return nil, invalidToken()
 }
 
 func (s *Service) redeemInviteByHash(ctx context.Context, hash, handle, purpose string) (*Enrolment, error) {

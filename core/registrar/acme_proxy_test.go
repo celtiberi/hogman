@@ -287,8 +287,8 @@ func TestPublicCertNetworkInfoAndLinks(t *testing.T) {
 	if pubInfo.CertMode != "public" {
 		t.Fatalf("CertMode = %q, want public", pubInfo.CertMode)
 	}
-	if got := pubSvc.InviteLink("tok1"); got != "https://bobo.gate.example.com/join#t=tok1" {
-		t.Fatalf("InviteLink = %q", got)
+	if got := pubSvc.InviteCodeLink("k7m4-p9x2-q3w8"); got != "https://bobo.gate.example.com/join#i=k7m4-p9x2-q3w8" {
+		t.Fatalf("InviteCodeLink = %q", got)
 	}
 	if got := pubSvc.DeviceLink("key1", "personal"); got != "https://bobo.gate.example.com/join#k=key1" {
 		t.Fatalf("personal DeviceLink = %q", got)

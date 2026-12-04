@@ -144,10 +144,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS devices_live_node ON devices(hs_node_id) WHERE
 -- on every table read by buildPolicy() (members and devices), so concurrent
 -- registrar serve and CLI mutations can never lose a pending policy push.
 CREATE TABLE IF NOT EXISTS sync_state (
-	id               INTEGER PRIMARY KEY CHECK (id = 1),
-	policy_gen       INTEGER NOT NULL DEFAULT 0,
-	applied_gen      INTEGER NOT NULL DEFAULT 0,
-	code_hmac_key_id TEXT NOT NULL DEFAULT ''
+	id          INTEGER PRIMARY KEY CHECK (id = 1),
+	policy_gen  INTEGER NOT NULL DEFAULT 0,
+	applied_gen INTEGER NOT NULL DEFAULT 0
 );
 -- A brand-new member has 0 devices and cannot change buildPolicy() output;
 -- upgraded databases drop legacy members_policy_gen_ai and update
@@ -207,7 +206,6 @@ func Open(path string) (*Store, error) {
 		{"device_keys", "hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
 		{"invites", "hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
 		{"pen_codes", "hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
-		{"sync_state", "code_hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
 		{"members", "pen_code_id", "INTEGER REFERENCES pen_codes(id)"},
 	} {
 		if err := ensureColumn(db, m.table, m.col, m.def); err != nil {
