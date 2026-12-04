@@ -177,20 +177,20 @@ type Service struct {
 
 	// RAM-only active pen code plaintext (zero plaintext ever stored on disk).
 	// Cleared with clear() on close, rotate, expiry, auto-close, and shutdown.
-	penCodeMu        sync.Mutex
+	penCodeMu          sync.Mutex
 	activePenCodeID    int64
 	activePenCode      []byte
 	codeHMACKey        []byte
 	codeHMACKeyCreated bool
 	lastBruteAlertAt   time.Time
-	serverEABLim     *ratelimit.Window[int64]
-	memberEABLim     *ratelimit.Window[int64]
-	memberTXTLim     *ratelimit.Window[int64]
-	logger           *slog.Logger
-	nowFn            func() time.Time
-	privateLabelFn   func() (string, error)
-	homeCertStatusMu sync.RWMutex
-	homeCertStatusFn func() *acme.HomeCertStatus
+	serverEABLim       *ratelimit.Window[int64]
+	memberEABLim       *ratelimit.Window[int64]
+	memberTXTLim       *ratelimit.Window[int64]
+	logger             *slog.Logger
+	nowFn              func() time.Time
+	privateLabelFn     func() (string, error)
+	homeCertStatusMu   sync.RWMutex
+	homeCertStatusFn   func() *acme.HomeCertStatus
 }
 
 func (s *Service) loggerOrDefault() *slog.Logger {
