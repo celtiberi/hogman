@@ -114,9 +114,11 @@ export function createPenCodeSection({
         if (typeof view.remaining_capacity === 'number' && view.remaining_capacity <= 0) {
           closedCap.textContent = 'This network has reached its member or device limit right now.';
           closedCap.hidden = false;
-        } else if (view.capacity_bottleneck === 'device_cap') {
+        } else if (typeof view.remaining_capacity === 'number' && view.remaining_capacity < 100) {
           const n = view.remaining_capacity;
-          closedCap.textContent = `Room for up to ${n} more join${n === 1 ? '' : 's'} right now (limited by device cap: ${view.devices_used}/${view.devices_max} devices used).`;
+          closedCap.textContent = view.capacity_bottleneck === 'device_cap'
+            ? `Room for up to ${n} more join${n === 1 ? '' : 's'} right now (limited by device cap: ${view.devices_used}/${view.devices_max} devices used).`
+            : `Room for up to ${n} more join${n === 1 ? '' : 's'} right now (limited by member cap: ${view.members_used}/${view.members_max} members used).`;
           closedCap.hidden = false;
         } else {
           closedCap.textContent = '';

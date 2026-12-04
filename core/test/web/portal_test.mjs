@@ -1505,3 +1505,80 @@ test('formatAuditDetail and createAuditSection format raw Unix expires_at timest
   assert.ok(rowJSON.includes('max_uses=10 expires '), `expected formatted expires timestamp in row: ${rowJSON}`);
   assert.ok(!rowJSON.includes('1796482843'), `raw Unix epoch leaked into rendered audit row: ${rowJSON}`);
 });
+
+test('closed pen-code card hides headroom note when remaining_capacity >= 100 and shows tight device/member caps (#2812)', async () => {
+  const penIds = [
+    'pen-code-card', 'pen-code-title', 'pen-code-badge', 'pen-code-intro',
+    'pen-code-closed', 'pen-code-closed-cap', 'pen-code-open-form', 'pen-code-ttl',
+    'pen-code-max-uses', 'pen-code-open-btn', 'pen-code-open', 'pen-code-meta',
+    'pen-code-cap-note', 'pen-code-restart-note', 'pen-code-active-wrap',
+    'pen-code-qr', 'pen-code-url', 'pen-code-copy-url', 'pen-code-extend-btn',
+    'pen-code-rotate-btn', 'pen-code-close-btn', 'pen-code-leak', 'pen-code-leak-summary',
+    'pen-code-leak-skipped', 'pen-code-revoke-btn', 'pen-code-err',
+  ];
+  const { byId, doc } = makeFakeDoc(penIds);
+  byId['pen-code-qr'].removeAttribute = () => {};
+  let mockView = null;
+  const sec = createPenCodeSection({
+    doc,
+    api: async () => mockView,
+    getMe: () => ({ is_admin: true, pen_code_supported: true }),
+    getIsWork: () => false,
+  });
+
+  // 1. 495 remaining (>= 100 max_uses input cap): stay hidden even with device_cap bottleneck!
+  mockView = {
+    open: false,
+    remaining_capacity: 495,
+    capacity_bottleneck: 'device_cap',
+    devices_used: 5,
+    devices_max: 500,
+    members_used: 3,
+    members_max: 500,
+  };
+  await sec.load();
+  assert.equal(byId['pen-code-closed-cap'].hidden, true);
+  assert.equal(byId['pen-code-closed-cap'].textContent, '');
+
+  // 2. Tight device cap (< 100): show device headroom note.
+  mockView = {
+    open: false,
+    remaining_capacity: 7,
+    capacity_bottleneck: 'device_cap',
+    devices_used: 5,
+    devices_max: 12,
+    members_used: 3,
+    members_max: 6,
+  };
+  await sec.load();
+  assert.equal(byId['pen-code-closed-cap'].hidden, false);
+  assert.match(byId['pen-code-closed-cap'].textContent, /Room for up to 7 more joins.*5\/12 devices used/);
+
+  // 3. Tight member cap (< 100): show member headroom note.
+  mockView = {
+    open: false,
+    remaining_capacity: 3,
+    capacity_bottleneck: 'member_cap',
+    devices_used: 5,
+    devices_max: 12,
+    members_used: 3,
+    members_max: 6,
+  };
+  await sec.load();
+  assert.equal(byId['pen-code-closed-cap'].hidden, false);
+  assert.match(byId['pen-code-closed-cap'].textContent, /Room for up to 3 more joins.*3\/6 members used/);
+
+  // 4. Full (remaining_capacity === 0): show full message.
+  mockView = {
+    open: false,
+    remaining_capacity: 0,
+    capacity_bottleneck: 'member_cap',
+    devices_used: 6,
+    devices_max: 12,
+    members_used: 6,
+    members_max: 6,
+  };
+  await sec.load();
+  assert.equal(byId['pen-code-closed-cap'].hidden, false);
+  assert.match(byId['pen-code-closed-cap'].textContent, /reached its member or device limit/);
+});
