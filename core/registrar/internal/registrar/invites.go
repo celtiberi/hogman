@@ -2,8 +2,6 @@ package registrar
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,11 +11,6 @@ import (
 
 	"hogman/registrar/internal/store"
 )
-
-func hashToken(t string) string {
-	sum := sha256.Sum256([]byte(t))
-	return hex.EncodeToString(sum[:])
-}
 
 type MintedInvite struct {
 	*store.Invite
@@ -97,7 +90,7 @@ func (s *Service) MintInvite(a Actor, role, note string, ttl time.Duration) (*Mi
 	formatted := FormatPenCode(canonical)
 	tok := OneTimeCodeTokenPrefix + canonical
 	ts := s.clock()
-	inv := &store.Invite{MintedBy: a.memberID(), Role: role, Note: note, CreatedAt: ts.Unix(), ExpiresAt: ts.Add(ttl).Unix()}
+	inv := &store.Invite{MintedBy: a.memberID(), Role: role, Note: note, CreatedAt: ts.Unix(), ExpiresAt: ts.Add(ttl).Unix(), HMACKeyID: s.CodeHMACKeyID()}
 	actorName := a.String()
 	if err := s.st.InsertInviteAudited(s.HashOneTimeCode(canonical), inv, func(id int64) store.AuditRecord {
 		return store.AuditRecord{
@@ -174,10 +167,7 @@ func (s *Service) RedeemWithPurpose(ctx context.Context, token, handle, purpose 
 	if strings.HasPrefix(tok, OneTimeCodeTokenPrefix) || strings.HasPrefix(tok, PenCodeTokenPrefix) {
 		return s.redeemShortCode(ctx, tok, handle, purpose)
 	}
-	if !strings.HasPrefix(tok, "hmi_") {
-		return nil, invalidToken()
-	}
-	return s.redeemInviteByHash(ctx, hashToken(tok), handle, purpose)
+	return nil, invalidToken()
 }
 
 func (s *Service) redeemInviteByHash(ctx context.Context, hash, handle, purpose string) (*Enrolment, error) {

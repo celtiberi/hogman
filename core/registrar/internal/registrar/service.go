@@ -378,15 +378,6 @@ func (s *Service) NetworkInfo() NetworkInfo {
 	}
 }
 
-// Links handed to people. The part after # never reaches any server: the
-// join page and join tool read it locally.
-//
-//	invite: https://<host>/join#t=<invite token>
-//	device: https://<host>/join#k=<device key>
-func (s *Service) InviteLink(token string) string {
-	return fmt.Sprintf("https://%s/join#t=%s", s.cfg.PublicHost, token)
-}
-
 // DeviceLink is the one-time link for a device key. A server key's link is
 // marked for=share: server links only put things in the pen with
 // `hogman share`, they don't join a whole computer (D-11).

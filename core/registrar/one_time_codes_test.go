@@ -266,7 +266,7 @@ func TestOneTimeCodesRoleIsolationAtomicSingleUseHashAtRestAndLegacyCompat(t *te
 		t.Fatalf("invite code redeem = %d body=%s, want 201", rr.Code, rr.Body.String())
 	}
 
-	// 6. Legacy in-flight hmi_ invite remains redeemable during 7-day cutover window.
+	// 6. Legacy hmi_ tokens are rejected (only HMAC-keyed hmo_/hmp_ short codes are accepted).
 	legacyTok := "hmi_legacyinflighttoken1234567890"
 	sum := sha256.Sum256([]byte(legacyTok))
 	legacyInv := &store.Invite{Role: "member", Note: "legacy", CreatedAt: now.Unix(), ExpiresAt: now.Add(24 * time.Hour).Unix()}
@@ -275,8 +275,8 @@ func TestOneTimeCodesRoleIsolationAtomicSingleUseHashAtRestAndLegacyCompat(t *te
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if rr := redeemHTTP("203.0.113.14", legacyTok, "dave", "personal"); rr.Code != http.StatusCreated {
-		t.Fatalf("legacy hmi_ invite redeem = %d body=%s, want 201", rr.Code, rr.Body.String())
+	if rr := redeemHTTP("203.0.113.14", legacyTok, "dave", "personal"); rr.Code != http.StatusForbidden {
+		t.Fatalf("legacy hmi_ invite redeem = %d body=%s, want 403", rr.Code, rr.Body.String())
 	}
 }
 
@@ -361,5 +361,140 @@ func TestCodeHMACKeyPersistenceReadOnlyAndDomainSeparation(t *testing.T) {
 		AllowMissingCodeHMACKey: true,
 	}, st, headscale.New(hs.srv.URL, "test-key")); err != nil {
 		t.Fatalf("NewService with AllowMissingCodeHMACKey: %v", err)
+	}
+}
+
+func TestCodeHMACKeyReconcileExpiresDeadCodes(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "registrar.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	hs := newFakeHeadscale(t)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	key1 := make([]byte, registrar.CodeHMACKeyBytes)
+	key2 := make([]byte, registrar.CodeHMACKeyBytes)
+	for i := range key1 {
+		key1[i] = byte(i + 1)
+		key2[i] = byte(i + 101)
+	}
+	if registrar.CodeHMACKeyID(key1) == registrar.CodeHMACKeyID(key2) || len(registrar.CodeHMACKeyID(key1)) != 16 {
+		t.Fatalf("unexpected CodeHMACKeyID: k1=%q k2=%q", registrar.CodeHMACKeyID(key1), registrar.CodeHMACKeyID(key2))
+	}
+
+	mkSvc := func(key []byte) *registrar.Service {
+		t.Helper()
+		svc, err := registrar.NewService(registrar.Config{
+			Zone:         "bobo.pens.example.test",
+			PublicHost:   "bobo.gate.example.test",
+			CoreIP:       "100.64.0.1",
+			InviteTTL:    7 * 24 * time.Hour,
+			DeviceKeyTTL: 7 * 24 * time.Hour,
+			CodeHMACKey:  key,
+			Now:          clock,
+		}, st, headscale.New(hs.srv.URL, "test-key"))
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		return svc
+	}
+
+	// Seed an owner plus untagged pre-HMAC invite/device-code/pen-code rows and a plain Headscale key.
+	svc1 := mkSvc(key1)
+	owner, err := svc1.AddMember(context.Background(), registrar.Actor{CLI: true}, "alice", "owner")
+	if err != nil {
+		t.Fatalf("AddMember(owner): %v", err)
+	}
+	preInv := &store.Invite{
+		MintedBy:  &owner.ID,
+		Role:      "member",
+		Note:      "pre-hmac invite",
+		CreatedAt: now.Unix(),
+		ExpiresAt: now.Add(7 * 24 * time.Hour).Unix(),
+	}
+	if err := st.InsertInvite(strings.Repeat("a", 64), preInv); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertDeviceKey(&store.DeviceKey{
+		MemberID:  owner.ID,
+		Kind:      "personal",
+		HSKeyID:   "pending:" + strings.Repeat("b", 64),
+		ExpiresAt: now.Add(7 * 24 * time.Hour).Unix(),
+		CodeHash:  strings.Repeat("b", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.OpenPenCode(strings.Repeat("c", 64), "", &owner.ID, now.Add(time.Hour).Unix(), 5, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	plainDK := &store.DeviceKey{
+		MemberID:  owner.ID,
+		Kind:      "personal",
+		HSKeyID:   "hs-plain-key-1",
+		ExpiresAt: now.Add(7 * 24 * time.Hour).Unix(),
+	}
+	if err := st.InsertDeviceKey(plainDK); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Startup with key1 expires all 3 untagged pre-HMAC rows while keeping plain Headscale key open.
+	rec1, err := svc1.ReconcileCodeHMACKey()
+	if err != nil {
+		t.Fatalf("ReconcileCodeHMACKey(key1): %v", err)
+	}
+	if rec1.InvitesExpired != 1 || rec1.DeviceKeysExpired != 1 || rec1.PenCodesClosed != 1 {
+		t.Fatalf("pre-hmac reconcile = %+v, want 1/1/1", rec1)
+	}
+	if gotPre, err := st.InviteByID(preInv.ID); err != nil || gotPre.StateAt(now.Unix()) != "expired" {
+		t.Fatalf("pre-hmac invite state = %v (err=%v), want expired", gotPre, err)
+	}
+	if n, err := st.CountOpenDeviceKeys(owner.ID); err != nil || n != 1 {
+		t.Fatalf("open device keys after pre-hmac reconcile = %d (err=%v), want 1 (plain Headscale key)", n, err)
+	}
+
+	// 2. Mint tagged short codes under key1; steady-state restart on key1 touches nothing.
+	inv1, err := svc1.MintInvite(registrar.Actor{Member: owner}, "member", "k1", 24*time.Hour)
+	if err != nil {
+		t.Fatalf("MintInvite(k1): %v", err)
+	}
+	dk1, err := svc1.IssueDeviceCodeRecord(context.Background(), registrar.Actor{Member: owner}, "alice", "personal", registrar.DeviceKeyOptions{})
+	if err != nil {
+		t.Fatalf("IssueDeviceCodeRecord(k1): %v", err)
+	}
+	pc1, err := svc1.OpenPenCode(registrar.Actor{Member: owner}, 24*time.Hour, 5)
+	if err != nil {
+		t.Fatalf("OpenPenCode(k1): %v", err)
+	}
+	recSame, err := svc1.ReconcileCodeHMACKey()
+	if err != nil {
+		t.Fatalf("ReconcileCodeHMACKey(same): %v", err)
+	}
+	if recSame.Total() != 0 {
+		t.Fatalf("same-key reconcile = %+v, want 0", recSame)
+	}
+
+	// 3. Rotate to key2: key1-tagged invite, short-code device key, and open pen code all expire/close.
+	now = now.Add(time.Minute)
+	svc2 := mkSvc(key2)
+	recRot, err := svc2.ReconcileCodeHMACKey()
+	if err != nil {
+		t.Fatalf("ReconcileCodeHMACKey(key2): %v", err)
+	}
+	if recRot.InvitesExpired != 1 || recRot.DeviceKeysExpired != 1 || recRot.PenCodesClosed != 1 {
+		t.Fatalf("rotation reconcile = %+v, want 1/1/1", recRot)
+	}
+	if gotInv1, err := st.InviteByID(inv1.ID); err != nil || gotInv1.StateAt(now.Unix()) != "expired" {
+		t.Fatalf("key1 invite state = %v (err=%v), want expired", gotInv1, err)
+	}
+	if gotPC1, err := st.PenCodeByID(pc1.ID); err != nil || gotPC1.ClosedAt == nil || gotPC1.CloseReason != "key_rotated" {
+		t.Fatalf("key1 pen code = %+v (err=%v), want closed key_rotated", gotPC1, err)
+	}
+	if n, err := st.CountOpenDeviceKeys(owner.ID); err != nil || n != 1 {
+		t.Fatalf("open device keys after rotation = %d (err=%v), want 1 (plain Headscale key; dk1#%d expired)", n, err, dk1.ID)
 	}
 }

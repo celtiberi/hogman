@@ -87,9 +87,6 @@ export function createDeviceLinkAdder({
     if ($('newlink')) $('newlink').hidden = true;
     if ($('add-device-card')) $('add-device-card').hidden = true;
     if ($('linktext')) $('linktext').textContent = '';
-    if ($('device-cli-wrap')) $('device-cli-wrap').hidden = true;
-    if ($('device-cli')) $('device-cli').textContent = '';
-    if ($('copy-device-code')) $('copy-device-code').hidden = true;
     if ($('qr')) setQR($('qr'), '', false);
   }
 
@@ -109,29 +106,6 @@ export function createDeviceLinkAdder({
       if ($('copy')) {
         $('copy').onclick = () => copyToClipboard(r.join_link, $('copy'), clipboard);
         $('copy').textContent = 'Copy link';
-      }
-      const shortVal = r.short_join || r.code || '';
-      if ($('copy-device-code')) {
-        if (shortVal) {
-          $('copy-device-code').hidden = false;
-          $('copy-device-code').textContent = 'Copy code';
-          $('copy-device-code').onclick = () => copyToClipboard(shortVal, $('copy-device-code'), clipboard);
-        } else {
-          $('copy-device-code').hidden = true;
-        }
-      }
-      if ($('device-cli-wrap')) {
-        if (shortVal) {
-          const cliCmd = `~/hogman join ${shortVal}`;
-          if ($('device-cli')) $('device-cli').textContent = cliCmd;
-          if ($('copy-device-cli')) {
-            $('copy-device-cli').textContent = 'Copy command';
-            $('copy-device-cli').onclick = () => copyToClipboard(cliCmd, $('copy-device-cli'), clipboard);
-          }
-          $('device-cli-wrap').hidden = false;
-        } else {
-          $('device-cli-wrap').hidden = true;
-        }
       }
       clearIntervalFn(timer);
       const tick = () => {

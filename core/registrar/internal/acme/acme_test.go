@@ -1314,3 +1314,39 @@ func TestPrecheckAbortsBeforeACMEOrderAndBackoffRulesI73(t *testing.T) {
 		t.Fatalf("CheckTXT on legacy 404 = %v, want nil", err)
 	}
 }
+
+func TestHomeCertManagerUsesP384LeafKeySource(t *testing.T) {
+	dir := t.TempDir()
+	m, err := NewHomeCertManager(HomeConfig{
+		Zone:       "p384.pens.example.test",
+		HomeTLSDir: filepath.Join(dir, "tls"),
+		StorageDir: filepath.Join(dir, "acme"),
+		PrimaryCA:  "https://acme-primary.example.test/directory",
+		FallbackCA: "https://acme-fallback.example.test/directory",
+		Backend:    &stubACMEBackend{},
+	})
+	if err != nil {
+		t.Fatalf("NewHomeCertManager: %v", err)
+	}
+	defer m.Close()
+
+	syncCfg := m.newSyncConfig(context.Background(), m.primaryCfg, m.primaryIss)
+	for name, cfg := range map[string]*certmagic.Config{
+		"primary":  m.primaryCfg,
+		"fallback": m.fallbackCfg,
+		"sync":     syncCfg,
+	} {
+		kg, ok := cfg.KeySource.(certmagic.StandardKeyGenerator)
+		if !ok || kg.KeyType != certmagic.P384 {
+			t.Fatalf("%s KeySource = %#v, want StandardKeyGenerator{KeyType: P384}", name, cfg.KeySource)
+		}
+		priv, err := cfg.KeySource.GenerateKey()
+		if err != nil {
+			t.Fatalf("%s GenerateKey: %v", name, err)
+		}
+		ecKey, ok := priv.(*ecdsa.PrivateKey)
+		if !ok || ecKey.Curve != elliptic.P384() {
+			t.Fatalf("%s generated key = %T (curve=%v), want ECDSA P-384", name, priv, ecKey)
+		}
+	}
+}

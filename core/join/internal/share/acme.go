@@ -565,9 +565,10 @@ func (m *CertManager) newManagedConfig(caURL string, withEAB bool) (*certmagic.C
 	}
 
 	cfg = certmagic.New(m.cache, certmagic.Config{
-		Storage: m.storage,
-		OnEvent: onEvent,
-		Logger:  m.logger,
+		Storage:   m.storage,
+		KeySource: certmagic.StandardKeyGenerator{KeyType: certmagic.P384},
+		OnEvent:   onEvent,
+		Logger:    m.logger,
 	})
 	tmpl := certmagic.ACMEIssuer{
 		CA:                      caURL,
@@ -609,10 +610,11 @@ func (m *CertManager) newManagedConfig(caURL string, withEAB bool) (*certmagic.C
 
 func (m *CertManager) newSyncConfig(ctx context.Context, cfg *certmagic.Config, iss *certmagic.ACMEIssuer) *certmagic.Config {
 	return certmagic.New(m.cache, certmagic.Config{
-		Storage: m.storage,
-		OnEvent: cfg.OnEvent,
-		Logger:  m.logger,
-		Issuers: []certmagic.Issuer{syncIssuer(ctx, m.storage, iss)},
+		Storage:   m.storage,
+		KeySource: certmagic.StandardKeyGenerator{KeyType: certmagic.P384},
+		OnEvent:   cfg.OnEvent,
+		Logger:    m.logger,
+		Issuers:   []certmagic.Issuer{syncIssuer(ctx, m.storage, iss)},
 	})
 }
 

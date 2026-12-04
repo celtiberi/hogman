@@ -51,16 +51,6 @@ export function createInvitesSection({ doc, api, pressTwice, clipboard, getMe })
       $('invite-exp').textContent = `Works once, until ${formatTimestamp(r.expires_at)}.`;
       $('invite-copy').textContent = 'Copy link';
       $('invite-copy').onclick = () => copyToClipboard(r.url, $('invite-copy'), clipboard);
-      const shortVal = r.short_join || r.code || '';
-      if ($('invite-copy-code')) {
-        if (shortVal) {
-          $('invite-copy-code').hidden = false;
-          $('invite-copy-code').textContent = 'Copy code';
-          $('invite-copy-code').onclick = () => copyToClipboard(shortVal, $('invite-copy-code'), clipboard);
-        } else {
-          $('invite-copy-code').hidden = true;
-        }
-      }
       $('invite-new').hidden = false;
       $('invite-note').value = '';
       await load();
@@ -87,17 +77,8 @@ export function createPenCodeSection({
 }) {
   const $ = id => doc.getElementById(id);
   let currentView = null;
-  let userExpanded = false;
 
-  const codeNoun = () => (getIsWork() ? 'join code' : 'pen code');
-
-  const setCardOpen = open => {
-    userExpanded = Boolean(open);
-    const card = $('pen-code-card');
-    if (card) card.hidden = !userExpanded;
-    const toggleBtn = $('toggle-pen-code-btn');
-    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(userExpanded));
-  };
+  const codeNoun = () => (getIsWork() ? 'join code' : 'group code');
 
   const setInfo = msg => {
     const elInfo = $('pen-code-info');
@@ -110,36 +91,18 @@ export function createPenCodeSection({
     currentView = view;
     const me = getMe();
     const card = $('pen-code-card');
-    const toggleBtn = $('toggle-pen-code-btn');
     if (!card) return;
     if (!me || !me.is_admin || !me.pen_code_supported || !view) {
       card.hidden = true;
-      if (toggleBtn) toggleBtn.hidden = true;
       if (onChanged) onChanged(null);
       return;
     }
-    const hasLeak = Boolean(
-      (view.open && Array.isArray(view.removable_handles) && view.removable_handles.length > 0) ||
-      (view.recent_closed && Array.isArray(view.recent_closed.removable_handles) && view.recent_closed.removable_handles.length > 0),
-    );
-    if (toggleBtn) {
-      toggleBtn.hidden = false;
-      if (view.open || hasLeak) userExpanded = true;
-      card.hidden = !userExpanded;
-      toggleBtn.setAttribute('aria-expanded', String(userExpanded));
-    } else {
-      card.hidden = false;
-    }
+    card.hidden = false;
 
     const badge = $('pen-code-badge');
     if (badge) {
-      badge.textContent = view.open ? 'Open' : 'Closed';
+      badge.textContent = view.open ? 'Active' : 'Off';
       badge.className = view.open ? 'here' : 'tag';
-    }
-    const btnBadge = $('pen-code-btn-badge');
-    if (btnBadge) {
-      btnBadge.textContent = view.open ? 'Open' : 'Closed';
-      btnBadge.className = view.open ? 'here' : 'tag';
     }
     if ($('pen-code-closed')) $('pen-code-closed').hidden = Boolean(view.open);
     if ($('pen-code-open')) $('pen-code-open').hidden = !view.open;
@@ -151,9 +114,11 @@ export function createPenCodeSection({
         if (typeof view.remaining_capacity === 'number' && view.remaining_capacity <= 0) {
           closedCap.textContent = 'This network has reached its member or device limit right now.';
           closedCap.hidden = false;
-        } else if (view.capacity_bottleneck === 'device_cap') {
+        } else if (typeof view.remaining_capacity === 'number' && view.remaining_capacity < 100) {
           const n = view.remaining_capacity;
-          closedCap.textContent = `Room for up to ${n} more join${n === 1 ? '' : 's'} right now (limited by device cap: ${view.devices_used}/${view.devices_max} devices used).`;
+          closedCap.textContent = view.capacity_bottleneck === 'device_cap'
+            ? `Room for up to ${n} more join${n === 1 ? '' : 's'} right now (limited by device cap: ${view.devices_used}/${view.devices_max} devices used).`
+            : `Room for up to ${n} more join${n === 1 ? '' : 's'} right now (limited by member cap: ${view.members_used}/${view.members_max} members used).`;
           closedCap.hidden = false;
         } else {
           closedCap.textContent = '';
@@ -163,7 +128,7 @@ export function createPenCodeSection({
     } else {
       if ($('pen-code-meta')) {
         $('pen-code-meta').textContent =
-          `${view.use_count} of ${view.max_uses} used \u00b7 Closes ${formatTimestamp(view.expires_at)}`;
+          `${view.use_count || 0} of ${view.max_uses || 0} used \u00b7 Expires ${formatTimestamp(view.expires_at)}`;
       }
       const capNote = $('pen-code-cap-note');
       if (capNote) {
@@ -185,7 +150,7 @@ export function createPenCodeSection({
         $('pen-code-restart-note').hidden = !hiddenAfterRestart;
         if (hiddenAfterRestart) {
           $('pen-code-restart-note').textContent =
-            `This ${codeNoun()} is still open, but its text isn't saved on disk and was cleared when the server restarted. People who already have it can still join until it closes, or rotate for a fresh ${codeNoun()}.`;
+            `This ${codeNoun()} is still active, but its text isn't saved on disk and was cleared when the server restarted. People who already have it can still join until it expires, or replace it for a fresh link.`;
         }
       }
       if ($('pen-code-active-wrap')) {
@@ -199,17 +164,6 @@ export function createPenCodeSection({
         if ($('pen-code-copy-url')) {
           $('pen-code-copy-url').textContent = 'Copy link';
           $('pen-code-copy-url').onclick = () => copyToClipboard(view.url, $('pen-code-copy-url'), clipboard);
-        }
-        const shortVal = view.short_join || view.code || '';
-        if ($('pen-code-copy-code')) {
-          $('pen-code-copy-code').textContent = 'Copy code';
-          $('pen-code-copy-code').onclick = () => copyToClipboard(shortVal, $('pen-code-copy-code'), clipboard);
-        }
-        const cliCmd = shortVal ? `~/hogman join ${shortVal}` : '';
-        if ($('pen-code-cli')) $('pen-code-cli').textContent = cliCmd;
-        if ($('pen-code-copy-cli')) {
-          $('pen-code-copy-cli').textContent = 'Copy command';
-          $('pen-code-copy-cli').onclick = () => copyToClipboard(cliCmd, $('pen-code-copy-cli'), clipboard);
         }
       }
     }
@@ -264,7 +218,7 @@ export function createPenCodeSection({
         const revBtn = $('pen-code-revoke-btn');
         if (revBtn) {
           const baseLabel = leakTarget.isOpen
-            ? `Close & remove ${n} member${n === 1 ? '' : 's'}`
+            ? `Turn off & remove ${n} member${n === 1 ? '' : 's'}`
             : `Remove ${n} member${n === 1 ? '' : 's'}`;
           revBtn.textContent = baseLabel;
           revBtn.disabled = false;
@@ -331,7 +285,7 @@ export function createPenCodeSection({
       try {
         const view = await api('POST', '/admin/pen-code', { ttl, max_uses: maxUses });
         render(view);
-        setInfo(`Opened ${codeNoun()}.`);
+        setInfo(`Turned on ${codeNoun()}.`);
         if (onAuditChanged) onAuditChanged();
       } catch (e) {
         showErrorIn(doc, 'pen-code-err', e);
@@ -365,7 +319,7 @@ export function createPenCodeSection({
     $('pen-code-rotate-btn').onclick = async () => {
       const btn = $('pen-code-rotate-btn');
       const key = 'pencode-rotate-' + (currentView && currentView.id ? currentView.id : 0);
-      if (!pressTwice(key, btn, 'Rotate? Old code stops working now')) return;
+      if (!pressTwice(key, btn, 'Replace? Old link stops working now')) return;
       if ($('pen-code-err')) $('pen-code-err').hidden = true;
       setInfo('');
       const ttl = ($('pen-code-extend-ttl') && $('pen-code-extend-ttl').value) || '24h';
@@ -374,7 +328,7 @@ export function createPenCodeSection({
       try {
         const view = await api('POST', '/admin/pen-code', { ttl, max_uses: maxUses });
         render(view);
-        setInfo(`Rotated ${codeNoun()}. The previous code no longer works.`);
+        setInfo(`Replaced ${codeNoun()}. The old link no longer works.`);
         if (onAuditChanged) onAuditChanged();
       } catch (e) {
         showErrorIn(doc, 'pen-code-err', e);
@@ -393,7 +347,7 @@ export function createPenCodeSection({
       try {
         const view = await api('DELETE', '/admin/pen-code');
         render(view);
-        setInfo(`Closed ${codeNoun()}.`);
+        setInfo(`Turned off ${codeNoun()}.`);
         if (onAuditChanged) onAuditChanged();
       } catch (e) {
         showErrorIn(doc, 'pen-code-err', e);
@@ -403,14 +357,7 @@ export function createPenCodeSection({
     };
   }
 
-  if ($('toggle-pen-code-btn')) {
-    $('toggle-pen-code-btn').onclick = () => setCardOpen(!userExpanded);
-  }
-  if ($('close-pen-code-card')) {
-    $('close-pen-code-card').onclick = () => setCardOpen(false);
-  }
-
-  return { load, setCardOpen, getView: () => currentView };
+  return { load, getView: () => currentView };
 }
 
 export function createHerdSection({
@@ -660,6 +607,7 @@ const AUDIT_ACTION_LABELS = {
   'name.release': 'site removed',
   'acme.eab': 'cert fallback issued',
   'pen.delete.token': 'delete link created',
+  'code_hmac.reconcile': 'codes expired after key rotation',
 };
 
 const WORK_AUDIT_ACTION_LABELS = {
@@ -672,6 +620,15 @@ const WORK_AUDIT_ACTION_LABELS = {
   'pen_code.revoke_members': 'join code members removed',
   'pen_code.brute_force_alert': 'failed join-code burst',
 };
+
+export function formatAuditDetail(detail) {
+  return String(detail || '').replace(/\b(expires_at|closed_at|paid_until|grace_until)=(\d{9,12})\b/g, (match, key, secs) => {
+    const formatted = formatTimestamp(Number(secs));
+    if (!formatted) return match;
+    const label = key === 'expires_at' ? 'expires' : key.replace(/_/g, ' ');
+    return `${label} ${formatted}`;
+  });
+}
 
 export function createAuditSection({ doc, api, getIsWork = () => false }) {
   const $ = id => doc.getElementById(id);
@@ -701,7 +658,7 @@ export function createAuditSection({ doc, api, getIsWork = () => false }) {
       head.append(el(doc, 'span', 'audit-summary', summary));
       main.append(head);
       if (a.detail) {
-        main.append(el(doc, 'div', 'muted small audit-detail', a.detail));
+        main.append(el(doc, 'div', 'muted small audit-detail', formatAuditDetail(a.detail)));
       }
       const ts = el(doc, 'span', 'muted small audit-time', a.at ? formatTimestamp(a.at) : '');
       li.append(main, ts);

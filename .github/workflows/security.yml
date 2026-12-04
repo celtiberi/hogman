@@ -104,6 +104,8 @@ jobs:
       - name: zizmor
         run: |
           pipx run 'zizmor==1.33.1' --offline --min-severity low .github/workflows
+      - name: Validate workflow shell & embedded Python syntax
+        run: python3 deploy/check-workflows.py .github/workflows
 
   gosec:
     name: gosec (advisory, ${{ matrix.module }})

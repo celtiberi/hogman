@@ -82,9 +82,12 @@ jobs:
             || { echo "$full is not on main: not releasing" >&2; exit 1; }
           # Every workflow that gates main must have succeeded for this commit,
           # on main itself (a pull-request run tests a merge commit, not this one).
+          # Filter status/conclusion client-side instead of passing --status success
+          # so GitHub's flaky server-side status index never misreports completed green runs.
           for wf in build.yml e2e.yml vuln.yml; do
-            ok="$(gh run list --workflow "$wf" --commit "$full" --status success --limit 20 \
-                    --json event --jq '[.[] | select(.event != "pull_request")] | length')"
+            ok="$(gh run list --workflow "$wf" --commit "$full" --limit 20 \
+                    --json event,status,conclusion \
+                    --jq '[.[] | select(.status == "completed" and .conclusion == "success" and .event != "pull_request")] | length')"
             [ "${ok:-0}" -gt 0 ] || { echo "no successful $wf run on main for $full: not releasing" >&2; exit 1; }
           done
           sha="${full:0:7}"

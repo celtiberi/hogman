@@ -504,9 +504,12 @@ func TestDoctorDownPenProbeCopy(t *testing.T) {
 	for _, c := range rep.Checks {
 		byName[c.Name] = c
 	}
-	if c := byName["pen:gone.pens.example.test"]; c.Status != "warn" ||
+	if c := byName["pen:gone.pens.example.test"]; c.Status != "fail" ||
 		c.Detail != "deleted — run 'hogman leave gone.pens.example.test' to remove from this computer" {
 		t.Fatalf("doctor gone check = %+v", c)
+	}
+	if rep.OK {
+		t.Fatalf("doctor rep.OK = true with deleted pen, want false")
 	}
 	if c := byName["pen:sleepy.pens.example.test"]; c.Status != "warn" ||
 		c.Detail != "asleep — an owner can wake or renew this pen" {

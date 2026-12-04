@@ -113,9 +113,47 @@ func resolveCodeHMACKey(cfg Config) ([]byte, error) {
 	return nil, errors.New("CodeHMACKey or CodeHMACKeyPath is required")
 }
 
+// CodeHMACKeyID returns a non-secret 16-hex-char fingerprint of a 32-byte
+// code_hmac.key (domain-separated SHA-256 truncated to 64 bits). Stored on
+// newly minted short-code rows so startup reconciliation can expire open codes
+// keyed under a previous key without revealing key material.
+func CodeHMACKeyID(key []byte) string {
+	if len(key) != CodeHMACKeyBytes {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte("hogman-hmac-key-id-v1:"))
+	h.Write(key)
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
+}
+
+// CodeHMACKeyID returns the non-secret fingerprint of the service's active
+// code_hmac.key, or "" when no key is loaded (read-only CLI mode).
+func (s *Service) CodeHMACKeyID() string {
+	return CodeHMACKeyID(s.codeHMACKey)
+}
+
+// ReconcileCodeHMACKey marks any open short-code rows (invites, device_keys
+// with code_hash, pen_codes) whose hmac_key_id does not match the active key
+// as expired/closed. Intended for registrar serve startup.
+func (s *Service) ReconcileCodeHMACKey() (store.CodeHMACReconcileResult, error) {
+	keyID := s.CodeHMACKeyID()
+	if keyID == "" || s.st == nil {
+		return store.CodeHMACReconcileResult{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.st.ReconcileCodeHMACKey(keyID)
+	if err == nil && res.PenCodesClosed > 0 {
+		s.clearActivePenCode()
+	}
+	return res, err
+}
+
 // HashOneTimeCode computes the keyed HMAC-SHA256 hex digest stored at rest for
 // one-time device, server-share, and single-use invite codes. Domain-separated
-// from HashPenCode ("hogman-pencode-v2:") and legacy hmi_ hashes.
+// from HashPenCode ("hogman-pencode-v2:").
 func HashOneTimeCode(key []byte, zone, canonical string) string {
 	if len(key) != CodeHMACKeyBytes {
 		panic(fmt.Sprintf("HashOneTimeCode: invalid key length %d (want %d)", len(key), CodeHMACKeyBytes))
@@ -168,6 +206,7 @@ func (s *Service) issueDeviceCodeCapped(m *store.Member, kind string, ttl time.D
 		ExpiresAt: s.clock().Add(ttl).Unix(),
 		BypassCap: bypassCap,
 		CodeHash:  codeHash,
+		HMACKeyID: s.CodeHMACKeyID(),
 	}
 	if err := s.st.InsertDeviceKeyCappedAudited(dk, maxDevices, maxOpenForMember, ownerPersonalFloor, audit); err != nil {
 		return nil, err

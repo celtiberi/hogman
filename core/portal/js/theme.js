@@ -46,14 +46,13 @@ export function applyWorkTheme(doc) {
   if ($('invite-note')) {
     $('invite-note').placeholder = 'Who is it for? (e.g. Jordan \u2014 HVAC contractor, Store North)';
   }
-  if ($('toggle-pen-code-label')) $('toggle-pen-code-label').textContent = 'Join code';
-  if ($('pen-code-title')) $('pen-code-title').textContent = 'Join code';
+  if ($('pen-code-title')) $('pen-code-title').textContent = 'Invite a team (join code)';
   if ($('pen-code-intro')) {
     $('pen-code-intro').textContent =
-      'Reusable code for onboarding a team. Off by default \u2014 open it while staff join, then close it. Each person picks their own handle when they join.';
+      'Turn this on when a team is onboarding at once. Anyone with the link can join as a regular member until it expires or hits the limit \u2014 then turn it off.';
   }
-  if ($('pen-code-open-btn')) $('pen-code-open-btn').textContent = 'Open join code';
-  if ($('pen-code-qr')) $('pen-code-qr').setAttribute('alt', 'QR code for the join code');
+  if ($('pen-code-open-btn')) $('pen-code-open-btn').textContent = 'Turn on join code';
+  if ($('pen-code-qr')) $('pen-code-qr').setAttribute('alt', 'QR code for the team join code');
 
   if ($('herd-title')) $('herd-title').textContent = 'Members';
   if ($('herd-intro')) {

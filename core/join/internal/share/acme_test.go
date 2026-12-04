@@ -1835,3 +1835,40 @@ func TestACMEDirForShare(t *testing.T) {
 		t.Fatalf("acmeDirForShare(explicit %q) = %q, want %q", explicitDir, got, want)
 	}
 }
+
+func TestShareCertManagerUsesP384LeafKeySource(t *testing.T) {
+	dir := t.TempDir()
+	cm, err := NewCertManager(ACMEConfig{
+		Zone:          "p384.pens.example.test",
+		Host:          "photos.p384.pens.example.test",
+		StorageDir:    filepath.Join(dir, "acme"),
+		RetryStateDir: filepath.Join(dir, "retry"),
+		PrimaryCA:     "https://acme-primary.example.test/directory",
+		FallbackCA:    "https://acme-fallback.example.test/directory",
+		HTTPClient:    &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatalf("NewCertManager: %v", err)
+	}
+	defer cm.Close()
+
+	syncCfg := cm.newSyncConfig(context.Background(), cm.primaryCfg, cm.primaryIss)
+	for name, cfg := range map[string]*certmagic.Config{
+		"primary":  cm.primaryCfg,
+		"fallback": cm.fallbackCfg,
+		"sync":     syncCfg,
+	} {
+		kg, ok := cfg.KeySource.(certmagic.StandardKeyGenerator)
+		if !ok || kg.KeyType != certmagic.P384 {
+			t.Fatalf("%s KeySource = %#v, want StandardKeyGenerator{KeyType: P384}", name, cfg.KeySource)
+		}
+		priv, err := cfg.KeySource.GenerateKey()
+		if err != nil {
+			t.Fatalf("%s GenerateKey: %v", name, err)
+		}
+		ecKey, ok := priv.(*ecdsa.PrivateKey)
+		if !ok || ecKey.Curve != elliptic.P384() {
+			t.Fatalf("%s generated key = %T (curve=%v), want ECDSA P-384", name, priv, ecKey)
+		}
+	}
+}
