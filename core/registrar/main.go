@@ -63,13 +63,21 @@ func run(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: unexpected argument %q (usage: registrar serve)\n", args[1])
 			return 1
 		}
-		s, closeStore := setupWithMode(false)
+		s, closeStore := setupWithMode(setupModeServe)
 		defer closeStore()
 		serve(s, logger)
 		return 0
 	}
 
-	s, closeStore := setupWithMode(isReadOnlyCLI(args))
+	mode := setupModeCLIMutate
+	if isReadOnlyCLI(args) {
+		mode = setupModeCLIReadOnly
+	}
+	s, closeStore, err := setupWithModeE(mode)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
 	defer closeStore()
 	if err := cli(context.Background(), s, args); err != nil {
 		var de *registrar.Error

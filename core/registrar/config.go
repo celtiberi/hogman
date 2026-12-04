@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"os"
@@ -21,14 +22,6 @@ func env(k, def string) string {
 		return v
 	}
 	return def
-}
-
-func mustEnv(k string) string {
-	v := os.Getenv(k)
-	if v == "" {
-		log.Fatalf("%s is not set", k)
-	}
-	return v
 }
 
 func positiveIntEnv(k string, def int) int {
@@ -107,11 +100,60 @@ func loadHomeCertConfig(s *registrar.Service, homeTLSDir string, logger *slog.Lo
 	}
 }
 
+type setupMode int
+
+const (
+	setupModeServe setupMode = iota
+	setupModeCLIMutate
+	setupModeCLIReadOnly
+)
+
 func setup() (*registrar.Service, func() error) {
-	return setupWithMode(false)
+	return setupWithMode(setupModeServe)
 }
 
-func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
+func setupWithMode(mode setupMode) (*registrar.Service, func() error) {
+	svc, closeStore, err := setupWithModeE(mode)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return svc, closeStore
+}
+
+func resolveCodeHMACKeyConfig(dbPath, keyFileEnv string, mode setupMode) (path string, readOnly bool, allowMissing bool, err error) {
+	keyPath := strings.TrimSpace(keyFileEnv)
+	if keyPath != "" {
+		return keyPath, true, false, nil
+	}
+	sibling := filepath.Join(filepath.Dir(dbPath), "code_hmac.key")
+	switch mode {
+	case setupModeServe:
+		// Only `registrar serve` (Docker Compose / standalone without host-injected
+		// CODE_HMAC_KEY_FILE) may auto-create a sibling code_hmac.key (I-96).
+		return sibling, false, false, nil
+	case setupModeCLIReadOnly:
+		if _, statErr := os.Stat(sibling); statErr == nil {
+			return sibling, true, false, nil
+		}
+		return "", false, true, nil
+	case setupModeCLIMutate:
+		// Mutating CLI subcommands must NEVER auto-create code_hmac.key (I-96):
+		// if a native host wrapper omits CODE_HMAC_KEY_FILE, fail closed rather
+		// than silently minting a stray key under data/registrar/.
+		if _, statErr := os.Stat(sibling); statErr != nil {
+			if os.IsNotExist(statErr) {
+				return "", true, false, fmt.Errorf("code_hmac.key not found at %s (set CODE_HMAC_KEY_FILE or run registrar serve first; CLI commands never create an HMAC key)", sibling)
+			}
+			return "", true, false, fmt.Errorf("stat %s: %w", sibling, statErr)
+		}
+		return sibling, true, false, nil
+	default:
+		return "", true, false, fmt.Errorf("unknown setup mode %d", mode)
+	}
+}
+
+func setupWithModeE(mode setupMode) (*registrar.Service, func() error, error) {
+	readOnly := mode == setupModeCLIReadOnly
 	coreIP := strings.TrimSpace(os.Getenv("CORE_MESH_IP"))
 	if coreIP == "" {
 		if tsDir := strings.TrimSpace(os.Getenv("TSNET_STATE_DIR")); tsDir != "" {
@@ -125,31 +167,30 @@ func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 		tokPath := env("CHALLENGE_DNS_TOKEN_FILE", "/secrets/challenge_dns_token")
 		tokBytes, err := os.ReadFile(tokPath)
 		if err != nil {
-			log.Fatalf("challenge DNS token %s: %v", tokPath, err)
+			return nil, nil, fmt.Errorf("challenge DNS token %s: %w", tokPath, err)
 		}
 		cli, err := acme.NewChallengeDNSClient(chURL, string(tokBytes))
 		if err != nil {
-			log.Fatalf("challenge DNS client: %v", err)
+			return nil, nil, fmt.Errorf("challenge DNS client: %w", err)
 		}
 		acmeBackend = cli
 	}
+	zone := os.Getenv("ZONE")
+	if zone == "" {
+		return nil, nil, errors.New("ZONE is not set")
+	}
+	publicHost := os.Getenv("PUBLIC_HOST")
+	if publicHost == "" {
+		return nil, nil, errors.New("PUBLIC_HOST is not set")
+	}
 	dbPath := env("DB", "/var/lib/registrar/registrar.db")
-	codeHMACKeyPath := strings.TrimSpace(env("CODE_HMAC_KEY_FILE", ""))
-	codeHMACKeyReadOnly := codeHMACKeyPath != ""
-	if codeHMACKeyPath == "" {
-		sibling := filepath.Join(filepath.Dir(dbPath), "code_hmac.key")
-		if readOnly {
-			if _, err := os.Stat(sibling); err == nil {
-				codeHMACKeyPath = sibling
-				codeHMACKeyReadOnly = true
-			}
-		} else {
-			codeHMACKeyPath = sibling
-		}
+	codeHMACKeyPath, codeHMACKeyReadOnly, allowMissingCodeHMACKey, err := resolveCodeHMACKeyConfig(dbPath, env("CODE_HMAC_KEY_FILE", ""), mode)
+	if err != nil {
+		return nil, nil, err
 	}
 	cfg := registrar.Config{
-		Zone:                    mustEnv("ZONE"),
-		PublicHost:              mustEnv("PUBLIC_HOST"),
+		Zone:                    zone,
+		PublicHost:              publicHost,
 		CoreIP:                  coreIP,
 		Theme:                   env("THEME", ""),
 		InviteTTL:               durEnv("INVITE_TTL", 7*24*time.Hour),
@@ -161,13 +202,13 @@ func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 		RenewKeyPath:            strings.TrimSpace(env("RENEW_KEY_FILE", "")),
 		CodeHMACKeyPath:         codeHMACKeyPath,
 		CodeHMACKeyReadOnly:     codeHMACKeyReadOnly,
-		AllowMissingCodeHMACKey: readOnly && codeHMACKeyPath == "",
+		AllowMissingCodeHMACKey: allowMissingCodeHMACKey,
 		ACMEBackend:             acmeBackend,
 		Logger:                  slog.Default(),
 	}
 	key, err := os.ReadFile(env("HEADSCALE_API_KEY_FILE", "/secrets/headscale_api_key"))
 	if err != nil {
-		log.Fatalf("headscale API key: %v", err)
+		return nil, nil, fmt.Errorf("headscale API key: %w", err)
 	}
 	var st *store.Store
 	if readOnly {
@@ -176,14 +217,14 @@ func setupWithMode(readOnly bool) (*registrar.Service, func() error) {
 		st, err = store.Open(dbPath)
 	}
 	if err != nil {
-		log.Fatal(err)
+		return nil, nil, err
 	}
 	st.SetLogger(slog.Default())
 	hs := headscale.New(env("HEADSCALE_URL", "http://headscale:8080"), strings.TrimSpace(string(key)))
 	svc, err := registrar.NewService(cfg, st, hs)
 	if err != nil {
 		_ = st.Close()
-		log.Fatal(err)
+		return nil, nil, err
 	}
-	return svc, st.Close
+	return svc, st.Close, nil
 }
