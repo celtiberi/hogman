@@ -8,9 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - Portal (`core/portal`): give invites a dedicated `Invite` sidebar tab (`#view-invite`, 6 views total) with always-visible **Invite one person** and **Invite a group (pen code)** panels, keep **The herd** strictly for existing members, replace unexplained sidebar yellow dots with explicit `ACTIVE` (group code active) and `RENEW` (billing grace/renew-only) pills, use plain-English group-code actions (`Turn on group code`, `Extend time`, `Replace code`, `Turn off code`), and simplify all link cards (`Single-use invite`, `Group pen code`, `Add another device`) to QR + URL + a single `Copy link` button.
+- TLS (`core/registrar/internal/acme`, `core/join/internal/share`): switch ACME TLS leaf key generation from ECDSA P-256 to ECDSA P-384 (`certmagic.P384`) for `home.<zone>`, `gate-cert`, and shared site certificates.
 
 ### Fixed
 - Portal (`core/portal`): keep copy button labels static instead of permanently rewriting them to `Copied`, show an auto-dismissing `Copied to clipboard` / `Copy failed` status toast, default omitted `use_count` (`0` under Go `omitempty`) to `0` on the group pen-code panel and overview banner instead of rendering `undefined of N used`, and format raw Unix `expires_at=<epoch>` timestamps in the Activity audit log into readable local dates.
+- Client (`hogman doctor`, `I-97`): report deleted pens as `fail` (non-zero exit) instead of `warn`, and probe gates in parallel for running (`up`) pens as well — overriding an `up` pen to `fail` strictly on a confirmed pinned-TLS `410 {"state":"deleted"}` tombstone so offline hosts never false-fail.
+- Registrar (`core/registrar`): store a non-secret 64-bit `hmac_key_id` fingerprint on newly minted short-code rows (`invites`, `device_keys`, `pen_codes`) and reconcile unredeemable open short codes on `registrar serve` startup when transitioning from pre-HMAC or rotating `code_hmac.key` (marking them `expired` / `key_rotated` while preserving legacy `hmi_` invites and plain Headscale device keys).
 
 ## [2026.12.02-85ea840] - 2026-12-02
 

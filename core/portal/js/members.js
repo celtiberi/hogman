@@ -605,6 +605,7 @@ const AUDIT_ACTION_LABELS = {
   'name.release': 'site removed',
   'acme.eab': 'cert fallback issued',
   'pen.delete.token': 'delete link created',
+  'code_hmac.reconcile': 'codes expired after key rotation',
 };
 
 const WORK_AUDIT_ACTION_LABELS = {

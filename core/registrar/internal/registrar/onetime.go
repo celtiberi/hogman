@@ -59,58 +59,105 @@ func LoadReadOnlyCodeHMACKey(path string) ([]byte, error) {
 // generates a fresh 0600 32-byte key on first use. Corrupt existing files fail
 // closed rather than silently rotating.
 func LoadOrCreateCodeHMACKey(path string) ([]byte, error) {
+	key, _, err := loadOrCreateCodeHMACKey(path)
+	return key, err
+}
+
+func loadOrCreateCodeHMACKey(path string) (key []byte, created bool, err error) {
 	if _, err := os.Stat(path); err == nil {
-		return LoadReadOnlyCodeHMACKey(path)
+		k, lerr := LoadReadOnlyCodeHMACKey(path)
+		return k, false, lerr
 	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("stat code_hmac.key: %w", err)
+		return nil, false, fmt.Errorf("stat code_hmac.key: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	key := make([]byte, CodeHMACKeyBytes)
+	key = make([]byte, CodeHMACKeyBytes)
 	if _, err := rand.Read(key); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	encoded := []byte(hex.EncodeToString(key) + "\n")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
-			return LoadReadOnlyCodeHMACKey(path)
+			k, lerr := LoadReadOnlyCodeHMACKey(path)
+			return k, false, lerr
 		}
-		return nil, err
+		return nil, false, err
 	}
 	_, werr := f.Write(encoded)
 	cerr := f.Close()
 	if werr != nil {
 		_ = os.Remove(path)
-		return nil, werr
+		return nil, false, werr
 	}
 	if cerr != nil {
 		_ = os.Remove(path)
-		return nil, cerr
+		return nil, false, cerr
 	}
-	return key, nil
+	return key, true, nil
 }
 
-func resolveCodeHMACKey(cfg Config) ([]byte, error) {
+func resolveCodeHMACKeyWithMeta(cfg Config) ([]byte, bool, error) {
 	if len(cfg.CodeHMACKey) > 0 {
 		if len(cfg.CodeHMACKey) != CodeHMACKeyBytes {
-			return nil, fmt.Errorf("CodeHMACKey must be %d bytes (got %d)", CodeHMACKeyBytes, len(cfg.CodeHMACKey))
+			return nil, false, fmt.Errorf("CodeHMACKey must be %d bytes (got %d)", CodeHMACKeyBytes, len(cfg.CodeHMACKey))
 		}
 		out := make([]byte, CodeHMACKeyBytes)
 		copy(out, cfg.CodeHMACKey)
-		return out, nil
+		return out, false, nil
 	}
 	if strings.TrimSpace(cfg.CodeHMACKeyPath) != "" {
 		if cfg.CodeHMACKeyReadOnly {
-			return LoadReadOnlyCodeHMACKey(cfg.CodeHMACKeyPath)
+			k, err := LoadReadOnlyCodeHMACKey(cfg.CodeHMACKeyPath)
+			return k, false, err
 		}
-		return LoadOrCreateCodeHMACKey(cfg.CodeHMACKeyPath)
+		return loadOrCreateCodeHMACKey(cfg.CodeHMACKeyPath)
 	}
 	if cfg.AllowMissingCodeHMACKey {
-		return nil, nil
+		return nil, false, nil
 	}
-	return nil, errors.New("CodeHMACKey or CodeHMACKeyPath is required")
+	return nil, false, errors.New("CodeHMACKey or CodeHMACKeyPath is required")
+}
+
+// CodeHMACKeyID returns a non-secret 16-hex-char fingerprint of a 32-byte
+// code_hmac.key (domain-separated SHA-256 truncated to 64 bits). Stored on
+// newly minted short-code rows so startup reconciliation can expire open codes
+// keyed under a previous key without revealing key material.
+func CodeHMACKeyID(key []byte) string {
+	if len(key) != CodeHMACKeyBytes {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte("hogman-hmac-key-id-v1:"))
+	h.Write(key)
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
+}
+
+// CodeHMACKeyID returns the non-secret fingerprint of the service's active
+// code_hmac.key, or "" when no key is loaded (read-only CLI mode).
+func (s *Service) CodeHMACKeyID() string {
+	return CodeHMACKeyID(s.codeHMACKey)
+}
+
+// ReconcileCodeHMACKey marks any open short-code rows (invites, device_keys,
+// pen_codes) keyed under a previous or pre-HMAC key as expired/closed and
+// records the current key fingerprint in sync_state. Intended for registrar
+// serve startup (never called by read-only CLI subcommands).
+func (s *Service) ReconcileCodeHMACKey() (store.CodeHMACReconcileResult, error) {
+	keyID := s.CodeHMACKeyID()
+	if keyID == "" || s.st == nil {
+		return store.CodeHMACReconcileResult{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.st.ReconcileCodeHMACKey(keyID, s.codeHMACKeyCreated)
+	if err == nil && res.PenCodesClosed > 0 {
+		s.clearActivePenCode()
+	}
+	return res, err
 }
 
 // HashOneTimeCode computes the keyed HMAC-SHA256 hex digest stored at rest for
@@ -168,6 +215,7 @@ func (s *Service) issueDeviceCodeCapped(m *store.Member, kind string, ttl time.D
 		ExpiresAt: s.clock().Add(ttl).Unix(),
 		BypassCap: bypassCap,
 		CodeHash:  codeHash,
+		HMACKeyID: s.CodeHMACKeyID(),
 	}
 	if err := s.st.InsertDeviceKeyCappedAudited(dk, maxDevices, maxOpenForMember, ownerPersonalFloor, audit); err != nil {
 		return nil, err

@@ -91,7 +91,8 @@ CREATE TABLE IF NOT EXISTS pen_codes (
 	use_count    INTEGER NOT NULL DEFAULT 0,
 	closed_at    INTEGER,
 	closed_by    INTEGER REFERENCES members(id),
-	close_reason TEXT NOT NULL DEFAULT ''
+	close_reason TEXT NOT NULL DEFAULT '',
+	hmac_key_id  TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pen_codes_one_open ON pen_codes((1)) WHERE closed_at IS NULL;
 CREATE TABLE IF NOT EXISTS invites (
@@ -104,7 +105,8 @@ CREATE TABLE IF NOT EXISTS invites (
 	expires_at   INTEGER NOT NULL,
 	redeemed_by  INTEGER REFERENCES members(id),
 	redeemed_at  INTEGER,
-	revoked_at   INTEGER
+	revoked_at   INTEGER,
+	hmac_key_id  TEXT NOT NULL DEFAULT ''
 );
 -- Every one-time device key the registrar has asked Headscale for. A device
 -- that joins with one of these keys belongs to that key's member.
@@ -119,7 +121,8 @@ CREATE TABLE IF NOT EXISTS device_keys (
 	revoked_at       INTEGER,
 	bypass_cap       INTEGER NOT NULL DEFAULT 0,
 	code_hash        TEXT,
-	code_redeemed_at INTEGER
+	code_redeemed_at INTEGER,
+	hmac_key_id      TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS device_keys_open ON device_keys(expires_at) WHERE used_at IS NULL AND revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS devices (
@@ -141,9 +144,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS devices_live_node ON devices(hs_node_id) WHERE
 -- on every table read by buildPolicy() (members and devices), so concurrent
 -- registrar serve and CLI mutations can never lose a pending policy push.
 CREATE TABLE IF NOT EXISTS sync_state (
-	id          INTEGER PRIMARY KEY CHECK (id = 1),
-	policy_gen  INTEGER NOT NULL DEFAULT 0,
-	applied_gen INTEGER NOT NULL DEFAULT 0
+	id               INTEGER PRIMARY KEY CHECK (id = 1),
+	policy_gen       INTEGER NOT NULL DEFAULT 0,
+	applied_gen      INTEGER NOT NULL DEFAULT 0,
+	code_hmac_key_id TEXT NOT NULL DEFAULT ''
 );
 -- A brand-new member has 0 devices and cannot change buildPolicy() output;
 -- upgraded databases drop legacy members_policy_gen_ai and update
@@ -200,6 +204,10 @@ func Open(path string) (*Store, error) {
 		{"device_keys", "bypass_cap", "INTEGER NOT NULL DEFAULT 0"},
 		{"device_keys", "code_hash", "TEXT"},
 		{"device_keys", "code_redeemed_at", "INTEGER"},
+		{"device_keys", "hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
+		{"invites", "hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
+		{"pen_codes", "hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sync_state", "code_hmac_key_id", "TEXT NOT NULL DEFAULT ''"},
 		{"members", "pen_code_id", "INTEGER REFERENCES pen_codes(id)"},
 	} {
 		if err := ensureColumn(db, m.table, m.col, m.def); err != nil {

@@ -178,10 +178,11 @@ type Service struct {
 	// RAM-only active pen code plaintext (zero plaintext ever stored on disk).
 	// Cleared with clear() on close, rotate, expiry, auto-close, and shutdown.
 	penCodeMu        sync.Mutex
-	activePenCodeID  int64
-	activePenCode    []byte
-	codeHMACKey      []byte
-	lastBruteAlertAt time.Time
+	activePenCodeID    int64
+	activePenCode      []byte
+	codeHMACKey        []byte
+	codeHMACKeyCreated bool
+	lastBruteAlertAt   time.Time
 	serverEABLim     *ratelimit.Window[int64]
 	memberEABLim     *ratelimit.Window[int64]
 	memberTXTLim     *ratelimit.Window[int64]
@@ -287,7 +288,7 @@ func NewService(cfg Config, st *store.Store, hs *headscale.Client) (*Service, er
 	}
 	cfg.Theme = theme
 	cfg = cfg.withDefaults()
-	codeHMACKey, err := resolveCodeHMACKey(cfg)
+	codeHMACKey, codeHMACKeyCreated, err := resolveCodeHMACKeyWithMeta(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -305,6 +306,7 @@ func NewService(cfg Config, st *store.Store, hs *headscale.Client) (*Service, er
 		baseCtx:            context.Background(),
 		deferredPendingDel: map[int64]bool{},
 		codeHMACKey:        codeHMACKey,
+		codeHMACKeyCreated: codeHMACKeyCreated,
 		serverEABLim:       ratelimit.NewStrictWindow[int64](cfg.MaxServerEABPerDay, 24*time.Hour, ratelimit.DefaultMaxKeys),
 		memberEABLim:       ratelimit.NewStrictWindow[int64](cfg.MaxMemberEABPerDay, 24*time.Hour, ratelimit.DefaultMaxKeys),
 		memberTXTLim:       ratelimit.NewStrictWindow[int64](cfg.MaxMemberACMETXTPerHour, time.Hour, ratelimit.DefaultMaxKeys),

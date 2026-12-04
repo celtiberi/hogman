@@ -826,9 +826,10 @@ func (m *HomeCertManager) newManagedConfig(caURL string, withEAB bool) (*certmag
 	}
 
 	cfg = certmagic.New(m.cache, certmagic.Config{
-		Storage: m.storage,
-		OnEvent: onEvent,
-		Logger:  m.zapLogger,
+		Storage:   m.storage,
+		KeySource: certmagic.StandardKeyGenerator{KeyType: certmagic.P384},
+		OnEvent:   onEvent,
+		Logger:    m.zapLogger,
 	})
 
 	tmpl := certmagic.ACMEIssuer{
@@ -933,10 +934,11 @@ func (m *HomeCertManager) newSyncConfig(ctx context.Context, cfg *certmagic.Conf
 		return cfg.OnEvent(ctx, event, data)
 	}
 	return certmagic.New(m.cache, certmagic.Config{
-		Storage: m.storage,
-		OnEvent: onEvent,
-		Logger:  m.zapLogger,
-		Issuers: []certmagic.Issuer{syncIssuer(ctx, m.storage, iss)},
+		Storage:   m.storage,
+		KeySource: certmagic.StandardKeyGenerator{KeyType: certmagic.P384},
+		OnEvent:   onEvent,
+		Logger:    m.zapLogger,
+		Issuers:   []certmagic.Issuer{syncIssuer(ctx, m.storage, iss)},
 	})
 }
 

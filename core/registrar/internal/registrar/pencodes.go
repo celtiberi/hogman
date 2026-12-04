@@ -435,7 +435,7 @@ func (s *Service) OpenPenCode(a Actor, ttl time.Duration, maxUses int) (*PenCode
 	}
 	hash := s.HashPenCode(canonical)
 	expiresAt := s.clock().Add(ttl).Unix()
-	pc, _, err := s.st.OpenPenCode(hash, a.memberID(), expiresAt, maxUses, a.String())
+	pc, _, err := s.st.OpenPenCode(hash, s.CodeHMACKeyID(), a.memberID(), expiresAt, maxUses, a.String())
 	if err != nil {
 		return nil, err
 	}

@@ -147,6 +147,14 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if rec, err := s.ReconcileCodeHMACKey(); err != nil {
+		log.Fatalf("reconcile code_hmac key: %v", err)
+	} else if rec.Total() > 0 {
+		logger.Info("expired unredeemable open short codes after HMAC key change",
+			"invites", rec.InvitesExpired,
+			"device_keys", rec.DeviceKeysExpired,
+			"pen_codes", rec.PenCodesClosed)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	// Keep detached background workers (especially already-accepted 202

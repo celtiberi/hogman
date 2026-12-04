@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"hogman/join/internal/agent"
@@ -153,8 +154,33 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 			Detail: "no pens installed on this computer",
 		}}
 	}
+	// Probe all non-squatted, non-deleted pens in parallel (including up pens,
+	// so a running local agent whose pen was deleted server-side is caught
+	// immediately instead of waiting for its next background poll — I-97).
+	probed := make([]penapi.PenStatus, len(pens))
+	hasProbe := make([]bool, len(pens))
+	if probe != nil {
+		var wg sync.WaitGroup
+		for i, p := range pens {
+			if p.Squatted || p.Deleted {
+				continue
+			}
+			cfg := cfgByZone[p.Zone]
+			if cfg == nil || strings.TrimSpace(cfg.LoginServer) == "" {
+				continue
+			}
+			wg.Add(1)
+			go func(idx int, c *state.AgentConfig) {
+				defer wg.Done()
+				probed[idx] = probe(c)
+				hasProbe[idx] = true
+			}(i, cfg)
+		}
+		wg.Wait()
+	}
+
 	checks := make([]doctorCheck, 0, len(pens))
-	for _, p := range pens {
+	for i, p := range pens {
 		switch {
 		case p.Squatted && p.LegacyAgent():
 			port := p.ConfiguredPort()
@@ -181,44 +207,54 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 		case p.Deleted:
 			checks = append(checks, doctorCheck{
 				Name:   "pen:" + p.Zone,
-				Status: "warn",
+				Status: "fail",
 				Detail: fmt.Sprintf("deleted — run '%s leave %s' to remove from this computer", cliBinaryName(), p.Zone),
 				Fix:    cliBinaryName() + " leave " + p.Zone,
 			})
 		case p.Up:
+			// Override an up pen ONLY on a confirmed pinned-TLS 410 deleted
+			// tombstone so offline hosts or transient network failures never
+			// false-fail a live pen (I-97).
+			if hasProbe[i] && probed[i].Kind == penapi.PenStatusDeleted {
+				checks = append(checks, doctorCheck{
+					Name:   "pen:" + p.Zone,
+					Status: "fail",
+					Detail: fmt.Sprintf("deleted — run '%s leave %s' to remove from this computer", cliBinaryName(), p.Zone),
+					Fix:    cliBinaryName() + " leave " + p.Zone,
+				})
+				continue
+			}
 			checks = append(checks, doctorCheck{
 				Name:   "pen:" + p.Zone,
 				Status: "ok",
 				Detail: fmt.Sprintf("up on 127.0.0.1:%d", p.Port),
 			})
 		default:
-			if probe != nil {
-				if cfg := cfgByZone[p.Zone]; cfg != nil && strings.TrimSpace(cfg.LoginServer) != "" {
-					switch probe(cfg).Kind {
-					case penapi.PenStatusDeleted:
-						checks = append(checks, doctorCheck{
-							Name:   "pen:" + p.Zone,
-							Status: "warn",
-							Detail: fmt.Sprintf("deleted — run '%s leave %s' to remove from this computer", cliBinaryName(), p.Zone),
-							Fix:    cliBinaryName() + " leave " + p.Zone,
-						})
-						continue
-					case penapi.PenStatusSleeping:
-						checks = append(checks, doctorCheck{
-							Name:   "pen:" + p.Zone,
-							Status: "warn",
-							Detail: "asleep — an owner can wake or renew this pen",
-						})
-						continue
-					case penapi.PenStatusUnreachable:
-						checks = append(checks, doctorCheck{
-							Name:   "pen:" + p.Zone,
-							Status: "fail",
-							Detail: fmt.Sprintf("unreachable — if gone, run '%s leave --force %s'", cliBinaryName(), p.Zone),
-							Fix:    cliBinaryName() + " leave --force " + p.Zone,
-						})
-						continue
-					}
+			if hasProbe[i] {
+				switch probed[i].Kind {
+				case penapi.PenStatusDeleted:
+					checks = append(checks, doctorCheck{
+						Name:   "pen:" + p.Zone,
+						Status: "fail",
+						Detail: fmt.Sprintf("deleted — run '%s leave %s' to remove from this computer", cliBinaryName(), p.Zone),
+						Fix:    cliBinaryName() + " leave " + p.Zone,
+					})
+					continue
+				case penapi.PenStatusSleeping:
+					checks = append(checks, doctorCheck{
+						Name:   "pen:" + p.Zone,
+						Status: "warn",
+						Detail: "asleep — an owner can wake or renew this pen",
+					})
+					continue
+				case penapi.PenStatusUnreachable:
+					checks = append(checks, doctorCheck{
+						Name:   "pen:" + p.Zone,
+						Status: "fail",
+						Detail: fmt.Sprintf("unreachable — if gone, run '%s leave --force %s'", cliBinaryName(), p.Zone),
+						Fix:    cliBinaryName() + " leave --force " + p.Zone,
+					})
+					continue
 				}
 			}
 			reason := p.StatusReason()

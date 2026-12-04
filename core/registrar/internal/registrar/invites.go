@@ -97,7 +97,7 @@ func (s *Service) MintInvite(a Actor, role, note string, ttl time.Duration) (*Mi
 	formatted := FormatPenCode(canonical)
 	tok := OneTimeCodeTokenPrefix + canonical
 	ts := s.clock()
-	inv := &store.Invite{MintedBy: a.memberID(), Role: role, Note: note, CreatedAt: ts.Unix(), ExpiresAt: ts.Add(ttl).Unix()}
+	inv := &store.Invite{MintedBy: a.memberID(), Role: role, Note: note, CreatedAt: ts.Unix(), ExpiresAt: ts.Add(ttl).Unix(), HMACKeyID: s.CodeHMACKeyID()}
 	actorName := a.String()
 	if err := s.st.InsertInviteAudited(s.HashOneTimeCode(canonical), inv, func(id int64) store.AuditRecord {
 		return store.AuditRecord{

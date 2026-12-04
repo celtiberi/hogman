@@ -17,6 +17,7 @@ type Invite struct {
 	RedeemedBy *int64 `json:"redeemed_by,omitempty"`
 	RedeemedAt *int64 `json:"redeemed_at,omitempty"`
 	RevokedAt  *int64 `json:"revoked_at,omitempty"`
+	HMACKeyID  string `json:"-"`
 }
 
 func (i *Invite) State() string {
@@ -53,8 +54,8 @@ func (s *Store) InsertInvite(tokenHash string, i *Invite) error {
 func (s *Store) InsertInviteAudited(tokenHash string, i *Invite, auditFn func(id int64) AuditRecord) error {
 	return withImmediateTx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()
-		res, err := c.ExecContext(ctx, `INSERT INTO invites (token_hash, minted_by, role, note, created_at, expires_at) VALUES (?,?,?,?,?,?)`,
-			tokenHash, i.MintedBy, i.Role, i.Note, i.CreatedAt, i.ExpiresAt)
+		res, err := c.ExecContext(ctx, `INSERT INTO invites (token_hash, minted_by, role, note, created_at, expires_at, hmac_key_id) VALUES (?,?,?,?,?,?,?)`,
+			tokenHash, i.MintedBy, i.Role, i.Note, i.CreatedAt, i.ExpiresAt, i.HMACKeyID)
 		if err != nil {
 			return err
 		}

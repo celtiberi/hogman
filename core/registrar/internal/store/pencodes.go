@@ -23,6 +23,7 @@ type PenCode struct {
 	ClosedAt        *int64 `json:"closed_at,omitempty"`
 	ClosedBy        *int64 `json:"closed_by,omitempty"`
 	CloseReason     string `json:"close_reason,omitempty"`
+	HMACKeyID       string `json:"-"`
 }
 
 // IsOpenAt reports whether p is neither closed nor expired nor exhausted at ts.
@@ -97,7 +98,7 @@ func closeOpenPenCodesTx(ctx context.Context, c *sql.Conn, ts int64, onlyCreated
 
 // OpenPenCode atomically closes any currently open pen code (marking it rotated)
 // and inserts a fresh pen code row with its audit entry.
-func (s *Store) OpenPenCode(codeHash string, createdBy *int64, expiresAt int64, maxUses int, actor string) (pc *PenCode, rotated bool, err error) {
+func (s *Store) OpenPenCode(codeHash, hmacKeyID string, createdBy *int64, expiresAt int64, maxUses int, actor string) (pc *PenCode, rotated bool, err error) {
 	err = withImmediateTx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()
 		ts := s.unixNow()
@@ -112,8 +113,8 @@ func (s *Store) OpenPenCode(codeHash string, createdBy *int64, expiresAt int64, 
 		} else if !errors.Is(prevErr, sql.ErrNoRows) {
 			return prevErr
 		}
-		res, err := c.ExecContext(ctx, `INSERT INTO pen_codes (code_hash, created_by, created_at, expires_at, max_uses, use_count, close_reason) VALUES (?,?,?,?,?,0,'')`,
-			codeHash, createdBy, ts, expiresAt, maxUses)
+		res, err := c.ExecContext(ctx, `INSERT INTO pen_codes (code_hash, created_by, created_at, expires_at, max_uses, use_count, close_reason, hmac_key_id) VALUES (?,?,?,?,?,0,'',?)`,
+			codeHash, createdBy, ts, expiresAt, maxUses, hmacKeyID)
 		if err != nil {
 			return err
 		}
@@ -137,6 +138,7 @@ func (s *Store) OpenPenCode(codeHash string, createdBy *int64, expiresAt int64, 
 		pc = &PenCode{
 			ID:              id,
 			CodeHash:        codeHash,
+			HMACKeyID:       hmacKeyID,
 			CreatedBy:       createdBy,
 			CreatedByHandle: creatorHandle,
 			CreatedAt:       ts,

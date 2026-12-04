@@ -23,6 +23,7 @@ type DeviceKey struct {
 	BypassCap      bool
 	CodeHash       string
 	CodeRedeemedAt *int64
+	HMACKeyID      string
 }
 
 func (s *Store) InsertDeviceKey(k *DeviceKey) error {
@@ -108,8 +109,8 @@ func (s *Store) InsertDeviceKeyCappedAudited(k *DeviceKey, maxDevices, maxOpenFo
 		if k.CodeHash != "" {
 			codeHash = k.CodeHash
 		}
-		res, err := c.ExecContext(ctx, `INSERT INTO device_keys (member_id, kind, hs_key_id, created_at, expires_at, bypass_cap, code_hash) VALUES (?,?,?,?,?,?,?)`,
-			k.MemberID, k.Kind, k.HSKeyID, ts, k.ExpiresAt, bypass, codeHash)
+		res, err := c.ExecContext(ctx, `INSERT INTO device_keys (member_id, kind, hs_key_id, created_at, expires_at, bypass_cap, code_hash, hmac_key_id) VALUES (?,?,?,?,?,?,?,?)`,
+			k.MemberID, k.Kind, k.HSKeyID, ts, k.ExpiresAt, bypass, codeHash, k.HMACKeyID)
 		if err != nil {
 			return err
 		}
