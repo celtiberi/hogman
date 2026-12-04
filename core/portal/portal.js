@@ -7,7 +7,7 @@ import { createHostBuilderSection } from './js/host_builder.js';
 import { createAuditSection, createHerdSection, createInvitesSection, createPenCodeSection } from './js/members.js';
 import { applyWorkTheme } from './js/theme.js';
 
-export const PORTAL_VIEWS = Object.freeze(['sites', 'devices', 'members', 'activity', 'settings']);
+export const PORTAL_VIEWS = Object.freeze(['sites', 'devices', 'members', 'invite', 'activity', 'settings']);
 
 // Strict static allowlist mapping URL hashes to known views. Unknown hashes
 // (including any secret-like fragments such as #k=, #c=, #d=, #s=, #i=) are
@@ -20,7 +20,9 @@ const HASH_VIEW_ALIASES = Object.freeze({
   'all-devices': { view: 'devices', openHost: false },
   members: { view: 'members', openHost: false },
   herd: { view: 'members', openHost: false },
-  invite: { view: 'members', openHost: false, openInvite: true },
+  invite: { view: 'invite', openHost: false },
+  invites: { view: 'invite', openHost: false },
+  'pen-code': { view: 'invite', openHost: false },
   activity: { view: 'activity', openHost: false },
   audit: { view: 'activity', openHost: false },
   settings: { view: 'settings', openHost: false },
@@ -31,8 +33,8 @@ export function canAccessView(view, me) {
   if (view === 'sites') return true;
   if (!me || !me.devices) return false;
   if (view === 'devices' || view === 'settings') return true;
-  if (view === 'members') return Boolean(me.is_admin || me.can_invite);
-  if (view === 'activity') return Boolean(me.is_admin);
+  if (view === 'members' || view === 'activity') return Boolean(me.is_admin);
+  if (view === 'invite') return Boolean(me.can_invite || me.is_admin);
   return false;
 }
 
@@ -41,14 +43,13 @@ export function resolvePortalView(rawHash, me) {
   const entry = Object.prototype.hasOwnProperty.call(HASH_VIEW_ALIASES, key)
     ? HASH_VIEW_ALIASES[key]
     : null;
-  if (!entry) return { view: 'sites', openHost: false, openInvite: false };
+  if (!entry) return { view: 'sites', openHost: false };
   if (!canAccessView(entry.view, me)) {
-    return { view: 'sites', openHost: false, openInvite: false };
+    return { view: 'sites', openHost: false };
   }
   return {
     view: entry.view,
     openHost: Boolean(entry.openHost),
-    openInvite: Boolean(entry.openInvite),
   };
 }
 
@@ -77,7 +78,6 @@ export function initPortal({
   let lastMeJSON = null;
   let activeView = 'sites';
   let hostOpen = false;
-  let inviteCardOpen = false;
   let drawerOpen = false;
   let autoRefreshTimer = null;
   let autoRefreshActive = false;
@@ -108,14 +108,7 @@ export function initPortal({
     if (btn) btn.setAttribute('aria-expanded', String(hostOpen));
   };
 
-  const setInviteCardOpen = open => {
-    inviteCardOpen = Boolean(open);
-    if ($('invite-card')) $('invite-card').hidden = !inviteCardOpen;
-    const btn = $('toggle-invite-btn');
-    if (btn) btn.setAttribute('aria-expanded', String(inviteCardOpen));
-  };
-
-  const applyView = (view, { openHost = false, openInvite = false, openPenCode = false } = {}) => {
+  const applyView = (view, { openHost = false } = {}) => {
     const target = canAccessView(view, me) ? view : 'sites';
     activeView = target;
     for (const v of PORTAL_VIEWS) {
@@ -130,15 +123,14 @@ export function initPortal({
       }
     }
     if (target === 'sites' && openHost) setHostOpen(true);
-    if (target === 'members' && openInvite) setInviteCardOpen(true);
-    if (target === 'members' && openPenCode) penCodeSection.setCardOpen(true);
+    refreshOverview();
     setDrawerOpen(false);
   };
 
   const syncViewFromHash = () => {
     if (me && me.billing && me.billing.state === 'renew_only') return;
     const resolved = resolvePortalView(loc && loc.hash ? loc.hash : '', me);
-    applyView(resolved.view, { openHost: resolved.openHost, openInvite: resolved.openInvite });
+    applyView(resolved.view, { openHost: resolved.openHost });
   };
 
   const updateNavVisibility = () => {
@@ -146,7 +138,8 @@ export function initPortal({
     const renewOnly = Boolean(me && me.billing && me.billing.state === 'renew_only');
     if ($('nav-sites')) $('nav-sites').hidden = renewOnly;
     if ($('nav-devices')) $('nav-devices').hidden = renewOnly || !isPersonal;
-    if ($('nav-members')) $('nav-members').hidden = renewOnly || !isPersonal || !(me.is_admin || me.can_invite);
+    if ($('nav-members')) $('nav-members').hidden = renewOnly || !isPersonal || !me.is_admin;
+    if ($('nav-invite')) $('nav-invite').hidden = renewOnly || !isPersonal || !(me.can_invite || me.is_admin);
     if ($('nav-activity')) $('nav-activity').hidden = renewOnly || !isPersonal || !me.is_admin;
     if ($('nav-settings')) $('nav-settings').hidden = renewOnly || !isPersonal;
   };
@@ -158,6 +151,7 @@ export function initPortal({
     cachedAdminDevices: devicesSection.getCached(),
     penCodeView: penCodeSection.getView(),
     isWork,
+    activeView,
   });
 
   const renderProfile = () => {
@@ -325,15 +319,13 @@ export function initPortal({
 
   if ($('toggle-host-btn')) $('toggle-host-btn').onclick = () => setHostOpen(!hostOpen);
   if ($('close-host-btn')) $('close-host-btn').onclick = () => setHostOpen(false);
-  if ($('toggle-invite-btn')) $('toggle-invite-btn').onclick = () => setInviteCardOpen(!inviteCardOpen);
-  if ($('close-invite-card')) $('close-invite-card').onclick = () => setInviteCardOpen(false);
   if ($('nav-toggle')) $('nav-toggle').onclick = () => setDrawerOpen(!drawerOpen);
   if ($('nav-backdrop')) $('nav-backdrop').onclick = () => setDrawerOpen(false);
   if ($('overview-pen-code-badge')) {
     $('overview-pen-code-badge').onclick = ev => {
       if (ev && ev.preventDefault) ev.preventDefault();
-      if (loc) loc.hash = '#members';
-      applyView('members', { openPenCode: true });
+      if (loc) loc.hash = '#invite';
+      applyView('invite');
     };
   }
   if ($('nav-links') && $('nav-links').addEventListener) {
@@ -456,16 +448,15 @@ export function initPortal({
     });
     startAutoRefresh();
     if (!me.devices) return; // a server
+    if ($('invite-card')) $('invite-card').hidden = !me.can_invite;
     if (me.can_invite) {
-      if ($('toggle-invite-btn')) $('toggle-invite-btn').hidden = false;
-      if (!me.is_admin) setInviteCardOpen(true);
       invitesSection.load().catch(e => showErrorIn(doc, 'invite-err', e));
-      if (me.is_admin && me.pen_code_supported) {
-        penCodeSection.load().catch(e => {
-          penCodeSection.setCardOpen(true);
-          showErrorIn(doc, 'pen-code-err', e);
-        });
-      }
+    }
+    if (me.is_admin && me.pen_code_supported) {
+      penCodeSection.load().catch(e => {
+        if ($('pen-code-card')) $('pen-code-card').hidden = false;
+        showErrorIn(doc, 'pen-code-err', e);
+      });
     }
     if (me.is_admin) {
       if ($('herd-body')) $('herd-body').hidden = false;

@@ -77,17 +77,8 @@ export function createPenCodeSection({
 }) {
   const $ = id => doc.getElementById(id);
   let currentView = null;
-  let userExpanded = false;
 
-  const codeNoun = () => (getIsWork() ? 'join code' : 'pen code');
-
-  const setCardOpen = open => {
-    userExpanded = Boolean(open);
-    const card = $('pen-code-card');
-    if (card) card.hidden = !userExpanded;
-    const toggleBtn = $('toggle-pen-code-btn');
-    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(userExpanded));
-  };
+  const codeNoun = () => (getIsWork() ? 'join code' : 'group code');
 
   const setInfo = msg => {
     const elInfo = $('pen-code-info');
@@ -100,36 +91,18 @@ export function createPenCodeSection({
     currentView = view;
     const me = getMe();
     const card = $('pen-code-card');
-    const toggleBtn = $('toggle-pen-code-btn');
     if (!card) return;
     if (!me || !me.is_admin || !me.pen_code_supported || !view) {
       card.hidden = true;
-      if (toggleBtn) toggleBtn.hidden = true;
       if (onChanged) onChanged(null);
       return;
     }
-    const hasLeak = Boolean(
-      (view.open && Array.isArray(view.removable_handles) && view.removable_handles.length > 0) ||
-      (view.recent_closed && Array.isArray(view.recent_closed.removable_handles) && view.recent_closed.removable_handles.length > 0),
-    );
-    if (toggleBtn) {
-      toggleBtn.hidden = false;
-      if (view.open || hasLeak) userExpanded = true;
-      card.hidden = !userExpanded;
-      toggleBtn.setAttribute('aria-expanded', String(userExpanded));
-    } else {
-      card.hidden = false;
-    }
+    card.hidden = false;
 
     const badge = $('pen-code-badge');
     if (badge) {
-      badge.textContent = view.open ? 'Open' : 'Closed';
+      badge.textContent = view.open ? 'Active' : 'Off';
       badge.className = view.open ? 'here' : 'tag';
-    }
-    const btnBadge = $('pen-code-btn-badge');
-    if (btnBadge) {
-      btnBadge.textContent = view.open ? 'Open' : 'Closed';
-      btnBadge.className = view.open ? 'here' : 'tag';
     }
     if ($('pen-code-closed')) $('pen-code-closed').hidden = Boolean(view.open);
     if ($('pen-code-open')) $('pen-code-open').hidden = !view.open;
@@ -153,7 +126,7 @@ export function createPenCodeSection({
     } else {
       if ($('pen-code-meta')) {
         $('pen-code-meta').textContent =
-          `${view.use_count || 0} of ${view.max_uses || 0} used \u00b7 Closes ${formatTimestamp(view.expires_at)}`;
+          `${view.use_count || 0} of ${view.max_uses || 0} used \u00b7 Expires ${formatTimestamp(view.expires_at)}`;
       }
       const capNote = $('pen-code-cap-note');
       if (capNote) {
@@ -175,7 +148,7 @@ export function createPenCodeSection({
         $('pen-code-restart-note').hidden = !hiddenAfterRestart;
         if (hiddenAfterRestart) {
           $('pen-code-restart-note').textContent =
-            `This ${codeNoun()} is still open, but its text isn't saved on disk and was cleared when the server restarted. People who already have it can still join until it closes, or rotate for a fresh ${codeNoun()}.`;
+            `This ${codeNoun()} is still active, but its text isn't saved on disk and was cleared when the server restarted. People who already have it can still join until it expires, or replace it for a fresh link.`;
         }
       }
       if ($('pen-code-active-wrap')) {
@@ -189,17 +162,6 @@ export function createPenCodeSection({
         if ($('pen-code-copy-url')) {
           $('pen-code-copy-url').textContent = 'Copy link';
           $('pen-code-copy-url').onclick = () => copyToClipboard(view.url, $('pen-code-copy-url'), clipboard);
-        }
-        const shortVal = view.short_join || view.code || '';
-        if ($('pen-code-copy-code')) {
-          $('pen-code-copy-code').textContent = 'Copy code';
-          $('pen-code-copy-code').onclick = () => copyToClipboard(shortVal, $('pen-code-copy-code'), clipboard);
-        }
-        const cliCmd = shortVal ? `~/hogman join ${shortVal}` : '';
-        if ($('pen-code-cli')) $('pen-code-cli').textContent = cliCmd;
-        if ($('pen-code-copy-cli')) {
-          $('pen-code-copy-cli').textContent = 'Copy command';
-          $('pen-code-copy-cli').onclick = () => copyToClipboard(cliCmd, $('pen-code-copy-cli'), clipboard);
         }
       }
     }
@@ -254,7 +216,7 @@ export function createPenCodeSection({
         const revBtn = $('pen-code-revoke-btn');
         if (revBtn) {
           const baseLabel = leakTarget.isOpen
-            ? `Close & remove ${n} member${n === 1 ? '' : 's'}`
+            ? `Turn off & remove ${n} member${n === 1 ? '' : 's'}`
             : `Remove ${n} member${n === 1 ? '' : 's'}`;
           revBtn.textContent = baseLabel;
           revBtn.disabled = false;
@@ -321,7 +283,7 @@ export function createPenCodeSection({
       try {
         const view = await api('POST', '/admin/pen-code', { ttl, max_uses: maxUses });
         render(view);
-        setInfo(`Opened ${codeNoun()}.`);
+        setInfo(`Turned on ${codeNoun()}.`);
         if (onAuditChanged) onAuditChanged();
       } catch (e) {
         showErrorIn(doc, 'pen-code-err', e);
@@ -355,7 +317,7 @@ export function createPenCodeSection({
     $('pen-code-rotate-btn').onclick = async () => {
       const btn = $('pen-code-rotate-btn');
       const key = 'pencode-rotate-' + (currentView && currentView.id ? currentView.id : 0);
-      if (!pressTwice(key, btn, 'Rotate? Old code stops working now')) return;
+      if (!pressTwice(key, btn, 'Replace? Old link stops working now')) return;
       if ($('pen-code-err')) $('pen-code-err').hidden = true;
       setInfo('');
       const ttl = ($('pen-code-extend-ttl') && $('pen-code-extend-ttl').value) || '24h';
@@ -364,7 +326,7 @@ export function createPenCodeSection({
       try {
         const view = await api('POST', '/admin/pen-code', { ttl, max_uses: maxUses });
         render(view);
-        setInfo(`Rotated ${codeNoun()}. The previous code no longer works.`);
+        setInfo(`Replaced ${codeNoun()}. The old link no longer works.`);
         if (onAuditChanged) onAuditChanged();
       } catch (e) {
         showErrorIn(doc, 'pen-code-err', e);
@@ -383,7 +345,7 @@ export function createPenCodeSection({
       try {
         const view = await api('DELETE', '/admin/pen-code');
         render(view);
-        setInfo(`Closed ${codeNoun()}.`);
+        setInfo(`Turned off ${codeNoun()}.`);
         if (onAuditChanged) onAuditChanged();
       } catch (e) {
         showErrorIn(doc, 'pen-code-err', e);
@@ -393,14 +355,7 @@ export function createPenCodeSection({
     };
   }
 
-  if ($('toggle-pen-code-btn')) {
-    $('toggle-pen-code-btn').onclick = () => setCardOpen(!userExpanded);
-  }
-  if ($('close-pen-code-card')) {
-    $('close-pen-code-card').onclick = () => setCardOpen(false);
-  }
-
-  return { load, setCardOpen, getView: () => currentView };
+  return { load, getView: () => currentView };
 }
 
 export function createHerdSection({

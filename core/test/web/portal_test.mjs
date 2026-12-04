@@ -17,7 +17,7 @@ import {
 } from '../../portal/js/dom.js';
 import { createHostBuilderSection } from '../../portal/js/host_builder.js';
 import { createAuditSection, createHerdSection, createPenCodeSection } from '../../portal/js/members.js';
-import { initPortal, resolvePortalView } from '../../portal/portal.js';
+import { initPortal, PORTAL_VIEWS, resolvePortalView } from '../../portal/portal.js';
 
 class FakeClassList {
   constructor() {
@@ -479,8 +479,7 @@ test('createDevicesSection unifies member/admin device lists, filters Mine|All|P
     'devices-intro', 'devices-filter-bar', 'devices-q', 'devices-filter', 'devices-refresh',
     'device-card-hint', 'add-device-card', 'add-device-close', 'adderr',
     'pending-keys-wrap', 'pending-keys-title', 'pending-keys', 'pending-keys-err',
-    'add-personal', 'newlink', 'qr', 'computer-line', 'linktext', 'copy',
-    'device-cli-wrap', 'device-cli', 'copy-device-cli', 'expires',
+    'add-personal', 'newlink', 'qr', 'computer-line', 'linktext', 'copy', 'expires',
   ];
   const { byId, doc } = makeFakeDoc(ids);
   byId.qr.removeAttribute = () => {};
@@ -581,7 +580,7 @@ test('createDevicesSection unifies member/admin device lists, filters Mine|All|P
   const headChildren = byId['pending-keys'].children[1].children[0].children[0].children;
   assert.ok(headChildren.some(c => c.textContent === 'bob'), 'admin pending key row must show member handle');
 
-  // Personal device adder mints short #d= code, shows ~/hogman join command, and hides on cancel.
+  // Personal device adder mints one-time link, shows link + QR, and hides on cancel.
   const adder = createDeviceLinkAdder({
     doc,
     api,
@@ -594,8 +593,7 @@ test('createDevicesSection unifies member/admin device lists, filters Mine|All|P
   await byId['add-personal'].onclick();
   assert.deepEqual(apiCalls[apiCalls.length - 1], { method: 'POST', path: '/devices', body: { kind: 'personal' } });
   assert.equal(byId.newlink.hidden, false);
-  assert.equal(byId['device-cli-wrap'].hidden, false);
-  assert.equal(byId['device-cli'].textContent, '~/hogman join demo/k7m4-p9x2-q3w8');
+  assert.equal(byId.linktext.textContent, 'https://demo.gate.hogman.network/join#d=k7m4-p9x2-q3w8');
   assert.ok(byId.expires.textContent.includes('7 days'));
   assert.equal(createdCount, 1);
 
@@ -960,14 +958,14 @@ test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle,
   assert.equal(apiCalls.length, 0);
   assert.equal(byId['pen-code-card'].hidden, true);
 
-  // 2. Admin with pen_code_supported loads closed state.
+  // 2. Admin with pen_code_supported loads Off state.
   me = { is_admin: true, pen_code_supported: true };
   await section.load();
   assert.equal(apiCalls.length, 1);
   assert.equal(byId['pen-code-card'].hidden, false);
   assert.equal(byId['pen-code-closed'].hidden, false);
   assert.equal(byId['pen-code-open'].hidden, true);
-  assert.equal(byId['pen-code-badge'].textContent, 'Closed');
+  assert.equal(byId['pen-code-badge'].textContent, 'Off');
 
   // 3. Invalid max_uses shows client error without hitting API.
   byId['pen-code-max-uses'].value = '500';
@@ -975,43 +973,39 @@ test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle,
   assert.equal(byId['pen-code-err'].hidden, false);
   assert.equal(apiCalls.length, 1);
 
-  // 4. Open pen code shows QR, link, CLI command, device-cap bottleneck note, and leak panel.
+  // 4. Turning on group pen code shows QR, link, device-cap bottleneck note, and leak panel.
   byId['pen-code-max-uses'].value = '5';
   await byId['pen-code-open-form'].onsubmit({ preventDefault() {} });
   assert.deepEqual(apiCalls[1], { method: 'POST', path: '/admin/pen-code', body: { ttl: '24h', max_uses: 5 } });
-  assert.equal(byId['pen-code-badge'].textContent, 'Open');
+  assert.equal(byId['pen-code-badge'].textContent, 'Active');
   assert.equal(byId['pen-code-url'].textContent, 'https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8');
-  assert.equal(byId['pen-code-cli'].textContent, '~/hogman join bobo/k7m4-p9x2-q3w8');
+  assert.match(byId['pen-code-meta'].textContent, /^2 of 5 used · Expires /);
   assert.equal(byId['pen-code-cap-note'].hidden, false);
   assert.match(byId['pen-code-cap-note'].textContent, /499\/500 devices used/);
   assert.equal(byId['pen-code-leak'].hidden, false);
   assert.match(byId['pen-code-leak-summary'].textContent, /bob, carol/);
   assert.match(byId['pen-code-leak-skipped'].textContent, /dave/);
-  assert.equal(byId['pen-code-revoke-btn'].textContent, 'Close & remove 2 members');
+  assert.equal(byId['pen-code-revoke-btn'].textContent, 'Turn off & remove 2 members');
 
-  // Copy buttons work cleanly.
+  // Single Copy link button works cleanly without mutating label.
   await byId['pen-code-copy-url'].onclick();
-  await byId['pen-code-copy-code'].onclick();
-  await byId['pen-code-copy-cli'].onclick();
-  assert.deepEqual(copied, [
-    'https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8',
-    'bobo/k7m4-p9x2-q3w8',
-    '~/hogman join bobo/k7m4-p9x2-q3w8',
-  ]);
+  assert.deepEqual(copied, ['https://bobo.gate.hogman.network/join#c=k7m4-p9x2-q3w8']);
+  assert.equal(byId['pen-code-copy-url'].textContent, 'Copy link');
 
-  // 5. Extend and press-twice Rotate.
+  // 5. Extend time and press-twice Replace code.
   await byId['pen-code-extend-btn'].onclick();
   assert.deepEqual(apiCalls[2], { method: 'POST', path: '/admin/pen-code/extend', body: { ttl: '7d' } });
 
   await byId['pen-code-rotate-btn'].onclick();
-  assert.equal(apiCalls.length, 3, 'first click on Rotate must only arm');
+  assert.equal(apiCalls.length, 3, 'first click on Replace code must only arm');
+  assert.equal(byId['pen-code-rotate-btn'].textContent, 'Replace? Old link stops working now');
   await byId['pen-code-rotate-btn'].onclick();
   assert.deepEqual(apiCalls[3], { method: 'POST', path: '/admin/pen-code', body: { ttl: '7d', max_uses: 5 } });
 
-  // 6. Close keeps post-close leak containment visible via recent_closed.
+  // 6. Turn off code keeps post-close leak containment visible via recent_closed.
   await byId['pen-code-close-btn'].onclick();
   assert.deepEqual(apiCalls[4], { method: 'DELETE', path: '/admin/pen-code', body: undefined });
-  assert.equal(byId['pen-code-badge'].textContent, 'Closed');
+  assert.equal(byId['pen-code-badge'].textContent, 'Off');
   assert.equal(byId['pen-code-leak'].hidden, false);
   assert.equal(byId['pen-code-revoke-btn'].textContent, 'Remove 2 members');
 
@@ -1044,36 +1038,52 @@ test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle,
   assert.equal(byId['pen-code-restart-note'].hidden, false);
   assert.equal(byId['pen-code-active-wrap'].hidden, true);
 
-  // 9. Persistent open-door banner + sidebar badges show when open (Personal vs Work) and hide when closed.
+  // 9. Persistent active-code banner + clear sidebar pills (ACTIVE / RENEW) without solo-owner false alerts.
   const ovDom = makeFakeDoc([
     'overview-pen-code-badge', 'nav-sites-count', 'nav-devices-count',
-    'nav-members-count', 'nav-members-dot', 'nav-settings-dot',
+    'nav-members-count', 'nav-invite-live', 'nav-settings-renew',
   ]);
   renderOverview(ovDom.doc, {
-    me: { is_admin: true, is_owner: true, owners: 2, devices: [{ id: 1 }] },
+    me: { is_admin: true, is_owner: true, owners: 1, devices: [{ id: 1 }], billing: { state: 'active' } },
     herd: { q: '', total: 3, unfilteredTotal: 3 },
     cachedSites: [{ name: 'blog.demo.pens.example.com' }],
     cachedAdminDevices: [{ id: 1 }, { id: 2 }],
     penCodeView: serverState,
     isWork: false,
+    activeView: 'sites',
   });
   assert.equal(ovDom.byId['overview-pen-code-badge'].hidden, false);
-  assert.equal(ovDom.byId['nav-members-dot'].hidden, false);
+  assert.equal(ovDom.byId['nav-invite-live'].hidden, false);
+  assert.equal(ovDom.byId['nav-settings-renew'].hidden, true, 'solo owner with healthy billing must not show RENEW pill');
   assert.equal(ovDom.byId['nav-sites-count'].textContent, '1');
   assert.equal(ovDom.byId['nav-devices-count'].textContent, '2');
   assert.equal(ovDom.byId['nav-members-count'].textContent, '3');
-  assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Pen code is open.*1 of 10 used/);
+  assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Group pen code is active.*1 of 10 used.*Expires /);
 
+  // Banner hides while already viewing #invite, while ACTIVE pill remains on the sidebar tab.
   renderOverview(ovDom.doc, {
-    me: { is_admin: true, is_owner: true, owners: 1, devices: [{ id: 1 }] },
+    me: { is_admin: true, is_owner: true, owners: 1, devices: [{ id: 1 }], billing: { state: 'grace' } },
     herd: { q: '', total: 3, unfilteredTotal: 3 },
     cachedSites: [],
     cachedAdminDevices: [],
     penCodeView: serverState,
     isWork: true,
+    activeView: 'invite',
   });
-  assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Join code is open.*1 of 10 used/);
-  assert.equal(ovDom.byId['nav-settings-dot'].hidden, false, 'solo owner sets warning dot on Settings');
+  assert.equal(ovDom.byId['overview-pen-code-badge'].hidden, true, 'active-code banner hides while on Invite tab');
+  assert.equal(ovDom.byId['nav-invite-live'].hidden, false);
+  assert.equal(ovDom.byId['nav-settings-renew'].hidden, false, 'billing grace period shows RENEW pill on Settings');
+
+  renderOverview(ovDom.doc, {
+    me: { is_admin: true, is_owner: true, owners: 1, devices: [{ id: 1 }], billing: { state: 'active' } },
+    herd: { q: '', total: 3, unfilteredTotal: 3 },
+    cachedSites: [],
+    cachedAdminDevices: [],
+    penCodeView: serverState,
+    isWork: true,
+    activeView: 'members',
+  });
+  assert.match(ovDom.byId['overview-pen-code-badge'].textContent, /Team join code is active.*1 of 10 used.*Expires /);
 
   // 10. Herd shows pen-code provenance badge and Audit renders pen_code.* labels + warn styles.
   const herdDom = makeFakeDoc(['herd-err', 'herd-count', 'herd-more', 'herd-q', 'herd-form', 'members', 'solo-owner']);
@@ -1241,27 +1251,32 @@ test('portal copy avoids hardware brand lists', () => {
 });
 
 test('strict allowlist hash router blocks unknown/secret fragments and restricts regular members from admin views', async () => {
+  assert.deepEqual([...PORTAL_VIEWS], ['sites', 'devices', 'members', 'invite', 'activity', 'settings']);
   const adminMe = { is_admin: true, can_invite: true, devices: [{ id: 1 }] };
+  const inviterMe = { is_admin: false, can_invite: true, devices: [{ id: 1 }] };
   const memberMe = { is_admin: false, can_invite: false, devices: [{ id: 1 }] };
 
   // Valid views and legacy aliases resolve cleanly.
-  assert.deepEqual(resolvePortalView('#sites', adminMe), { view: 'sites', openHost: false, openInvite: false });
-  assert.deepEqual(resolvePortalView('#host', memberMe), { view: 'sites', openHost: true, openInvite: false });
-  assert.deepEqual(resolvePortalView('#mine', memberMe), { view: 'devices', openHost: false, openInvite: false });
-  assert.deepEqual(resolvePortalView('#all-devices', adminMe), { view: 'devices', openHost: false, openInvite: false });
-  assert.deepEqual(resolvePortalView('#herd', adminMe), { view: 'members', openHost: false, openInvite: false });
-  assert.deepEqual(resolvePortalView('#invite', adminMe), { view: 'members', openHost: false, openInvite: true });
-  assert.deepEqual(resolvePortalView('#audit', adminMe), { view: 'activity', openHost: false, openInvite: false });
-  assert.deepEqual(resolvePortalView('#settings', memberMe), { view: 'settings', openHost: false, openInvite: false });
+  assert.deepEqual(resolvePortalView('#sites', adminMe), { view: 'sites', openHost: false });
+  assert.deepEqual(resolvePortalView('#host', memberMe), { view: 'sites', openHost: true });
+  assert.deepEqual(resolvePortalView('#mine', memberMe), { view: 'devices', openHost: false });
+  assert.deepEqual(resolvePortalView('#all-devices', adminMe), { view: 'devices', openHost: false });
+  assert.deepEqual(resolvePortalView('#herd', adminMe), { view: 'members', openHost: false });
+  assert.deepEqual(resolvePortalView('#invite', adminMe), { view: 'invite', openHost: false });
+  assert.deepEqual(resolvePortalView('#invites', inviterMe), { view: 'invite', openHost: false });
+  assert.deepEqual(resolvePortalView('#members', inviterMe), { view: 'sites', openHost: false });
+  assert.deepEqual(resolvePortalView('#audit', adminMe), { view: 'activity', openHost: false });
+  assert.deepEqual(resolvePortalView('#settings', memberMe), { view: 'settings', openHost: false });
 
   // Secret-like or untrusted hashes always fall back to 'sites' (never parsed or echoed).
   for (const bad of ['#k=secret123', '#c=k7m4-p9x2-q3w8', '#d=k7m4-p9x2-q3w8', '#s=k7m4-p9x2-q3w8', '#i=k7m4-p9x2-q3w8', '#__proto__', '#constructor', '#<img src=x>']) {
-    assert.deepEqual(resolvePortalView(bad, adminMe), { view: 'sites', openHost: false, openInvite: false }, `bad hash ${bad}`);
+    assert.deepEqual(resolvePortalView(bad, adminMe), { view: 'sites', openHost: false }, `bad hash ${bad}`);
   }
 
-  // Regular member navigating directly to #members or #activity falls back to 'sites' and makes zero /api/admin/* calls.
-  assert.deepEqual(resolvePortalView('#members', memberMe), { view: 'sites', openHost: false, openInvite: false });
-  assert.deepEqual(resolvePortalView('#activity', memberMe), { view: 'sites', openHost: false, openInvite: false });
+  // Regular member navigating directly to #members, #invite, or #activity falls back to 'sites' and makes zero /api/admin/* calls.
+  assert.deepEqual(resolvePortalView('#members', memberMe), { view: 'sites', openHost: false });
+  assert.deepEqual(resolvePortalView('#invite', memberMe), { view: 'sites', openHost: false });
+  assert.deepEqual(resolvePortalView('#activity', memberMe), { view: 'sites', openHost: false });
 
   const byId = {};
   const winListeners = new Map();
@@ -1317,6 +1332,7 @@ test('strict allowlist hash router blocks unknown/secret fragments and restricts
   assert.equal(byId['view-sites'].hidden, false);
   assert.equal(byId['view-activity'].hidden, true);
   assert.equal(byId['nav-members'].hidden, true);
+  assert.equal(byId['nav-invite'].hidden, true);
   assert.equal(byId['nav-activity'].hidden, true);
   assert.equal(byId['nav-settings'].hidden, false);
   assert.equal(byId['pen-delete'].hidden, true);
@@ -1404,11 +1420,22 @@ test('copyToClipboard keeps button labels static, shows auto-dismissing toast, a
   assert.equal(byId['copy-toast'].hidden, true);
   assert.equal(byId['copy-toast'].classList.contains('is-error'), false);
 
-  // Portal HTML contains the live status toast and omits redundant Copy code buttons on link cards.
+  // Portal HTML contains the live status toast, dedicated Invite tab, clear sidebar pills, and omits removed drawers/dots/redundant copy controls.
   const html = fs.readFileSync(new URL('../../portal/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="copy-toast"[^>]*role="status"[^>]*aria-live="polite"[^>]*hidden/);
-  assert.doesNotMatch(html, /id="invite-copy-code"/);
-  assert.doesNotMatch(html, /id="copy-device-code"/);
+  assert.match(html, /id="view-invite"/);
+  assert.match(html, /id="nav-invite"/);
+  assert.match(html, /id="nav-invite-live"/);
+  assert.match(html, /id="nav-settings-renew"/);
+  for (const removedId of [
+    'invite-copy-code', 'copy-device-code', 'device-cli-wrap',
+    'pen-code-copy-code', 'pen-code-cli', 'pen-code-copy-cli',
+    'nav-members-dot', 'nav-settings-dot',
+    'toggle-pen-code-btn', 'toggle-invite-btn',
+    'close-pen-code-card', 'close-invite-card',
+  ]) {
+    assert.doesNotMatch(html, new RegExp(`id="${removedId}"`), `removed element #${removedId} still in index.html`);
+  }
 });
 
 test('pen code meta and overview banner default omitted use_count (Go omitempty 0) to 0', async () => {

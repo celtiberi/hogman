@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Portal (`core/portal`): give invites a dedicated `Invite` sidebar tab (`#view-invite`, 6 views total) with always-visible **Invite one person** and **Invite a group (pen code)** panels, keep **The herd** strictly for existing members, replace unexplained sidebar yellow dots with explicit `ACTIVE` (group code active) and `RENEW` (billing grace/renew-only) pills, use plain-English group-code actions (`Turn on group code`, `Extend time`, `Replace code`, `Turn off code`), and simplify all link cards (`Single-use invite`, `Group pen code`, `Add another device`) to QR + URL + a single `Copy link` button.
+
 ### Fixed
-- Portal (`core/portal`): keep copy button labels static instead of permanently rewriting them to `Copied`, show an auto-dismissing `Copied to clipboard` / `Copy failed` status toast, remove the redundant `Copy code` buttons from the Single-use invite and Add another device link cards, and default omitted `use_count` (`0` under Go `omitempty`) to `0` on the Pen code card and overview banner instead of rendering `undefined of N used`.
+- Portal (`core/portal`): keep copy button labels static instead of permanently rewriting them to `Copied`, show an auto-dismissing `Copied to clipboard` / `Copy failed` status toast, and default omitted `use_count` (`0` under Go `omitempty`) to `0` on the group pen-code panel and overview banner instead of rendering `undefined of N used`.
 
 ## [2026.12.02-85ea840] - 2026-12-02
 

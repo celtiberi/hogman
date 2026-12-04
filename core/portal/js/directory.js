@@ -1,6 +1,6 @@
 import { copyToClipboard, el, formatTimestamp, presenceBadge, showErrorIn } from './dom.js';
 
-export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices, penCodeView = null, isWork = false }) {
+export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices, penCodeView = null, isWork = false, activeView = '' }) {
   if (!me) return;
   const $ = id => doc.getElementById(id);
 
@@ -32,15 +32,15 @@ export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices,
   }
 
   const pcOpen = Boolean(me.is_admin && penCodeView && penCodeView.open);
-  const membersDot = $('nav-members-dot');
-  if (membersDot) membersDot.hidden = !pcOpen;
+  const inviteLive = $('nav-invite-live');
+  if (inviteLive) inviteLive.hidden = !pcOpen;
 
   const pcBanner = $('overview-pen-code-badge');
   if (pcBanner) {
-    if (pcOpen) {
-      const label = isWork ? 'Join code is open' : 'Pen code is open';
+    if (pcOpen && activeView !== 'invite') {
+      const label = isWork ? 'Team join code is active' : 'Group pen code is active';
       pcBanner.textContent =
-        `${label} \u00b7 ${penCodeView.use_count || 0} of ${penCodeView.max_uses || 0} used \u00b7 Closes ${formatTimestamp(penCodeView.expires_at)} \u00b7 Manage \u2192`;
+        `${label} \u00b7 ${penCodeView.use_count || 0} of ${penCodeView.max_uses || 0} used \u00b7 Expires ${formatTimestamp(penCodeView.expires_at)} \u00b7 Manage \u2192`;
       pcBanner.hidden = false;
     } else {
       pcBanner.textContent = '';
@@ -48,11 +48,10 @@ export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices,
     }
   }
 
-  const settingsDot = $('nav-settings-dot');
-  if (settingsDot) {
+  const settingsRenew = $('nav-settings-renew');
+  if (settingsRenew) {
     const billingUrgent = Boolean(me.billing && (me.billing.state === 'grace' || me.billing.state === 'renew_only'));
-    const soloOwner = Boolean(me.is_owner && me.owners === 1);
-    settingsDot.hidden = !(billingUrgent || soloOwner);
+    settingsRenew.hidden = !billingUrgent;
   }
 }
 
