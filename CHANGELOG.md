@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Portal (`core/portal`): keep copy button labels static instead of permanently rewriting them to `Copied`, show an auto-dismissing `Copied to clipboard` / `Copy failed` status toast, and remove the redundant `Copy code` buttons from the Single-use invite and Add another device link cards.
+
 ## [2026.12.02-85ea840] - 2026-12-02
 
 ### Added

@@ -1370,3 +1370,28 @@ ul.devices li.audit-row {
   .settings-kv dd { margin-bottom: 0.55rem; }
   ul.devices li.audit-row { align-items: flex-start; flex-direction: column; gap: 0.25rem; }
 }
+
+.copy-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: 0.55rem 0.95rem;
+  border-radius: var(--card-radius);
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+  color: var(--ok);
+  font-size: 0.88rem;
+  font-weight: 600;
+  box-shadow: var(--panel-shadow);
+  pointer-events: none;
+  max-width: min(90vw, 360px);
+  text-align: center;
+}
+
+.copy-toast.is-error {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}

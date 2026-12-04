@@ -7,6 +7,7 @@ import { renderBillingBanner, renderPenDelete, renderSettingsPlan } from '../../
 import { createDeviceLinkAdder, createDevicesSection, renderPendingDeviceKeys } from '../../portal/js/devices.js';
 import { renderDirectory, renderOverview } from '../../portal/js/directory.js';
 import {
+  copyToClipboard,
   createPressTwice,
   formatDuration,
   formatTimeLeft,
@@ -71,14 +72,19 @@ class FakeNode {
 
 function makeFakeDoc(ids = []) {
   const byId = Object.fromEntries(ids.map(id => [id, new FakeNode('div', id)]));
-  return {
-    byId,
-    doc: {
-      getElementById: id => byId[id] || null,
-      createElement: tag => new FakeNode(tag),
-      createTextNode: text => ({ textContent: String(text) }),
+  const doc = {
+    getElementById: id => byId[id] || null,
+    createElement: tag => {
+      const node = new FakeNode(tag);
+      node.ownerDocument = doc;
+      return node;
     },
+    createTextNode: text => ({ textContent: String(text) }),
   };
+  for (const node of Object.values(byId)) {
+    node.ownerDocument = doc;
+  }
+  return { byId, doc };
 }
 
 function findButton(root, label) {
@@ -298,7 +304,8 @@ function findByTag(root, tag) {
 }
 
 test('renderDirectory provides Copy URL to all members and inline Edit note + press-twice Remove to managers', async () => {
-  const { byId, doc } = makeFakeDoc(['sites', 'sites-err', 'sites-info', 'sites-empty', 'directory']);
+  const { byId, doc } = makeFakeDoc(['sites', 'sites-err', 'sites-info', 'sites-empty', 'directory', 'copy-toast']);
+  byId['copy-toast'].hidden = true;
   const apiCalls = [];
   const api = async (method, path, body) => {
     apiCalls.push({ method, path, body });
@@ -350,7 +357,9 @@ test('renderDirectory provides Copy URL to all members and inline Edit note + pr
   assert.equal(findButton(items[0], 'Remove'), null);
   await copyOther.onclick();
   assert.equal(copied, 'https://other.demo.pens.example.com');
-  assert.equal(copyOther.textContent, 'Copied');
+  assert.equal(copyOther.textContent, 'Copy URL');
+  assert.equal(byId['copy-toast'].hidden, false);
+  assert.equal(byId['copy-toast'].textContent, 'Copied to clipboard');
 
   // Managed server site: inline Edit note sends PATCH /names/photos.
   const editBtn = findButton(items[1], 'Edit note');
@@ -471,7 +480,7 @@ test('createDevicesSection unifies member/admin device lists, filters Mine|All|P
     'device-card-hint', 'add-device-card', 'add-device-close', 'adderr',
     'pending-keys-wrap', 'pending-keys-title', 'pending-keys', 'pending-keys-err',
     'add-personal', 'newlink', 'qr', 'computer-line', 'linktext', 'copy',
-    'copy-device-code', 'device-cli-wrap', 'device-cli', 'copy-device-cli', 'expires',
+    'device-cli-wrap', 'device-cli', 'copy-device-cli', 'expires',
   ];
   const { byId, doc } = makeFakeDoc(ids);
   byId.qr.removeAttribute = () => {};
@@ -572,7 +581,7 @@ test('createDevicesSection unifies member/admin device lists, filters Mine|All|P
   const headChildren = byId['pending-keys'].children[1].children[0].children[0].children;
   assert.ok(headChildren.some(c => c.textContent === 'bob'), 'admin pending key row must show member handle');
 
-  // Personal device adder mints short #d= code, shows Copy code + ~/hogman join command, and hides on cancel.
+  // Personal device adder mints short #d= code, shows ~/hogman join command, and hides on cancel.
   const adder = createDeviceLinkAdder({
     doc,
     api,
@@ -585,7 +594,6 @@ test('createDevicesSection unifies member/admin device lists, filters Mine|All|P
   await byId['add-personal'].onclick();
   assert.deepEqual(apiCalls[apiCalls.length - 1], { method: 'POST', path: '/devices', body: { kind: 'personal' } });
   assert.equal(byId.newlink.hidden, false);
-  assert.equal(byId['copy-device-code'].hidden, false);
   assert.equal(byId['device-cli-wrap'].hidden, false);
   assert.equal(byId['device-cli'].textContent, '~/hogman join demo/k7m4-p9x2-q3w8');
   assert.ok(byId.expires.textContent.includes('7 days'));
@@ -1340,4 +1348,65 @@ test('strict allowlist hash router blocks unknown/secret fragments and restricts
   assert.ok(findButton(planDom.byId['settings-renew-row'], 'Renew now'));
 
   portal.destroy();
+});
+
+test('copyToClipboard keeps button labels static, shows auto-dismissing toast, and portal omits redundant Copy code buttons', async () => {
+  const { byId, doc } = makeFakeDoc(['copy-toast', 'b1', 'b2']);
+  byId['copy-toast'].hidden = true;
+  byId.b1.textContent = 'Copy link';
+  byId.b2.textContent = 'Copy command';
+
+  const timers = new Map();
+  let nextId = 1;
+  const cleared = [];
+  const opts = {
+    setTimer: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimer: id => {
+      cleared.push(id);
+      timers.delete(id);
+    },
+  };
+
+  let copied = '';
+  const okClip = { writeText: async text => { copied = text; } };
+  assert.equal(await copyToClipboard('https://demo.example/join#i=abc', byId.b1, okClip, opts), true);
+  assert.equal(copied, 'https://demo.example/join#i=abc');
+  assert.equal(byId.b1.textContent, 'Copy link');
+  assert.equal(byId['copy-toast'].hidden, false);
+  assert.equal(byId['copy-toast'].textContent, 'Copied to clipboard');
+  assert.equal(byId['copy-toast'].classList.contains('is-error'), false);
+  assert.equal(timers.get(1).ms, 2000);
+
+  // Repeat copy on a second button cancels the first toast timer and leaves both labels intact.
+  assert.equal(await copyToClipboard('~/hogman join demo/abc', byId.b2, okClip, opts), true);
+  assert.deepEqual(cleared, [1]);
+  assert.equal(byId.b1.textContent, 'Copy link');
+  assert.equal(byId.b2.textContent, 'Copy command');
+  assert.equal(byId['copy-toast'].hidden, false);
+
+  // Firing the active timer dismisses and clears the toast.
+  timers.get(2).fn();
+  assert.equal(byId['copy-toast'].hidden, true);
+  assert.equal(byId['copy-toast'].textContent, '');
+
+  // Clipboard error shows an error toast without mutating the button text.
+  const failClip = { writeText: async () => { throw new Error('denied'); } };
+  assert.equal(await copyToClipboard('secret', byId.b1, failClip, opts), false);
+  assert.equal(byId.b1.textContent, 'Copy link');
+  assert.equal(byId['copy-toast'].hidden, false);
+  assert.equal(byId['copy-toast'].textContent, 'Copy failed');
+  assert.equal(byId['copy-toast'].classList.contains('is-error'), true);
+  timers.get(3).fn();
+  assert.equal(byId['copy-toast'].hidden, true);
+  assert.equal(byId['copy-toast'].classList.contains('is-error'), false);
+
+  // Portal HTML contains the live status toast and omits redundant Copy code buttons on link cards.
+  const html = fs.readFileSync(new URL('../../portal/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="copy-toast"[^>]*role="status"[^>]*aria-live="polite"[^>]*hidden/);
+  assert.doesNotMatch(html, /id="invite-copy-code"/);
+  assert.doesNotMatch(html, /id="copy-device-code"/);
 });

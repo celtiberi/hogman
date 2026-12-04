@@ -245,7 +245,6 @@
                 <div class="linkbox" id="linktext"></div>
                 <p class="copy-row">
                   <button id="copy" type="button">Copy link</button>
-                  <button id="copy-device-code" type="button" hidden>Copy code</button>
                   <span class="muted small" id="expires"></span>
                 </p>
                 <div id="device-cli-wrap" hidden>
@@ -395,7 +394,6 @@
                 <div class="linkbox" id="invite-link"></div>
                 <p class="copy-row">
                   <button id="invite-copy" type="button">Copy link</button>
-                  <button id="invite-copy-code" type="button" hidden>Copy code</button>
                   <span class="muted small" id="invite-exp"></span>
                 </p>
               </div>
@@ -475,6 +473,7 @@
   </main>
 </div>
 
+<div id="copy-toast" class="copy-toast" role="status" aria-live="polite" hidden></div>
 <script type="module" src="/portal.js"></script>
 </body>
 </html>

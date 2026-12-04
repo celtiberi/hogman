@@ -130,12 +130,44 @@ export function setQR(img, svg, show) {
   }
 }
 
-export async function copyToClipboard(text, btn, clipboard = globalThis.navigator?.clipboard) {
+const copyToastTimers = new WeakMap();
+
+export function showCopyToast(doc, message, {
+  isError = false,
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = id => clearTimeout(id),
+  durationMs = isError ? 2500 : 2000,
+} = {}) {
+  const toast = doc && typeof doc.getElementById === 'function' ? doc.getElementById('copy-toast') : null;
+  if (!toast) return;
+  const prev = copyToastTimers.get(toast);
+  if (prev !== undefined) clearTimer(prev);
+  toast.textContent = message;
+  if (toast.classList && typeof toast.classList.toggle === 'function') {
+    toast.classList.toggle('is-error', Boolean(isError));
+  }
+  toast.hidden = false;
+  const tid = setTimer(() => {
+    copyToastTimers.delete(toast);
+    toast.hidden = true;
+    toast.textContent = '';
+    if (toast.classList && typeof toast.classList.remove === 'function') {
+      toast.classList.remove('is-error');
+    }
+  }, durationMs);
+  if (tid && typeof tid.unref === 'function') tid.unref();
+  copyToastTimers.set(toast, tid);
+}
+
+export async function copyToClipboard(text, btn, clipboard = globalThis.navigator?.clipboard, opts = {}) {
+  const targetDoc = opts.doc || (btn && btn.ownerDocument) || globalThis.document || null;
   try {
     await clipboard.writeText(text);
-    btn.textContent = 'Copied';
+    showCopyToast(targetDoc, 'Copied to clipboard', { ...opts, isError: false });
+    return true;
   } catch (_) {
-    btn.textContent = 'Copy failed';
+    showCopyToast(targetDoc, 'Copy failed', { ...opts, isError: true });
+    return false;
   }
 }
 

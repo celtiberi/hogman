@@ -51,16 +51,6 @@ export function createInvitesSection({ doc, api, pressTwice, clipboard, getMe })
       $('invite-exp').textContent = `Works once, until ${formatTimestamp(r.expires_at)}.`;
       $('invite-copy').textContent = 'Copy link';
       $('invite-copy').onclick = () => copyToClipboard(r.url, $('invite-copy'), clipboard);
-      const shortVal = r.short_join || r.code || '';
-      if ($('invite-copy-code')) {
-        if (shortVal) {
-          $('invite-copy-code').hidden = false;
-          $('invite-copy-code').textContent = 'Copy code';
-          $('invite-copy-code').onclick = () => copyToClipboard(shortVal, $('invite-copy-code'), clipboard);
-        } else {
-          $('invite-copy-code').hidden = true;
-        }
-      }
       $('invite-new').hidden = false;
       $('invite-note').value = '';
       await load();
