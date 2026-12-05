@@ -584,6 +584,38 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 	suffix := "." + zone
 	agg := make(map[ctAggKey]*ctAggState)
 
+	// #2854: For each local share, compute the earliest not_before covered by
+	// known serials (current leaf cert and any CT entry whose serial matches
+	// issued-serials history). Only unmatched certs strictly older than that
+	// earliest recorded cert stay soft ("likely a previous renewal"); any
+	// unmatched cert issued between two recorded renewals fails hard.
+	earliestKnownNotBefore := make(map[string]time.Time, len(localInfo))
+	for fqdn, li := range localInfo {
+		if li != nil && !li.currentNotBefore.IsZero() {
+			earliestKnownNotBefore[fqdn] = li.currentNotBefore
+		}
+	}
+	for _, e := range entries {
+		normSerial := normalizeHexSerial(e.SerialNumber)
+		if normSerial == "" {
+			continue
+		}
+		nb, hasNB := parseCTTime(e.NotBefore)
+		if !hasNB {
+			continue
+		}
+		for _, rawName := range extractCTEntryNames(e) {
+			dnsName := normalizeDNSName(rawName)
+			li := localInfo[dnsName]
+			if li == nil || !li.knownSerials[normSerial] {
+				continue
+			}
+			if cur, ok := earliestKnownNotBefore[dnsName]; !ok || nb.Before(cur) {
+				earliestKnownNotBefore[dnsName] = nb
+			}
+		}
+	}
+
 	for _, e := range entries {
 		names := extractCTEntryNames(e)
 		if len(names) == 0 {
@@ -621,12 +653,14 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 				matched := li.knownSerials[normSerial]
 				localMatchPtr = &matched
 				if !expired && !matched {
-					// #2839 C1: if the unmatched active cert was issued strictly before
-					// the local current cert's not_before, it is likely a previous
-					// renewal from before issued-serials history existed — report it
-					// distinctly as a soft unverified note rather than a hard failure.
-					// Unparseable not_before or not_before >= currentNotBefore fails hard.
-					if hasNB && !li.currentNotBefore.IsZero() && nb.Before(li.currentNotBefore) {
+					// #2839 C1 / #2854: only unmatched active certs issued strictly before
+					// the earliest known cert for this share (earliest CT entry matching
+					// issued-serials history, or the current leaf cert when no earlier
+					// history exists) are treated as soft likely prior renewals. Unparseable
+					// not_before or not_before >= cutoff fails hard, catching rogue certs
+					// issued between two recorded renewals.
+					cutoff := earliestKnownNotBefore[dnsName]
+					if hasNB && !cutoff.IsZero() && nb.Before(cutoff) {
 						priorRenewal = true
 					} else {
 						serialMismatch = true

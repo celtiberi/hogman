@@ -498,6 +498,27 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 		t.Fatalf("expected history-matched serial to be verified, got:\n%s", outHist)
 	}
 
+	// 1d. #2854: Once issued-serials covers 2026-09-20..2026-11-01, a rogue cert
+	// issued BETWEEN those two renewals (2026-10-15) MUST fail hard instead of
+	// turning soft after the 2026-11-01 renewal, while a pre-history cert older
+	// than 2026-09-20 (2026-09-10) stays soft.
+	ctBody = `[
+		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"04a1b2c3d4e5f60718293a4b5c6d7e8f","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
+		{"id":8,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"abcdef1122334455","not_before":"2026-09-20T00:00:00","not_after":"2026-12-19T00:00:00"},
+		{"id":7,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"1111222233334444","not_before":"2026-09-10T00:00:00","not_after":"2026-12-09T00:00:00"},
+		{"id":9,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"badc0ffee0123456","not_before":"2026-10-15T00:00:00","not_after":"2027-01-13T00:00:00"}
+	]`
+	outBetween, err := runAudit(false)
+	if err == nil || !strings.Contains(err.Error(), "1 unexpected active certificate") {
+		t.Fatalf("between-renewals rogue cert err = %v, want 1 unexpected active certificate\n%s", err, outBetween)
+	}
+	if !strings.Contains(outBetween, "crt.sh#9") || !strings.Contains(outBetween, "KNOWN NAME — certificate not issued by this share") {
+		t.Fatalf("expected hard failure on between-renewals rogue cert crt.sh#9:\n%s", outBetween)
+	}
+	if !strings.Contains(outBetween, "crt.sh#7") || !strings.Contains(outBetween, "likely a previous renewal") {
+		t.Fatalf("expected soft pre-history note on crt.sh#7:\n%s", outBetween)
+	}
+
 	// 2. Rogue active Let's Encrypt cert issued AT OR AFTER our current cert's
 	// not_before with an unknown serial MUST fail hard separately from the legit cert (#2839).
 	ctBody = `[
