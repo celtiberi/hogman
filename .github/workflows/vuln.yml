@@ -35,7 +35,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/bin/govulncheck
-          key: tool-govulncheck-v1.10.0-${{ runner.os }}-${{ hashFiles('core/join/go.mod') }}
+          key: tool-govulncheck-v1.10.0-${{ runner.os }}-${{ matrix.module }}-${{ hashFiles(format('{0}/go.mod', matrix.module)) }}
       - name: govulncheck ${{ matrix.module }}
         working-directory: ${{ matrix.module }}
         env:

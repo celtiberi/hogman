@@ -122,7 +122,7 @@ volumes:
 
 ### 3. Enroll once via stdin (no secret file left on disk)
 
-Get a one-time **Share link** from your pen's home page, then run:
+Get a one-time **server setup link** (`#s=` or `#k=...&for=share`) from your pen's home page (*Add a site → On another computer*), then run:
 
 ```sh
 docker compose run --rm -i hogman-sidecar \

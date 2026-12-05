@@ -12,11 +12,12 @@
 #   hogman-<version>.tar.gz (core/, LICENSE, README.md),
 #   hogman-bin-<version>.tar.gz (compiled client CLI + dual-signed join/SHA256SUMS and registrar),
 #   standalone hogman-* client binaries + dual-signed hogman-SHA256SUMS{,.sig,.mldsa87.sig}
-#   (for `hogman update`, D-43 & D-70 Track 2), SHA256SUMS, and latest.
+#   (for `hogman update`), SHA256SUMS, and latest.
 #
 # Creates the GitHub Release as a draft with every asset uploaded first, verifies
-# the asset list, then publishes it and marks it latest atomically (compatible
-# with GitHub's immutable releases setting).
+# the asset list, then publishes it as an immutable prerelease (compatible with
+# GitHub's immutable releases setting). After staging verification, promote the
+# verified tag to `latest` via `.github/workflows/promote.yml`.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,7 +35,7 @@ bins="hogman-bin-$ver.tar.gz"
 
 # Compiled parts, so servers don't spend half an hour building them. They come
 # only from GitHub's build of this exact commit (.github/workflows/build.yml),
-# never from this machine (audit H5), and every file must carry GitHub's signed
+# never from this machine, and every file must carry GitHub's signed
 # provenance from that workflow before anything is published.
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -84,7 +85,7 @@ materialize_signing_key() {
     printf '%s\n' "$dst"
     return 0
   fi
-  echo "missing $label signing key (set ${label}_FILE or $label): refusing to publish unsigned release (D-43)" >&2
+  echo "missing $label signing key (set ${label}_FILE or $label): refusing to publish unsigned release" >&2
   exit 1
 }
 
@@ -126,7 +127,7 @@ done < <(find "$work/prebuilt" -type f -print0)
 echo "provenance checked: $checked files, each built by build.yml from $sha on GitHub's runners"
 
 # Refuse to publish a client whose embedded --version doesn't match this release
-# (I-8: prevents releasing binaries stamped "dev" or built for another commit).
+# (prevents releasing binaries stamped "dev" or built for another commit).
 host_cli="$work/prebuilt/join/hogman-$(uname -s)-$(uname -m)"
 [ -x "$host_cli" ] || { echo "missing runnable host client binary $(basename "$host_cli"): not releasing" >&2; exit 1; }
 got_ver_out="$("$host_cli" --version)"
@@ -140,7 +141,7 @@ echo "client version checked: $got_ver_out"
 
 # Validate prebuilt client binaries & SHA256SUMS, then dual-sign (Ed25519 + ML-DSA-87)
 # and self-verify against the exact pinned public keys in $REF BEFORE archiving
-# hogman-bin-$ver.tar.gz so pen /join/dl/ serves the verified signatures too (D-43, D-70).
+# hogman-bin-$ver.tar.gz so pen /join/dl/ serves the verified signatures too.
 [ -f "$work/prebuilt/join/SHA256SUMS" ] || { echo "missing prebuilt/join/SHA256SUMS: not releasing" >&2; exit 1; }
 [ "$(sums_names "$work/prebuilt/join/SHA256SUMS")" = "$(printf '%s\n' "${cli_bins[@]}" | sort)" ] \
   || { echo "prebuilt/join/SHA256SUMS does not list exact client binaries: not releasing" >&2; exit 1; }
@@ -290,7 +291,7 @@ if [ "${NO_DEPLOY:-}" != 1 ]; then
   } > "$work/release-notes.md"
 
   # Upload every asset into a draft release first, verify the asset list, then
-  # publish atomically as an immutable prerelease (D-65; promote via promote.yml
+  # publish atomically as an immutable prerelease (promote via promote.yml
   # after staging verification).
   gh release create "$tag" \
     --repo "$repo" \

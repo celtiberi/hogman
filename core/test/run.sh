@@ -69,7 +69,7 @@ redeem() {  # redeem <token> <handle> [purpose]  -> prints "<json> <http status>
     payload="{\"token\":\"$1\",\"handle\":\"$2\"}"
   fi
   docker run --rm --network "${COMPOSE_PROJECT_NAME}_outside" \
-    -v "$WORK/data/edge-trust:/t:ro" nicolaka/netshoot:v0.14 \
+    -v "$WORK/data/edge-trust:/t:ro" nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2 \
     curl -s -w ' %{http_code}' --cacert /t/root.crt -X POST "https://$PUBLIC_HOST/hogman/v1/redeem" \
       -H 'content-type: application/json' -d "$payload"
 }

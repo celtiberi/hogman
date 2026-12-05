@@ -1,6 +1,6 @@
-# Sourced by core/test/run.sh and deploy/test-host.sh. They share one Docker
-# and fixed names (hogman-front, pen-bobo, port 3478...), so only one may run
-# at a time on a machine. A lock left by a run that died is taken over.
+# Sourced by end-to-end test suites sharing one Docker daemon and fixed names
+# (such as pen-bobo and port 3478), so only one suite runs at a time on a host.
+# A lock left by a run that died is taken over.
 E2E_LOCK=/tmp/hogman-e2e.lock
 
 e2e_lock() {

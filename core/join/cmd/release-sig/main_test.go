@@ -67,7 +67,7 @@ func TestReleaseSigKeygenSignAndVerify(t *testing.T) {
 		"--in", manifest,
 		"--ed-pubkeys", filepath.Join(keyDir, "ed25519.pub.pem"),
 		"--mldsa87-pubkeys", filepath.Join(keyDir, "mldsa87.pub.pem"),
-		"--context", "hogman-ops-release-v1",
+		"--context", "other-release-context-v1",
 	}, &bytes.Buffer{}, &errBuf); err == nil {
 		t.Fatal("expected wrong context to fail closed")
 	}

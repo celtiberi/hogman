@@ -76,7 +76,7 @@ jobs:
         run: |
           cmp -s core/portal/tokens.css core/join-page/tokens.css || { echo "core/portal/tokens.css and core/join-page/tokens.css differ" >&2; exit 1; }
           cmp -s core/portal/base.css core/join-page/base.css || { echo "core/portal/base.css and core/join-page/base.css differ" >&2; exit 1; }
-      - name: Verify checked-in ts_omit build-tags.txt parity & invariants (I-85)
+      - name: Verify checked-in ts_omit build-tags.txt parity & invariants
         run: |
           cmp -s core/join/build-tags.txt core/registrar/build-tags.txt || { echo "core/join/build-tags.txt and core/registrar/build-tags.txt differ" >&2; exit 1; }
           grep -qE '(^|,)ts_omit_peerapiserver(,|$)' core/join/build-tags.txt || { echo "build-tags.txt missing ts_omit_peerapiserver" >&2; exit 1; }
@@ -88,7 +88,7 @@ jobs:
       - name: Test browser extension, join-page, portal JS & packager
         run: |
           node --test browser-ext/test/*_test.mjs core/test/web/*_test.mjs
-          python3 -I -m unittest discover -s browser-ext/test -p 'test_*.py' -v
+          python3 -IB -m unittest discover -s browser-ext/test -p 'test_*.py' -v
 
   compose:
     name: public-certificate pen compose
@@ -157,17 +157,27 @@ jobs:
             const host = "example.gate.hogman.network";
             const link = `https://${host}/join#k=hskey-auth-TEST`;
             const shareLink = `${link}&for=share`;
+            const invCodeLink = `https://${host}/join#i=k7m4-p9x2-q3w8`;
+            const devCodeLink = `https://${host}/join#d=k7m4-p9x2-q3w8`;
+            const srvCodeLink = `https://${host}/join#s=k7m4-p9x2-q3w8`;
+            const penCodeLink = `https://${host}/join#c=k7m4-p9x2-q3w8`;
             for (const opts of [
               { host, cleanLink: link, forShare: false, isWork: false },
+              { host, cleanLink: invCodeLink, forShare: false, isWork: false },
+              { host, cleanLink: devCodeLink, forShare: false, isWork: false },
+              { host, cleanLink: penCodeLink, forShare: false, isWork: false },
+              { host, cleanLink: srvCodeLink, forShare: true, isWork: false },
               { host, cleanLink: shareLink, forShare: true, isWork: false },
               { host, cleanLink: shareLink, forShare: true, isWork: true },
-              { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "photos", target: "~/My Photos", privateName: false, note: "Family''s photos" } },
+              { host, cleanLink: srvCodeLink, forShare: true, isWork: false, share: { name: "photos", target: "~/My Photos", privateName: false, note: "Family''s photos" } },
               { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "blog", target: "C:\\Bob\u2019s Photos", privateName: false, note: "Bob\u2019s blog\u2019; Write-Host PWNED; \u2018\u201A\u201B" } },
               { host, cleanLink: shareLink, forShare: true, isWork: false, share: { name: "", target: "C:\\My Photos", privateName: true, note: "Private label" } },
             ]) {
-              const { winStartCmd, winManualCmd } = buildJoinCommands(opts);
+              const { winStartCmd, winStartStdinCmd, winManualCmd, winExistingCmd } = buildJoinCommands(opts);
               console.log(winStartCmd);
+              console.log(winStartStdinCmd);
               console.log(winManualCmd);
+              if (winExistingCmd) console.log(winExistingCmd);
             }
           '
           if ($LASTEXITCODE -ne 0 -or $cmds.Count -lt 6) {

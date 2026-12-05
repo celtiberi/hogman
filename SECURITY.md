@@ -15,6 +15,7 @@ This policy covers:
 
 - [`core/`](core/) — the `hogman` client CLI, registrar, and pen configuration
 - [`browser-ext/`](browser-ext/) — the Chrome and Firefox browser extension
+- [`mobile/`](mobile/) and [`core/join/mobile/`](core/join/mobile/) — the iOS and Android mobile apps and shared mobile Go core
 - Official released client binaries and the `ghcr.io/celtiberi/hogman-sidecar` container image
 
 ## What to expect

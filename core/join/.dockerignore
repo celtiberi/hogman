@@ -10,4 +10,6 @@
 !cmd/**/*.go
 !internal/
 !internal/**/*.go
+!mobile/
+!mobile/**/*.go
 !hogman-linux-*

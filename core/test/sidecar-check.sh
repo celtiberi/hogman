@@ -22,8 +22,8 @@ APP="hogman-app-test-$$"
 PROBE="hogman-probe-test-$$"
 ALPINE_IMG="alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 CADDY_IMG="caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b"
-NETSHOOT_IMG="nicolaka/netshoot:v0.14"
-TMP_COMPOSE="$(mktemp "${TMPDIR:-/tmp}/sealed-compose.XXXXXX.yml")"
+NETSHOOT_IMG="nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2"
+TMP_COMPOSE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sealed-compose.XXXXXX")"
 
 cleanup() {
   docker rm -f "$PROBE" "$APP" "$BRIDGE" >/dev/null 2>&1 || true
@@ -31,19 +31,36 @@ cleanup() {
   if [ -z "${SIDECAR_PREBUILT_IMG:-}" ]; then
     docker rmi -f "$IMG" >/dev/null 2>&1 || true
   fi
-  rm -f "$TMP_COMPOSE"
+  rm -rf "$TMP_COMPOSE_DIR"
 }
 trap cleanup EXIT
 
-echo "• Validating docker-compose.yml example in docs/sealed-server.md..."
-awk '
-  /^```yaml$/ { in_block=1; next }
-  /^```$/ && in_block { exit }
-  in_block { print }
-' "$ROOT/docs/sealed-server.md" > "$TMP_COMPOSE"
-test -s "$TMP_COMPOSE"
-docker compose -f "$TMP_COMPOSE" config -q
-echo "✓ docs/sealed-server.md compose config valid"
+echo "• Validating docker-compose.yml examples in docs/sealed-server.md..."
+awk -v dir="$TMP_COMPOSE_DIR" '
+  /^```yaml$/ { in_block=1; idx++; buf=""; next }
+  /^```$/ && in_block {
+    in_block=0
+    if (buf ~ /(^|\n)services:/) {
+      out = sprintf("%s/compose-%02d.yml", dir, idx)
+      printf "%s", buf > out
+      close(out)
+    }
+    next
+  }
+  in_block { buf = buf $0 "\n" }
+' "$ROOT/docs/sealed-server.md"
+compose_checked=0
+dummy_sidecar="ghcr.io/celtiberi/hogman-sidecar:v2026.01.01-0000000@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+for f in "$TMP_COMPOSE_DIR"/compose-*.yml; do
+  [ -s "$f" ] || continue
+  HOGMAN_SIDECAR_IMAGE="$dummy_sidecar" docker compose -f "$f" config -q
+  if [ "$compose_checked" -eq 0 ]; then
+    env -u HOGMAN_SIDECAR_IMAGE docker compose -f "$f" config -q
+  fi
+  compose_checked=$((compose_checked + 1))
+done
+[ "$compose_checked" -ge 2 ] || { echo "expected at least 2 compose blocks in docs/sealed-server.md, checked $compose_checked" >&2; exit 1; }
+echo "✓ docs/sealed-server.md compose configs valid ($compose_checked blocks)"
 
 if [ -z "${SIDECAR_PREBUILT_IMG:-}" ]; then
   echo "• Building scratch hogman-sidecar image..."

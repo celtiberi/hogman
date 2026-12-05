@@ -8,7 +8,7 @@ This document specifies how Hogman works on iOS and Android: how traffic is rout
 
 **Goals:**
 - Join a Hogman pen on iOS or Android using the same invite (`#i=` / `#t=`), personal device (`#d=` / `#k=`), pen code (`#c=`), and bare `<pen>/<code>` links as desktop.
-- Open pen sites (`https://home.bobo.pens.hogman.network`, `https://photos.bobo.pens.hogman.network`) in Safari, Chrome, Home Screen PWAs, and native mobile apps with standard public-CA HTTPS certificates and no custom root CA (D-18).
+- Open pen sites (`https://home.bobo.pens.hogman.network`, `https://photos.bobo.pens.hogman.network`) in Safari, Chrome, Home Screen PWAs, and native mobile apps with standard public-CA HTTPS certificates and no custom root CA.
 - Route **only** pen traffic through Hogman; normal internet browsing and carrier DNS never enter the tunnel.
 - Share the exact enrollment, link-parsing, control-plane, and WireGuard/Tailscale logic with the desktop client (`core/join`) instead of reimplementing protocol logic in Swift and Kotlin.
 - Keep the memory footprint safely under iOS's 50 MB `NEPacketTunnelProvider` limit.
@@ -16,14 +16,14 @@ This document specifies how Hogman works on iOS and Android: how traffic is rout
 **Non-goals:**
 - **No `hogman share` on phones.** Mobile devices are personal client devices only; server links (`for=share`) are refused just as `hogman join` refuses them on desktop.
 - **No full-device commercial VPN / exit-node mode.** Hogman never installs a default route (`0.0.0.0/0` or `::/0`).
-- **No account recovery or device locking** (D-12, D-17). Leaving or uninstalling removes only that phone's device entry.
-- **No third-party crash or analytics SDKs** (D-6).
+- **No account recovery or device locking.** Leaving or uninstalling removes only that phone's device entry.
+- **No third-party crash or analytics SDKs.**
 
 ---
 
 ## Why Mobile Uses Split-Tunnel VPN Instead of Desktop Side-by-Side Proxy
 
-On macOS, Linux, and Windows, Hogman runs an unprivileged local HTTP CONNECT proxy (`127.0.0.1:<port>`) paired with the browser extension or a PAC file so it never occupies the OS VPN slot or asks for administrator rights (D-41).
+On macOS, Linux, and Windows, Hogman runs an unprivileged local HTTP CONNECT proxy (`127.0.0.1:<port>`) paired with the browser extension or a PAC file so it never occupies the OS VPN slot or asks for administrator rights.
 
 Mobile browsers (Safari on iOS, Chrome on Android) do not support native-messaging browser extensions or persistent unprivileged localhost background proxies. To make every browser, Home Screen PWA, and native app reach `https://<site>.<pen>` seamlessly, Hogman Mobile uses the platform's standard user-consented split-tunnel VPN API:
 - **Android:** `android.net.VpnService`
@@ -51,7 +51,7 @@ flowchart LR
 ### 1. Per-Peer `/32` IPv4 Routes (Never Broad `100.64.0.0/10`)
 Hogman's Headscale ACL policy (`core/registrar/internal/registrar/policy.go`) is intentionally IPv4-only and grants only:
 - `tag:infra`: ports `53` (DNS) and `443` (Home portal)
-- `tag:server` (shares): port `443` (HTTPS only, D-11)
+- `tag:server` (shares): port `443` (HTTPS only)
 
 Mobile must **not** claim all of `100.64.0.0/10` (RFC 6598): many cellular carriers assign phone interfaces or carrier DNS resolvers inside `100.64.0.0/10`, and routing the entire `/10` into the tunnel breaks cellular DNS (especially on iOS).
 
@@ -134,8 +134,8 @@ The boundary between Swift/Kotlin and Go is small (10 coarse-grained JSON/callba
 - Bridges into Swift natively via a C header + `module.modulemap` inside `HogmanCore.xcframework`, and into Kotlin via a small JNI C shim (`hogman_jni.c`).
 
 ### C-ABI Safety Rules
-- **Hard input size caps, reject — never truncate (D-56):** Every C-ABI string parameter enforces an explicit byte limit (e.g., 4 KiB for join links, 256 B for zone/handle/hostname, 16 KiB for DNS JSON, 64 KiB for debug-only CA PEM) and returns a structured `{"ok":false,"error":"..."}` error if exceeded rather than truncating.
-- **No secret leakage in error strings or crash dumps:** Join links, `#t=`/`#i=`/`#c=` tokens, `#k=`/`#d=` keys, and `state_key` values are never included in returned errors, logs, or panic traces.
+- **Hard input size caps, reject — never truncate:** Every C-ABI string parameter enforces an explicit byte limit (e.g., 4 KiB for join links, 256 B for zone/handle/hostname, 16 KiB for DNS JSON, 64 KiB for debug-only CA PEM) and returns a structured `{"ok":false,"error":"..."}` error if exceeded rather than truncating.
+- **No secret leakage in error strings or crash dumps:** Join links, invite/device/pen-code tokens (`#i=`, `#d=`, `#c=`, `#t=`, `#k=`), and `state_key` values are never included in returned errors, logs, or panic traces.
 - **JNI thread attachment:** Callbacks invoked from Go goroutines (`protect_cb`, `reconfig_cb`) attach the calling OS thread to the JVM (`AttachCurrentThread`) and detach automatically on thread exit via `pthread_key_create` in `hogman_jni.c`.
 - **Fuzzing:** Fuzz JSON input parsing and C-ABI round-trips in `core/join/mobile` unit tests.
 - **`control_ca_pem` restricted to debug/staging builds:** Release builds compile out/ignore custom CA PEMs (trusting only OS system roots) and never accept CA material from links or user paste.
@@ -153,7 +153,7 @@ All string returns are heap-allocated UTF-8 JSON (`{"ok":true,...}` or `{"ok":fa
 | `hogman_update_network(upstream_dns_json, link_changed)` | Refreshes Android split-DNS upstream resolvers and triggers `netmon` / WireGuard rebind on Wi-Fi ↔ cellular switches. |
 | `hogman_status()` | Returns `{state, zone, portal, self_ipv4, dns_ip, peer_routes, needs_login, error}`. |
 | `hogman_stop_tunnel()` | Gracefully shuts down the active tunnel engine, releases resources, and zeroes the in-memory DEK `[]byte`. |
-| `hogman_leave(data_dir, state_key, state_key_len, zone, force)` | Calls self-delete over the active tunnel when reachable (enforcing sole-owner safety unless `force`), stops the tunnel if active for `zone`, and deletes `<data_dir>/pens/<zone>`. UI must require typing the exact pen name before passing `force=true` (matching D-39). |
+| `hogman_leave(data_dir, state_key, state_key_len, zone, force)` | Calls self-delete over the active tunnel when reachable (enforcing sole-owner safety unless `force`), stops the tunnel if active for `zone`, and deletes `<data_dir>/pens/<zone>`. UI must require typing the exact pen name before passing `force=true`. |
 | `hogman_is_debug_build()` | Returns `1` when compiled with `-tags hogman_mobile_debug`, `0` in release builds; asserted at runtime by both Android and iOS Release builds so a debug core cannot ship in production. |
 | `hogman_free(ptr)` | Frees a C string returned by any `hogman_*` call. |
 
@@ -174,9 +174,9 @@ A cloned WireGuard/Tailscale node private key gives two phones the same device i
   - Set `android:allowBackup="false"` **and** provide `res/xml/data_extraction_rules.xml` explicitly excluding all pen state from **both** `<cloud-backup>` and `<device-transfer>` (required on Android 12+ where `allowBackup="false"` alone does not block device-to-device cable/cloud transfers).
 
 ### 2. Fragments, Logging, and Crash Reports
-- **Fragments never leave the device:** Invite tokens (`#i=` / `#t=`), pen codes (`#c=`), and device keys (`#d=` / `#k=`) stay strictly in the URL fragment, never in query parameters, server logs, crash reports, or OS logs.
-- **No custom URL scheme for secrets:** Custom URL schemes (`hogman://...`) are unverified and can be claimed by any installed app on iOS or Android. Secrets (`#i=`, `#d=`, `#c=`, `#t=`, `#k=`) are **never** carried over a custom URL scheme — only via verified Universal Links / App Links, QR scan, or explicit Paste. If a custom scheme is ever added later (e.g. `hogman://open`), it must never accept or carry join secrets.
-- **No telemetry or stray logs:** `core/join/mobile` calls `envknob.SetNoLogsNoSupport()` at init (matching desktop `nologs.go`), suppresses `Logf`/`UserLogf` by default, and ships **zero** third-party crash or analytics SDKs (D-6). Join links and tokens are kept out of error strings and stack frames so OS crash logs never capture them.
+- **Fragments never leave the device:** Invite, device, and pen-code secrets (`#i=`, `#d=`, `#c=`, `#t=`, `#k=`) stay strictly in the URL fragment, never in query parameters, server logs, crash reports, or OS logs.
+- **No custom URL scheme for secrets:** Custom URL schemes (`hogman://...`) are unverified and can be claimed by any installed app on iOS or Android. Secrets are **never** carried over a custom URL scheme — only via verified Universal Links / App Links, QR scan, or explicit Paste. If a custom scheme is ever added later (e.g. `hogman://open`), it must never accept or carry join secrets.
+- **No telemetry or stray logs:** `core/join/mobile` calls `envknob.SetNoLogsNoSupport()` at init (matching desktop `nologs.go`), suppresses `Logf`/`UserLogf` by default, and ships **zero** third-party crash or analytics SDKs. Join links and tokens are kept out of error strings and stack frames so OS crash logs never capture them.
 - **One-time `authkey` cleanup:** Just like desktop, the encrypted pending `authkey` is deleted immediately once Headscale enrollment succeeds (`Up` completes).
 - **No background clipboard snooping:** The app never reads the system clipboard automatically; pasting a link requires an explicit user tap on **Paste**.
 - **Removal / revocation handling:** If Headscale returns `NeedsLogin` after enrollment, the tunnel stops cleanly and marks the pen as removed so the user sees a clear "This device was removed from `<pen>`" state rather than retrying forever.
@@ -188,7 +188,7 @@ A cloned WireGuard/Tailscale node private key gives two phones the same device i
 Nobody copies a shell command on a phone. Mobile supports these join paths using the exact same links as desktop:
 
 1. **Scan QR code (primary laptop → phone flow):**
-   - `home.<pen>` renders client-side QR codes using a **vendored** QR library (no CDN `<script>`, preserving the portal's existing CSP) for **Add another device** (`#d=` / `#k=`, displaying a clear "valid for 1 hour, single use" note beside the code) and **Invite someone** (`#i=` / `#t=` / `#c=`).
+   - `home.<pen>` displays registrar-rendered inline QR SVGs (zero third-party scripts or CDNs, preserving the portal's strict CSP) for **Add another device** (`#d=`, single use, default 7-day expiry), **Invite one person** (`#i=`), and **Invite a group** (`#c=`).
    - Scanning in the Hogman app parses the link locally, prompts for a handle when needed (`#i=` / `#t=` / `#c=`, or when a bare `<pen>/<code>` returns `handle_required`, validating `link.HandleRE` and handling `409` handle-taken retries cleanly), joins, and prompts once for the OS VPN permission.
 2. **Paste join link:** Explicit **Paste** button in the app for links received over Signal/iMessage/email.
 3. **Verified Universal Links / App Links (post-store launch only):**
@@ -197,7 +197,7 @@ Nobody copies a shell command on a phone. Mobile supports these join paths using
 
 **Main screen:**
 - Active pen status card (Disconnected / Connecting / Connected with green indicator), one-tap **Connect / Disconnect** toggle, and one-tap **Open Home** button (opens `https://home.<pen>` in the system browser).
-- Enrolled pens list (switch active pen with one tap, **Join a pen**, **Leave pen** with confirmation — requiring the user to type the exact pen name before overriding the sole-owner guard, matching D-39).
+- Enrolled pens list (switch active pen with one tap, **Join a pen**, **Leave pen** with confirmation — requiring the user to type the exact pen name before overriding the sole-owner guard).
 
 ---
 
@@ -215,7 +215,7 @@ Nobody copies a shell command on a phone. Mobile supports these join paths using
    - SwiftUI app + `NEPacketTunnelProvider` extension target linked against `HogmanCore.xcframework`, Keychain DEK (`AfterFirstUnlockThisDeviceOnly` in shared Keychain Access Group), App Group backup exclusion.
    - Build & verify all non-NE flows (join, pen list, Keychain/App Group storage, QR, leave) on iOS Simulator immediately; enable `com.apple.developer.networking.networkextension`, test on a physical iPhone, and ship to TestFlight as soon as the Apple Developer Organization account is active.
 5. **Stage 5 — Mobile onboarding polish on `/join` and `home.<pen>`:**
-   - Vendored client-side QR code modal on `home.<pen>` (`Add another device` with 1-hour/single-use note & `Invite someone`), and mobile `/join` copy (plus verified Universal Links / App Links once store accounts publish AASA and `assetlinks.json`).
+   - Inline QR code cards on `home.<pen>` (single-use invite, group pen code, and add another device) and mobile `/join` copy (plus verified Universal Links / App Links once store accounts publish AASA and `assetlinks.json`).
 
 ---
 
@@ -237,19 +237,19 @@ Keeping two user-selectable modes preserves both workflows:
 - **Foreground Go proxy engine:** Runs `wgengine` + `ipnlocal` + userspace TCP/IP (`netstack`) inside the foreground app process, backed by the pen's existing `<data_dir>/pens/<zone>/` directory and `EncryptedStateStore`. Because both modes share the same encrypted node state and device DEK, a phone remains a single enrolled device in the pen with no re-enrollment when switching modes. The engine listens on an ephemeral IPv4 loopback address (`127.0.0.1:0`) and serves an authenticated HTTP `CONNECT` proxy.
 - **iOS (17.0+):** Configures `WKWebsiteDataStore.proxyConfigurations` on the viewer's `WKWebsiteDataStore` with `Network.ProxyConfiguration(httpCONNECTProxy:)`, `applyCredential(username:password:)`, and `matchDomains = [zone]`. Because `proxyConfigurations` requires iOS 17 (whereas current builds target `IOS_MIN_VERSION=16.0`), In-App Viewer mode must be hidden/disabled on iOS 16 unless the minimum deployment target is raised to iOS 17 when implemented.
 - **Android:** Configures `androidx.webkit.ProxyController.setProxyOverride(...)` gated on `WebViewFeature.PROXY_OVERRIDE`, `WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS`, and `WebViewFeature.MULTI_PROFILE`, using `setReverseBypassEnabled(true)` and `addBypassRule("*." + zone)` so **only** `*.<zone>` routes to `127.0.0.1:<port>` while external subresources use the phone's normal network/VPN. Do **not** chain `addDirect()`: if the local proxy stops, pen requests must fail closed rather than falling back to external DNS. Call `clearProxyOverride(...)` on viewer teardown. Because `ProxyController` applies process-wide to all WebViews in the Android app, ensure no other WebView in the app (such as a future help or billing page) runs under the pen proxy override — open non-pen pages in the system browser / Custom Tabs or clear the override first.
-- **Real end-to-end TLS (D-18):** The proxy pipes raw TCP bytes for `CONNECT` tunnels without terminating TLS or installing a custom root CA. WebKit and Android WebView verify real public-CA Let's Encrypt certificates end-to-end.
+- **Real end-to-end TLS:** The proxy pipes raw TCP bytes for `CONNECT` tunnels without terminating TLS or installing a custom root CA. WebKit and Android WebView verify real public-CA Let's Encrypt certificates end-to-end.
 - **External links:** Top-level navigations outside `*.<zone>` (including `target="_blank"` / `window.open`) are intercepted in `WKNavigationDelegate` / `WebViewClient.shouldOverrideUrlLoading` and opened in the system browser only after confirming the scheme is `https://` or `http://` (never blindly forwarding `intent:`, `file:`, `javascript:`, or `tel:`).
 
 ### Security Invariants
 
-1. **Per-pen WebView data store isolation (cleared on Leave):** Because `pens.hogman.network` is not on the Public Suffix List (D-19), a site in pen A could set a cookie scoped to `.pens.hogman.network` and leak it to pen B if both pens shared a WebView store. Every enrolled zone must use its own isolated WebView data store — `WKWebsiteDataStore(forIdentifier:)` on iOS 17+ (`removeDataStore(forIdentifier:)` on Leave) and AndroidX `ProfileStore` + `WebViewCompat.setProfile` on Android (`deleteProfile(zone)` on Leave; if `MULTI_PROFILE` is unavailable on an older WebView, refuse In-App Viewer mode rather than sharing cookies across pens). Clear the zone's WebView data store whenever the user runs `Leave pen` / `hogman_leave`.
+1. **Per-pen WebView data store isolation (cleared on Leave):** Because `pens.hogman.network` is not on the Public Suffix List, a site in pen A could set a cookie scoped to `.pens.hogman.network` and leak it to pen B if both pens shared a WebView store. Every enrolled zone must use its own isolated WebView data store — `WKWebsiteDataStore(forIdentifier:)` on iOS 17+ (`removeDataStore(forIdentifier:)` on Leave) and AndroidX `ProfileStore` + `WebViewCompat.setProfile` on Android (`deleteProfile(zone)` on Leave; if `MULTI_PROFILE` is unavailable on an older WebView, refuse In-App Viewer mode rather than sharing cookies across pens). Clear the zone's WebView data store whenever the user runs `Leave pen` / `hogman_leave`.
 2. **Loopback-only listener with ephemeral port and per-launch credentials:** Bind strictly to `127.0.0.1:0` (never `0.0.0.0` or `::`), using an OS-assigned random port and a fresh 256-bit random `Proxy-Authorization: Basic` credential (`crypto/rand`) on every start. Verify credentials with constant-time comparison (`subtle.ConstantTimeCompare`), returning `407 Proxy Authentication Required` otherwise. When the viewer stops or the app relaunches, any previous port and credential must stop working immediately. On Android, `WebViewClient.onReceivedHttpAuthRequest` must verify `host == "127.0.0.1"` (matching the active proxy listener) and call `handler.cancel()` for every other host so a remote site can never harvest the local proxy credential.
 3. **`proxy_pass` stays strictly in memory:** Never write `proxy_pass` to logs, crash reports, analytics, `hogman_status()`, the clipboard, or disk. Keep it in memory only and zero it on `hogman_stop_proxy()`.
 4. **Stop proxy on background:** Tear down the foreground proxy engine immediately when the app moves to the background (iOS suspends background apps anyway; Android must match in `onStop`), so the loopback proxy socket exists only while the viewer is on screen.
 5. **Strict dial allowlist and DNS rebinding protection (`*.<zone>:443` only):** Accept only `CONNECT <host>:443` where `<host>` is a valid subdomain of the active `<zone>` (reject plain HTTP proxy requests, any port other than `443`, and IP literals). Resolve `<host>` strictly through the pen's verified `tag:infra` DNS peer (`penDNS:53`) over WireGuard, confirm the resolved IPv4 is inside `100.64.0.0/10` and belongs to an active `tag:infra` or `tag:server` peer in the live Headscale netmap (the same allowlist as `ComputeTunnelPlan`), and **dial that exact verified peer mesh IP** directly over `netstack` — never re-resolve or dial the hostname string (preventing DNS rebinding). Never fall back to OS DNS or dial loopback, link-local, LAN, public IPs, or other personal devices.
 6. **No extra loopback HTTP endpoints:** Unlike desktop (where the browser extension queries `/status` and `/proxy.pac`), the mobile loopback proxy exposes **only** `CONNECT`. App status stays on the C-ABI `hogman_status()` call.
 7. **WebView hardening and no release debugging:** Never register native JS bridges (`WKScriptMessageHandler` / `addJavascriptInterface`) on pen web pages; disable Android `allowFileAccess` and `allowContentAccess`; never bypass TLS errors (`onReceivedSslError` always calls `handler.cancel()`); reject `javascript:`, `file:`, and `data:` top-level navigations; and disable WebView inspection in release builds (`WKWebView.isInspectable = false` on iOS, `WebView.setWebContentsDebuggingEnabled(false)` on Android, gated on the same debug-only build flag as `control_ca_pem`).
-8. **Safe downloads:** Sanitize `Content-Disposition` filenames strictly — reject path separators, `..`, control characters, or Unicode bidi overrides (reject rather than truncating, D-56) — and save files only through the OS share sheet or system file picker, never directly into shared storage.
+8. **Safe downloads:** Sanitize `Content-Disposition` filenames strictly — reject path separators, `..`, control characters, or Unicode bidi overrides (reject rather than truncating) — and save files only through the OS share sheet or system file picker, never directly into shared storage.
 
 ### Strict Mutual Exclusion
 

@@ -86,12 +86,12 @@ func TestDualManifestSignVerifyAndStrictAND(t *testing.T) {
 		t.Fatal("expected failure when Ed25519 key is untrusted")
 	}
 
-	// Cross-context replay (e.g. hogman-ops-release-v1 presented as client release) fails closed.
-	opsEdSig, opsPQEnv, err := SignDualManifest(manifest, edPriv1, pqPriv1, "hogman-ops-release-v1")
+	// Cross-context replay (signature minted for another context presented as client release) fails closed.
+	otherEdSig, otherPQEnv, err := SignDualManifest(manifest, edPriv1, pqPriv1, "other-release-context-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyDualManifestSignature(manifest, opsEdSig, opsPQEnv, edRing, pqRing, ReleaseSigContext); err == nil {
+	if err := VerifyDualManifestSignature(manifest, otherEdSig, otherPQEnv, edRing, pqRing, ReleaseSigContext); err == nil {
 		t.Fatal("expected cross-context replay to fail closed")
 	}
 

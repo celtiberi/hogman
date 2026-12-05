@@ -67,9 +67,11 @@ $ curl -fsS https://<your-pen>.gate.hogman.network/start | sh -s -- i=k7m4-p9x2-
   internet, LAN, and any existing Tailscale setup untouched.
 - On macOS, Hogman never asks for your Mac password or runs `sudo`: install the Hogman browser
   extension (or paste the printed automatic proxy URL once in *System Settings → Network → Proxies*).
-- Add more devices from your pen's home page (*Add a device*), update anytime with
-  `~/hogman update`, or leave one pen with `~/hogman leave <pen>` (its short name, full name or link).
-  `~/hogman leave-all` leaves every pen and asks first.
+- Add more devices from your pen's home page (*Add a device*), start or restart stopped pen agents
+  with `~/hogman start` / `~/hogman restart`, inspect public CT certificates with
+  `~/hogman audit-certs`, update anytime with `~/hogman update`, or leave one pen with
+  `~/hogman leave <pen>` (its short name, full name or link). `~/hogman leave-all` leaves every pen
+  and asks first.
 - Upgrading from an older `hogman-join` install: `hogman-join update` will fail with a checksum error
   because the client was renamed to `hogman`. Download `~/hogman`, run `update`, and then delete
   `~/hogman-join`:
@@ -139,7 +141,7 @@ stays up.
   proxy configuration URL* to the `http://127.0.0.1:<port>/proxy.pac` address printed by
   `hogman`. Pen sites go to Hogman; ordinary browsing stays on your VPN.
 - **Browser extension ([`browser-ext/`](browser-ext/README.md)):** Manifest V3 extension for
-  Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (128+), and LibreWolf that routes only the
+  Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (140+), and LibreWolf that routes only the
   pens you explicitly allow per browser profile straight to `hogman` (fail-closed for everything
   else) while leaving regular traffic on your VPN. Published on the Chrome Web Store, with Firefox
   Add-ons (AMO) review pending; the published build covers hosted `*.pens.hogman.network` pens only
@@ -181,7 +183,8 @@ A stranger looking up the same name publicly: NODATA from ns1. Zero A/AAAA recor
   shared `*.gate.hogman.network` front door, with nightly encrypted off-host backups and automated
   health checks.
 - **Verifiable releases:** every `hogman` release binary is built by GitHub Actions with SLSA
-  provenance:
+  provenance, and `hogman update` enforces dual Ed25519 + FIPS 204 ML-DSA-87 manifest signatures
+  against pinned release keys:
   ```bash
   gh attestation verify hogman --repo celtiberi/hogman
   ```
@@ -239,12 +242,13 @@ Built on [Headscale](https://github.com/juanfont/headscale), [Tailscale `tsnet`]
 |---|---|
 | [`core/registrar`](core/registrar) | Membership ledger, invites, devices, names, kicking, ACL policy generation, mesh DNS, and ACME DNS-01 coordination. |
 | [`core/join`](core/join) | `hogman` client: enrolls devices, runs the loopback `:443` proxy, hosts `share` nodes, and provides `hogman-native-host` for the browser extension. |
-| [`browser-ext`](browser-ext) | Manifest V3 extension for Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (128+), and LibreWolf (VPN coexistence + per-profile pen allowlists). |
-| [`deploy/`](deploy/README.md) | Build, release, and changelog scripts. |
+| [`browser-ext`](browser-ext) | Manifest V3 extension for Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (140+), and LibreWolf (VPN coexistence + per-profile pen allowlists). |
+| [`mobile/`](mobile/) | Native iOS (`mobile/ios`) and Android (`mobile/android`) apps backed by the shared Go core in [`core/join/mobile`](core/join/mobile). |
+| [`deploy/`](deploy/README.md) | Build, release, workflow-check, and changelog scripts. |
 
 ### Building and testing from source
 
-`core/join` and `core/registrar` strip unused Tailscale subsystems via an allowlist-generated `build-tags.txt` (enforcing `-tags=ts_omit_peerapiserver` at compile time so PeerAPI is never linked in, and omitting `logtail` and 70 other unused features in CI and release builds):
+`core/join` and `core/registrar` strip unused Tailscale subsystems via an allowlist-generated `build-tags.txt` (enforcing `-tags=ts_omit_peerapiserver` at compile time so PeerAPI is never linked in, and omitting `logtail` and other unused features in CI and release builds):
 
 ```bash
 (cd core/join && GOFLAGS="-tags=$(cat build-tags.txt)" go test ./...)

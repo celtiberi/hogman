@@ -2,7 +2,7 @@
 
 The backbone of a Hogman pen: control plane, registrar, portal, and the `hogman` client.
 
-> **Hosted pens (D-24):** Production pens run behind the hosted front door on `hogman.network`. The standalone compose stack here (`edge`, `./hogman`, `test/run.sh`, `test/acme-pebble.sh`) is kept as the local and CI test harness rather than a supported self-hosted deployment.
+> **Hosted pens:** Production pens run behind the hosted front door on `hogman.network`. The standalone compose stack here (`edge`, `./hogman`, `test/run.sh`, `test/acme-pebble.sh`) is kept as the local and CI test harness rather than a supported self-hosted deployment.
 
 | Service | Image | Where it is reachable |
 |---|---|---|
@@ -46,13 +46,16 @@ The join tool ([join/](join/)) runs side by side as your own user (no root, no `
 3. runs its embedded `tsnet` node and local `:443`-only loopback proxy (`WhoIs`-pinned dialing so pen DNS cannot reach `127.0.0.1`, LAN, or other tailnets), serves `/proxy.pac` for all joined pens, checks `https://home.<ZONE>` loads over HTTPS, and registers the local browser extension native messaging host (never asking for your Mac password or `sudo`).
 
 More devices: each member adds their own from the home page (`POST /api/devices`), which prints a
-device link (`https://<PUBLIC_HOST>/join#k=…`, or with `&for=share` for `hogman share`). Nobody can
-make one for someone else: there is no account recovery. `hogman update` defaults to
-immutable GitHub Releases on `celtiberi/hogman` (working with 0, 1, or many pens; pass `--pen <zone>`
-or a pen host URL to update from a pen's server instead; `HOGMAN_RELEASE_BASE` is a test-only
-override), verifies downloads against SHA-256 over HTTPS, cleans up any leftover legacy private-CA
-root certificates, and restarts background agents and service-managed shares. New client releases
-maintain backward compatibility with at least the previous registrar release (one release back).
+short setup link (`https://<PUBLIC_HOST>/join#d=…`, or `#s=…` for `hogman share`; admins can also open
+reusable `#c=…` pen codes). Nobody can make a personal device key for someone else: there is no account
+recovery. `hogman update` defaults to immutable GitHub Releases on `celtiberi/hogman` (working with 0,
+1, or many pens; pass `--pen <zone>` or a pen host URL to update from a pen's server instead;
+`HOGMAN_RELEASE_BASE` is a test-only override), enforces strict-AND dual Ed25519 + ML-DSA-87 manifest
+signatures and SHA-256 digests over HTTPS, cleans up any leftover legacy private-CA root certificates,
+and restarts background agents and service-managed shares. New client releases maintain backward
+compatibility with at least the previous registrar release (one release back).
+`hogman start [pen]` and `hogman restart [pen]` start or restart installed pen agents without re-joining,
+and `hogman audit-certs [pen]` compares public Certificate Transparency entries against the pen directory.
 `hogman leave <pen>` (a join link
 with or without its key, the control host, the pen zone, or its short name) stops shares on that pen, cleans up any
 legacy root cert, logs the device out, and removes its local settings. It works from saved settings,
@@ -70,7 +73,7 @@ health, `status --json` and `share list --json` emit machine-readable JSON on st
 `help` / `completion <shell>` print version, usage, or shell completions to stdout. All pen agents and background
 shares run from one shared binary under `<configBase>/bin/`.
 
-Built for macOS (Apple silicon, Intel), Linux (x86-64, ARM64) and Windows (x86-64; untested).
+Built for macOS (Apple silicon, Intel), Linux (x86-64, ARM64), and Windows (AMD64, ARM64).
 
 ## Members' API (on the mesh)
 
@@ -80,16 +83,18 @@ peer identity (`tsnet` `WhoIs` pinned to `HSNodeID`, `NodeKey`, `MachineKey`, an
 
 | Request | What it does |
 |---|---|
-| `GET /api/me` | Your membership, devices, names, invites |
-| `POST /api/devices {"kind":"personal"\|"server"}` | One-time key and join link for another device |
+| `GET /api/me` | Your membership, devices, pending device keys, names, invites |
+| `POST /api/devices {"kind":"personal"\|"server"}` | One-time setup code and join link for another device |
+| `GET /api/device-keys`, `DELETE /api/device-keys/{id}` | List or cancel your open unused device setup links |
 | `DELETE /api/devices/{id}` | Remove one of your devices |
 | `POST /api/names {"name":"alice","device_id":3,"note":"..."}` | Claim a name (with optional note) for a server |
-| `DELETE /api/names/{name}` | Release a name and everything under it |
+| `PATCH /api/names/{name}`, `DELETE /api/names/{name}` | Update a site's note, or release a name and everything under it |
 | `POST/DELETE /api/acme/txt` | Write/delete `_acme-challenge.*` TXT records via `challenge-dns` for names owned solely by the calling `server` device |
 | `POST /api/acme/eab` | Mint a single-use fallback CA EAB credential for a `server` device that owns at least one name |
 | `GET /api/directory` | Every site on the network, its owner, note, and live server `online` / `last_seen` from Headscale |
 | `POST /api/invites` | Mint an invite (admins; members if `MEMBERS_CAN_INVITE=true`) |
-| `GET /api/admin/members`, `/devices`, `/invites`, `/audit` | Admins (`/devices` includes live `online` / `last_seen` from Headscale without storing history) |
+| `GET /api/admin/members`, `/herd`, `/devices`, `/device-keys`, `/invites`, `/audit` | Admins (`/devices` includes live `online` / `last_seen` from Headscale without storing history) |
+| `GET/POST/DELETE /api/admin/pen-code`, `POST /api/admin/pen-code/revoke-members` | Admins: inspect, open/extend/rotate, close, or revoke members joined via a reusable pen code |
 | `POST /api/admin/members/{handle}/suspend\|resume\|kick\|role` | Admins |
 
 Names: first come, first served. Owning `alice` gives you everything under it
@@ -100,6 +105,8 @@ personal devices accept no connections. Reserved: `home`, `ns`, `ns[0-9]*`, `nod
 ## Remove people
 
 ```bash
+./hogman device keys [--json]           # list open unused device setup keys
+./hogman device cancel <id>             # revoke one unused device setup key
 ./hogman device rm <id>                 # one device (lost laptop)
 ./hogman member suspend bob [reason]    # cut off everything, keep the account; reversible
 ./hogman member resume bob

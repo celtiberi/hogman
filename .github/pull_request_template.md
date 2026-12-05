@@ -1,10 +1,10 @@
 ## What and why
 
-<!-- One or two sentences. Link the decision (D-n), audit item (Hn) or issue it comes from. -->
+<!-- One or two sentences explaining what changed and why. Link any related issue. -->
 
 ## Checklist
 
-- [ ] **Docs:** `README.md` and relevant module docs (`core/README.md`, `docs/`, `browser-ext/README.md`, website docs if user-facing) say what this changes, **or** it isn't user-facing because: ___
+- [ ] **Docs:** `README.md` and relevant module docs (`core/README.md`, `docs/`, `browser-ext/README.md`, `mobile/*/README.md`) say what this changes, **or** it isn't user-facing because: ___
 - [ ] **Changelog:** added a fragment in `changelog.d/` (or `CHANGELOG.md` under Unreleased).
 - [ ] **Security-relevant?** Then it names the standard it follows (OWASP, TUF, SLSA, CIS, RFC…) and has a dedicated security review.
 - [ ] Tests cover the change, and local `go vet` / `go test` pass for the modules touched (`GOFLAGS="-tags=$(cat build-tags.txt)"` for `core/join` and `core/registrar`).

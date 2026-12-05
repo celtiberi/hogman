@@ -1,6 +1,14 @@
 # Require maintainer (@celtiberi) approval via "Require review from Code Owners"
-# in the protect-main ruleset (D-65 condition 1).
-/.github/                 @celtiberi
-/deploy/release.sh        @celtiberi
-/core/join-page/start.sh  @celtiberi
-/core/join-page/start.ps1 @celtiberi
+# in the protect-main ruleset.
+/.github/                              @celtiberi
+/deploy/release.sh                     @celtiberi
+/deploy/build-bins.sh                  @celtiberi
+/deploy/check-workflows.py             @celtiberi
+/core/build-tags-allowlist.txt         @celtiberi
+/core/join/build-tags.txt              @celtiberi
+/core/registrar/build-tags.txt         @celtiberi
+/core/join/internal/releasesig/        @celtiberi
+/core/join/cmd/release-sig/            @celtiberi
+/core/join/Dockerfile.sidecar.prebuilt @celtiberi
+/core/join-page/start.sh               @celtiberi
+/core/join-page/start.ps1              @celtiberi

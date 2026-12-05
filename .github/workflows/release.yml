@@ -1,4 +1,4 @@
-# Publish a Hogman core prerelease from GitHub, never from a laptop (D-65).
+# Publish a Hogman core prerelease from GitHub, never from a laptop.
 #
 # Start it by hand (Actions -> release -> Run workflow, or
 # `gh workflow run release.yml -f commit=<sha>`). It then waits in the
@@ -7,8 +7,8 @@
 # (Settings -> Environments): without that, anyone who can start workflows could
 # publish.
 #
-# It releases only a commit that is on main and whose build, e2e and vuln runs
-# all succeeded there. deploy/release.sh does the packaging and the checks
+# It releases only a commit that is on main and whose build, e2e, vuln, and
+# security runs all succeeded there. deploy/release.sh does the packaging and the checks
 # (GitHub's own build of that commit, provenance on every compiled file, client
 # version, root-owned archives). The packaged files and the multi-arch
 # ghcr.io/celtiberi/hogman-sidecar container image (built from the exact
@@ -49,7 +49,7 @@ jobs:
       actions: read         # read run results and download the build artifact
       attestations: write   # verify the build's provenance, store the release's
       id-token: write       # sign the release's provenance (Sigstore, keyless)
-      packages: write       # push ghcr.io/celtiberi/hogman-sidecar (I-48)
+      packages: write       # push ghcr.io/celtiberi/hogman-sidecar
     env:
       GH_TOKEN: ${{ github.token }}
       COMMIT_INPUT: ${{ inputs.commit }}
@@ -89,7 +89,7 @@ jobs:
           # on main itself (a pull-request run tests a merge commit, not this one).
           # Filter status/conclusion client-side instead of passing --status success
           # so GitHub's flaky server-side status index never misreports completed green runs.
-          for wf in build.yml e2e.yml vuln.yml; do
+          for wf in build.yml e2e.yml vuln.yml security.yml; do
             ok="$(gh run list --workflow "$wf" --commit "$full" --limit 20 \
                     --json event,status,conclusion \
                     --jq '[.[] | select(.status == "completed" and .conclusion == "success" and .event != "pull_request")] | length')"
@@ -111,7 +111,7 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "releasing $full ($tag, sidecar $image)"
 
-      # Signing secrets (D-43, D-70 Track 2) are isolated strictly to this step;
+      # Signing secrets are isolated strictly to this step;
       # sidecar builds, provenance attestations, and publish never see them.
       - name: Package and dual-sign (no publish)
         env:
@@ -126,7 +126,7 @@ jobs:
 
       # Build and push ghcr.io/<owner>/hogman-sidecar by digest only (no tags yet)
       # from the exact already-attested Linux binaries packaged above (never
-      # recompiled in Docker, I-48). Version and :latest tags are applied only
+      # recompiled in Docker). Version and :latest tags are applied only
       # after Publish succeeds, so a failed attest/verify/publish never leaves
       # :latest pointing at an unreleased image or blocks a re-run. GHCR login
       # stays active until "Log out of GHCR" runs unconditionally at the end.
@@ -196,7 +196,7 @@ jobs:
           # Push multi-arch manifest list by digest only (no tags yet); provenance
           # is attached below via Sigstore-signed actions/attest-build-provenance,
           # :$TAG is applied after the GitHub prerelease publishes, and :latest
-          # moves only when promote.yml promotes this verified tag (D-65).
+          # moves only when promote.yml promotes this verified tag.
           meta="$RUNNER_TEMP/sidecar-meta.json"
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
@@ -282,7 +282,7 @@ jobs:
           PUBLISH_FROM="$RUNNER_TEMP/out" deploy/release.sh "$FULL"
 
       # Tag only :$TAG on GHCR for the prerelease; :latest moves only when
-      # promote.yml promotes this verified tag after staging passes (D-65).
+      # promote.yml promotes this verified tag after staging passes.
       - name: Tag prerelease sidecar image
         env:
           TAG: ${{ steps.pick.outputs.tag }}
