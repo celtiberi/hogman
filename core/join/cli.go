@@ -106,6 +106,7 @@ type cliHandlers struct {
 	uninstall     func(args []string, o options) error
 	status        func(o options) error
 	doctor        func(o options) error
+	auditCerts    func(args []string, o options) error
 	start         func(args []string, o options) error
 	restart       func(args []string, o options) error
 	browserSetup  func(args []string, o options) error
@@ -153,6 +154,7 @@ func defaultCLIHandlers() cliHandlers {
 		uninstall:    func(args []string, o options) error { return defaultLeaveRunner(u).uninstallCmd(args, o) },
 		status:       func(o options) error { return statusCmd(o, u) },
 		doctor:       func(o options) error { return doctorCmd(o, u) },
+		auditCerts:   func(args []string, o options) error { return defaultAuditCertsRunner(u).run(args, o) },
 		start:        func(args []string, o options) error { return defaultStartRunner(u).run(args, o, false) },
 		restart:      func(args []string, o options) error { return defaultStartRunner(u).run(args, o, true) },
 		browserSetup: func(args []string, o options) error { return browserSetupCmd(args, o, u) },
@@ -299,6 +301,7 @@ func newRootCmd(h cliHandlers) *cobra.Command {
 		newUninstallCmd(h, &o),
 		newStatusCmd(h, &o),
 		newDoctorCmd(h, &o),
+		newAuditCertsCmd(h, &o),
 		newStartCmd(h, &o),
 		newRestartCmd(h, &o),
 		newBrowserSetupCmd(h, &o),

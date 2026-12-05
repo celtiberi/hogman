@@ -1,0 +1,360 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"hogman/join/internal/agent"
+	"hogman/join/internal/state"
+	"hogman/join/internal/ui"
+)
+
+func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {
+	t.Parallel()
+	zone := "farm.pens.hogman.network"
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	known := []string{
+		"home." + zone,
+		"photos." + zone,
+	}
+
+	entries := []ctLogEntry{
+		// Precert + leaf pair for known home.<zone> from Let's Encrypt (deduped to 1).
+		{
+			ID:         1001,
+			IssuerName: "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:  "home." + zone,
+			NotBefore:  "2026-11-01T00:00:00",
+			NotAfter:   "2027-01-30T00:00:00",
+		},
+		{
+			ID:         1002,
+			IssuerName: "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:  "home." + zone,
+			NotBefore:  "2026-11-01T00:00:00",
+			NotAfter:   "2027-01-30T00:00:00",
+		},
+		// Known share from Google Trust Services (allowed issuer).
+		{
+			ID:         1003,
+			IssuerName: "C=US, O=Google Trust Services, CN=WE1",
+			NameValue:  "photos." + zone,
+			NotBefore:  "2026-11-15T00:00:00",
+			NotAfter:   "2027-02-13T00:00:00",
+		},
+		// Expired cert for an old retired share (should not fail active audit).
+		{
+			ID:         900,
+			IssuerName: "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:  "retired." + zone,
+			NotBefore:  "2026-06-01T00:00:00",
+			NotAfter:   "2026-09-01T00:00:00",
+		},
+		// Unrelated domain on a shared cert (ignored because outside zone).
+		{
+			ID:         1004,
+			IssuerName: "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:  "other.example.com",
+			NotBefore:  "2026-11-01T00:00:00",
+			NotAfter:   "2027-01-30T00:00:00",
+		},
+	}
+
+	rep := evaluateCTAudit(zone, "crt.sh", now, known, entries, false)
+	if !rep.OK || rep.UnexpectedCount != 0 {
+		t.Fatalf("clean audit failed: %+v", rep)
+	}
+	if rep.ActiveChecked != 2 || rep.ExpiredCount != 1 {
+		t.Fatalf("counts = active:%d expired:%d, want active:2 expired:1", rep.ActiveChecked, rep.ExpiredCount)
+	}
+	if len(rep.Expired) != 0 {
+		t.Fatalf("expired list should be omitted when includeExpired=false: %+v", rep.Expired)
+	}
+	for _, f := range rep.Findings {
+		if f.Name == "home."+zone && f.CTEntries != 2 {
+			t.Fatalf("expected precert+leaf dedup count=2 for home, got %d", f.CTEntries)
+		}
+	}
+
+	// Now include expired certs explicitly.
+	repWithExp := evaluateCTAudit(zone, "crt.sh", now, known, entries, true)
+	if len(repWithExp.Expired) != 1 || repWithExp.Expired[0].Name != "retired."+zone {
+		t.Fatalf("includeExpired=true expired = %+v, want retired.%s", repWithExp.Expired, zone)
+	}
+
+	// Adversarial CT entries: unknown subdomain, wildcard, spoofed CN=Let's Encrypt,
+	// multi-O= DN, unparseable not_after (fail closed), and ANSI/BiDi control chars.
+	badEntries := append([]ctLogEntry{}, entries...)
+	badEntries = append(badEntries,
+		ctLogEntry{
+			ID:         2001,
+			IssuerName: "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:  "rogue." + zone + "\n*." + zone,
+			NotBefore:  "2026-12-01T00:00:00",
+			NotAfter:   "2027-03-01T00:00:00",
+		},
+		ctLogEntry{
+			ID:         2002,
+			IssuerName: "C=US, O=Evil CA\x1b[31m, CN=Let's Encrypt",
+			NameValue:  "home." + zone,
+			NotBefore:  "2026-12-01T00:00:00",
+			NotAfter:   "2027-03-01T00:00:00",
+		},
+		ctLogEntry{
+			ID:         2003,
+			IssuerName: "O=Evil Corp, O=Let's Encrypt, CN=Trick",
+			NameValue:  "photos." + zone,
+			NotBefore:  "2026-12-01T00:00:00",
+			NotAfter:   "2027-03-01T00:00:00",
+		},
+		ctLogEntry{
+			ID:         2004,
+			IssuerName: "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:  "mystery\u202e." + zone,
+			NotBefore:  "bad-date",
+			NotAfter:   "not-a-date",
+		},
+	)
+
+	badRep := evaluateCTAudit(zone, "crt.sh", now, known, badEntries, false)
+	if badRep.OK || badRep.UnexpectedCount != 5 {
+		t.Fatalf("bad audit = OK:%v unexpected:%d (findings=%+v), want OK:false unexpected:5",
+			badRep.OK, badRep.UnexpectedCount, badRep.Findings)
+	}
+	for _, f := range badRep.Findings {
+		if strings.Contains(f.Issuer, "\x1b") || strings.Contains(f.Name, "\u202e") {
+			t.Fatalf("unsanitized control characters leaked into finding: %+v", f)
+		}
+	}
+}
+
+func TestParseIssuerOrgStrictRDN(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		dn       string
+		wantOrg  string
+		expected bool
+	}{
+		{`C=US, O=Let's Encrypt, CN=E6`, "Let's Encrypt", true},
+		{`C=US, O="Google Trust Services", CN=WE1`, "Google Trust Services", true},
+		{`C=US, O=Google Trust Services LLC, CN=GTS CA 1P5`, "Google Trust Services LLC", true},
+		{`C=US, O=Evil CA, CN=Let's Encrypt`, "Evil CA", false},
+		{`C=US, O=Evil CA, O=Let's Encrypt`, "", false},
+		{`CN=Let's Encrypt`, "", false},
+	}
+	for _, tc := range cases {
+		got := parseIssuerOrg(tc.dn)
+		if got != tc.wantOrg || isExpectedCTIssuer(got) != tc.expected {
+			t.Errorf("parseIssuerOrg(%q) = %q (expected=%v), want %q (%v)",
+				tc.dn, got, isExpectedCTIssuer(got), tc.wantOrg, tc.expected)
+		}
+	}
+}
+
+func TestAuditCertsRunnerEndToEndAndPrivacyGuards(t *testing.T) {
+	t.Parallel()
+	zone := "meadow.pens.hogman.network"
+	base := t.TempDir()
+	sharesDir := t.TempDir()
+
+	penDir := filepath.Join(base, zone)
+	if err := os.MkdirAll(penDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &state.AgentConfig{
+		Zone:        zone,
+		LoginServer: "https://meadow.gate.hogman.network",
+		ProxyAddr:   "127.0.0.1:17654",
+	}
+	if err := cfg.Save(penDir); err != nil {
+		t.Fatal(err)
+	}
+	// Configure one local share on this device (also recognized alongside /api/directory).
+	localShareDir := filepath.Join(sharesDir, zone, "notes")
+	if err := os.MkdirAll(localShareDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&state.ShareConfig{
+		Zone:        zone,
+		Name:        "notes",
+		LoginServer: cfg.LoginServer,
+		Target:      "http://127.0.0.1:8080",
+	}).Save(localShareDir); err != nil {
+		t.Fatal(err)
+	}
+
+	var ctHits atomic.Int32
+	var ctBody string
+	ctSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctHits.Add(1)
+		if gotQ := r.URL.Query().Get("q"); gotQ != "%."+zone {
+			http.Error(w, "unexpected q="+gotQ, http.StatusBadRequest)
+			return
+		}
+		if r.URL.Query().Get("output") != "json" {
+			http.Error(w, "missing output=json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ctBody))
+	}))
+	defer ctSrv.Close()
+
+	newRunner := func(out, errOut *bytes.Buffer) *auditCertsRunner {
+		return &auditCertsRunner{
+			ui:         &ui.UI{Out: out, Err: errOut},
+			configBase: func() string { return base },
+			sharesBase: func() string { return sharesDir },
+			now:        func() time.Time { return time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC) },
+			sourceName: "crt.sh",
+			ctBaseURL:  ctSrv.URL + "/",
+			ctClient:   ctSrv.Client(),
+			verifyEndpoint: func(string, *state.AgentConfig) (agent.EndpointState, agent.EndpointDetail) {
+				return agent.EndpointUp, agent.EndpointDetail{}
+			},
+			fetchDirectory: func(context.Context, *state.AgentConfig) ([]string, error) {
+				return []string{"photos." + zone}, nil
+			},
+		}
+	}
+
+	// 1. Stopped / squatted agent MUST fail BEFORE querying external CT log.
+	var out1, err1 bytes.Buffer
+	rDown := newRunner(&out1, &err1)
+	rDown.verifyEndpoint = func(string, *state.AgentConfig) (agent.EndpointState, agent.EndpointDetail) {
+		return agent.EndpointSquatted, agent.EndpointDetail{}
+	}
+	if err := rDown.run(nil, options{}); err == nil || !strings.Contains(err.Error(), "squatted") {
+		t.Fatalf("squatted agent err = %v, want squatted error", err)
+	}
+	if ctHits.Load() != 0 {
+		t.Fatalf("CT log was queried %d times despite squatted local agent; want 0", ctHits.Load())
+	}
+
+	// 2. Clean text audit: discloses crt.sh on stderr, checks home + directory share + local share.
+	ctBody = `[
+		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"home.meadow.pens.hogman.network","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
+		{"id":11,"issuer_name":"C=US, O=Google Trust Services, CN=WE1","name_value":"photos.meadow.pens.hogman.network","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
+		{"id":12,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"}
+	]`
+	var out2, err2 bytes.Buffer
+	if err := newRunner(&out2, &err2).run(nil, options{}); err != nil {
+		t.Fatalf("clean audit err: %v\nout=%s\nerr=%s", err, out2.String(), err2.String())
+	}
+	if !strings.Contains(err2.String(), "crt.sh") || !strings.Contains(err2.String(), zone) {
+		t.Fatalf("stderr did not disclose external CT service crt.sh for %s:\n%s", zone, err2.String())
+	}
+	if !strings.Contains(out2.String(), "No unexpected active certificates found") {
+		t.Fatalf("unexpected clean stdout:\n%s", out2.String())
+	}
+
+	// 3. Unexpected active cert: returns error in text mode, clean JSON with ok=false in --json mode.
+	ctBody = `[
+		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"home.meadow.pens.hogman.network","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
+		{"id":99,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"rogue.meadow.pens.hogman.network","not_before":"2026-12-01T00:00:00","not_after":"2027-03-01T00:00:00"}
+	]`
+	var out3, err3 bytes.Buffer
+	err := newRunner(&out3, &err3).run([]string{"meadow"}, options{})
+	if err == nil || !strings.Contains(err.Error(), "1 unexpected active certificate") {
+		t.Fatalf("unexpected cert text err = %v, want 1 unexpected active certificate", err)
+	}
+	if !strings.Contains(out3.String(), "UNEXPECTED NAME") || !strings.Contains(out3.String(), "crt.sh#99") {
+		t.Fatalf("stdout missing unexpected cert details:\n%s", out3.String())
+	}
+
+	var outJSON, errJSON bytes.Buffer
+	if err := newRunner(&outJSON, &errJSON).run([]string{"meadow"}, options{jsonOut: true}); err != nil {
+		t.Fatalf("--json audit returned unexpected error: %v", err)
+	}
+	var decoded certAuditReport
+	if err := json.Unmarshal(outJSON.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON on stdout (%v):\n%s", err, outJSON.String())
+	}
+	if decoded.OK || decoded.UnexpectedCount != 1 || decoded.Source != "crt.sh" {
+		t.Fatalf("decoded JSON = %+v, want OK=false UnexpectedCount=1 Source=crt.sh", decoded)
+	}
+	if !strings.Contains(errJSON.String(), "crt.sh") {
+		t.Fatalf("--json mode still must disclose crt.sh on stderr, got: %q", errJSON.String())
+	}
+
+	// 4. Multi-pen installed with no argument refuses to leak multiple zones.
+	zone2 := "orchard.pens.hogman.network"
+	dir2 := filepath.Join(base, zone2)
+	if err := os.MkdirAll(dir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&state.AgentConfig{
+		Zone:        zone2,
+		LoginServer: "https://orchard.gate.hogman.network",
+		ProxyAddr:   "127.0.0.1:17655",
+	}).Save(dir2); err != nil {
+		t.Fatal(err)
+	}
+	hitsBefore := ctHits.Load()
+	var outMulti, errMulti bytes.Buffer
+	if err := newRunner(&outMulti, &errMulti).run(nil, options{}); err == nil || !strings.Contains(err.Error(), "more than one pen") {
+		t.Fatalf("multi-pen without arg err = %v, want ambiguity error", err)
+	}
+	if ctHits.Load() != hitsBefore {
+		t.Fatal("multi-pen without explicit arg must not query CT log")
+	}
+
+	// 5. Oversized CT response is rejected cleanly (D-56 fail closed).
+	bigSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		chunk := bytes.Repeat([]byte(" "), 64*1024)
+		for written := 0; written <= maxCTResponseBytes; written += len(chunk) {
+			_, _ = w.Write(chunk)
+		}
+	}))
+	defer bigSrv.Close()
+	rBig := newRunner(&bytes.Buffer{}, &bytes.Buffer{})
+	rBig.ctBaseURL = bigSrv.URL + "/"
+	rBig.ctClient = bigSrv.Client()
+	if err := rBig.run([]string{"meadow"}, options{}); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("oversized CT response err = %v, want size-limit rejection", err)
+	}
+
+	// 5b. Non-HTTPS redirect from CT endpoint is rejected.
+	redirSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://insecure.example.test/ct", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	rRedir := newRunner(&bytes.Buffer{}, &bytes.Buffer{})
+	rRedir.ctBaseURL = redirSrv.URL + "/"
+	redirClient := redirSrv.Client()
+	redirClient.CheckRedirect = ctCheckRedirect
+	rRedir.ctClient = redirClient
+	if err := rRedir.run([]string{"meadow"}, options{}); err == nil || !strings.Contains(err.Error(), "non-HTTPS redirect") {
+		t.Fatalf("non-HTTPS redirect err = %v, want non-HTTPS redirect rejection", err)
+	}
+
+	// 6. CLI Cobra flag & arg routing for `hogman audit-certs`.
+	var gotArgs []string
+	var gotJSON, gotExp bool
+	h := cliHandlers{
+		out:    &bytes.Buffer{},
+		errOut: &bytes.Buffer{},
+		auditCerts: func(args []string, o options) error {
+			gotArgs = args
+			gotJSON = o.jsonOut
+			gotExp = o.includeExpired
+			return nil
+		},
+	}
+	if rc := runCLI([]string{"audit-certs", "--json", "--include-expired", "meadow"}, h); rc != 0 {
+		t.Fatalf("runCLI audit-certs rc=%d, want 0", rc)
+	}
+	if len(gotArgs) != 1 || gotArgs[0] != "meadow" || !gotJSON || !gotExp {
+		t.Fatalf("routed args=%v json=%v includeExpired=%v, want [meadow] true true", gotArgs, gotJSON, gotExp)
+	}
+}

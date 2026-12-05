@@ -122,6 +122,25 @@ func newDoctorCmd(h cliHandlers, o *options) *cobra.Command {
 	return cmd
 }
 
+func newAuditCertsCmd(h cliHandlers, o *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "audit-certs [pen]",
+		Short: "Compare public Certificate Transparency logs against a pen's known names",
+		Long: "Check public Certificate Transparency logs (crt.sh) for certificates issued\n" +
+			"under a joined pen's zone and flag any active certificate whose name is not\n" +
+			"in the pen's live site directory or whose issuer is unexpected.\n\n" +
+			"Opt-in only (never polled in the background). Querying crt.sh reveals to\n" +
+			"crt.sh which pen zone you checked.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return h.auditCerts(args, *o)
+		},
+	}
+	cmd.Flags().BoolVar(&o.jsonOut, "json", false, "output certificate audit as JSON")
+	cmd.Flags().BoolVar(&o.includeExpired, "include-expired", false, "include expired certificates in the report")
+	return cmd
+}
+
 func newStartCmd(h cliHandlers, o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start [pen]",
