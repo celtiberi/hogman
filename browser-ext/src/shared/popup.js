@@ -32,15 +32,19 @@ export function createPopupController(doc, api) {
   }
 
   function setControlsDisabled(disabled) {
-    for (const el of doc.querySelectorAll("#pen-list input[type=checkbox], #refresh, #pause, #override-btn")) {
+    for (const el of doc.querySelectorAll(
+      "#pen-list input[type=checkbox], #refresh, #pause, #override-btn, #restore-os-proxy-btn, #perm-btn",
+    )) {
       if (disabled) {
         el.dataset.prevDisabled = el.disabled ? "1" : "0";
         el.disabled = true;
-      } else if (el.dataset.prevDisabled === "0") {
-        // Fresh checkboxes created by render() during an in-flight toggle have
-        // prevDisabled === undefined; leave their rendered disabled state intact
-        // so squatted pens are never re-enabled.
-        el.disabled = false;
+      } else {
+        if (el.dataset.prevDisabled === "0") {
+          // Fresh checkboxes created by render() during an in-flight toggle have
+          // prevDisabled === undefined; leave their rendered disabled state intact
+          // so squatted/deleted pens are never re-enabled.
+          el.disabled = false;
+        }
         delete el.dataset.prevDisabled;
       }
     }
@@ -54,6 +58,14 @@ export function createPopupController(doc, api) {
     empty.hidden = true;
   }
 
+  function getOptionalById(id) {
+    try {
+      return doc.getElementById(id);
+    } catch (_) {
+      return null;
+    }
+  }
+
   function render(st) {
     currentState = st;
     const banner = doc.getElementById("banner");
@@ -61,6 +73,8 @@ export function createPopupController(doc, api) {
     const pausedRow = doc.getElementById("paused-row");
     const overrideRow = doc.getElementById("override-row");
     const overrideText = doc.getElementById("override-text");
+    const overrideActiveRow = getOptionalById("override-active-row");
+    const overrideActiveText = getOptionalById("override-active-text");
     const incognitoRow = doc.getElementById("incognito-row");
     const pauseBtn = doc.getElementById("pause");
     const list = doc.getElementById("pen-list");
@@ -72,6 +86,7 @@ export function createPopupController(doc, api) {
     permRow.hidden = !(st.browser === "firefox" && st.missingHostPermission);
     pausedRow.hidden = !st.paused;
     overrideRow.hidden = true;
+    if (overrideActiveRow) overrideActiveRow.hidden = true;
     incognitoRow.hidden = !(st.browser === "firefox" && !st.incognitoAllowed);
 
     if (st.nativeError) {
@@ -86,6 +101,10 @@ export function createPopupController(doc, api) {
     } else if (st.conflict === "os_proxy") {
       overrideText.textContent = `A non-Hogman system proxy is active (${st.conflictDetail}). Hogman stepped aside so your OS proxy keeps working; pen names follow that OS proxy until you override it. Overriding bypasses your OS proxy for non-Hogman browsing in this browser profile.`;
       overrideRow.hidden = false;
+    } else if (st.browser === "chrome" && st.osProxyConflict && st.allowOSProxyOverride && overrideActiveRow && overrideActiveText) {
+      const kind = st.osProxyKind || "non-Hogman OS proxy";
+      overrideActiveText.textContent = `Hogman is overriding your system proxy (${kind}) in this browser profile. Non-Hogman browsing bypasses the OS proxy until restored.`;
+      overrideActiveRow.hidden = false;
     }
 
     list.textContent = "";
@@ -164,45 +183,69 @@ export function createPopupController(doc, api) {
     }
   }
 
+  async function withDisabledControls(fn) {
+    setControlsDisabled(true);
+    try {
+      await fn();
+    } finally {
+      setControlsDisabled(false);
+    }
+  }
+
   async function load() {
     const resp = await sendMessage({ type: "get_state" });
     if (resp && resp.state) render(resp.state);
     else renderIPCError();
   }
 
-  doc.getElementById("refresh").onclick = async () => {
-    const btn = doc.getElementById("refresh");
-    btn.disabled = true;
-    try {
+  doc.getElementById("refresh").onclick = () =>
+    withDisabledControls(async () => {
       const resp = await sendMessage({ type: "refresh" });
       if (resp && resp.state) render(resp.state);
       else renderIPCError();
-    } finally {
-      btn.disabled = false;
-    }
-  };
+    });
 
-  doc.getElementById("pause").onclick = async () => {
-    if (!currentState) return;
-    await storageSet({ [STORAGE_KEYS.paused]: !currentState.paused });
-    await load();
-  };
+  doc.getElementById("pause").onclick = () =>
+    withDisabledControls(async () => {
+      if (!currentState) return;
+      await storageSet({ [STORAGE_KEYS.paused]: !currentState.paused });
+      await load();
+    });
 
-  doc.getElementById("override-btn").onclick = async () => {
-    await storageSet({ [STORAGE_KEYS.allowOSProxyOverride]: true });
-    await load();
-  };
+  doc.getElementById("override-btn").onclick = () =>
+    withDisabledControls(async () => {
+      await storageSet({ [STORAGE_KEYS.allowOSProxyOverride]: true });
+      await load();
+    });
 
-  doc.getElementById("perm-btn").onclick = async () => {
-    if (api.permissions && typeof api.permissions.request === "function") {
-      try {
-        await api.permissions.request({ origins: [...HOST_PERMISSION_ORIGINS] });
-      } catch (_) {
-        // ignore rejection; load() will reflect current permission state
+  const restoreBtn = getOptionalById("restore-os-proxy-btn");
+  if (restoreBtn) {
+    restoreBtn.onclick = () =>
+      withDisabledControls(async () => {
+        await storageSet({ [STORAGE_KEYS.allowOSProxyOverride]: false });
+        await load();
+      });
+  }
+
+  doc.getElementById("perm-btn").onclick = () =>
+    withDisabledControls(async () => {
+      if (api.permissions && typeof api.permissions.request === "function") {
+        try {
+          await api.permissions.request({ origins: [...HOST_PERMISSION_ORIGINS] });
+        } catch (_) {
+          // ignore rejection; load() will reflect current permission state
+        }
       }
-    }
-    await load();
-  };
+      await load();
+    });
+
+  if (api.runtime?.onMessage && typeof api.runtime.onMessage.addListener === "function") {
+    api.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.type === "state_updated" && msg.state) {
+        render(msg.state);
+      }
+    });
+  }
 
   return { load, render, setControlsDisabled };
 }

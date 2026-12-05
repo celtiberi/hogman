@@ -36,7 +36,17 @@ button {
   color: inherit;
   cursor: pointer;
 }
-button:hover { filter: brightness(0.96); }
+button:hover:not(:disabled) { filter: brightness(0.96); }
+button:focus-visible,
+input[type="checkbox"]:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+button:disabled,
+input[type="checkbox"]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .banner {
   padding: 8px 10px;
   border-radius: 6px;

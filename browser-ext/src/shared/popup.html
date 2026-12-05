@@ -18,19 +18,23 @@
   </div>
 </header>
 
-<div id="banner" class="banner" hidden></div>
-<div id="perm-row" class="banner" hidden>
+<div id="banner" class="banner" role="alert" hidden></div>
+<div id="perm-row" class="banner" role="status" hidden>
   <p>Firefox has not granted access to <code>*.pens.hogman.network</code>. Pen sites cannot be routed or blocked until permission is granted.</p>
   <button id="perm-btn" type="button">Grant host permission</button>
 </div>
-<div id="paused-row" class="banner warn" hidden>
+<div id="paused-row" class="banner warn" role="status" hidden>
   Paused: pen sites (<code>*.pens.hogman.network</code>) are blocked until resumed. Ordinary browsing is unaffected.
 </div>
-<div id="override-row" class="banner warn" hidden>
+<div id="override-row" class="banner warn" role="status" hidden>
   <p id="override-text"></p>
   <button id="override-btn" type="button">Override OS proxy in this profile</button>
 </div>
-<div id="incognito-row" class="banner warn" hidden>
+<div id="override-active-row" class="banner warn" role="status" hidden>
+  <p id="override-active-text"></p>
+  <button id="restore-os-proxy-btn" type="button">Restore OS proxy</button>
+</div>
+<div id="incognito-row" class="banner warn" role="status" hidden>
   Private Windows send pen names to public DNS unless you enable "Run in Private Windows" for Hogman in Add-ons.
 </div>
 

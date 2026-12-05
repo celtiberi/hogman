@@ -100,6 +100,8 @@ def _copy_target_tree(target: str, src_root: pathlib.Path, unpacked: pathlib.Pat
 
 
 def build_target(target: str, src_root: pathlib.Path = SRC, dist_root: pathlib.Path = DIST) -> pathlib.Path:
+    if target not in ("chrome", "firefox"):
+        raise ValueError(f"unsupported target: {target!r}")
     unpacked = dist_root / target
     _copy_target_tree(target, src_root, unpacked)
 
@@ -168,12 +170,21 @@ def build_staging_target(
 
     # 3. Update popup.html labels so the staging build is visually unmistakable.
     popup_path = unpacked / "popup.html"
-    if popup_path.is_file():
-        popup = popup_path.read_text(encoding="utf-8")
-        popup = popup.replace("<title>Hogman</title>", "<title>Hogman (staging)</title>", 1)
-        popup = popup.replace("<h1>Hogman</h1>", "<h1>Hogman (staging)</h1>", 1)
-        popup = popup.replace(f"*.{DEFAULT_ZONE_SUFFIX}", f"*.{suffix}")
-        popup_path.write_text(popup, encoding="utf-8")
+    if not popup_path.is_file():
+        raise ValueError(f"{popup_path}: missing popup.html")
+    popup = popup_path.read_text(encoding="utf-8")
+    if popup.count("<title>Hogman</title>") != 1:
+        raise ValueError(f"{popup_path}: expected exactly one <title>Hogman</title>")
+    if popup.count("<h1>Hogman</h1>") != 1:
+        raise ValueError(f"{popup_path}: expected exactly one <h1>Hogman</h1>")
+    if popup.count(f"*.{DEFAULT_ZONE_SUFFIX}") < 1:
+        raise ValueError(f"{popup_path}: expected at least one *.{DEFAULT_ZONE_SUFFIX} label")
+    popup = popup.replace("<title>Hogman</title>", "<title>Hogman (staging)</title>", 1)
+    popup = popup.replace("<h1>Hogman</h1>", "<h1>Hogman (staging)</h1>", 1)
+    popup = popup.replace(f"*.{DEFAULT_ZONE_SUFFIX}", f"*.{suffix}")
+    if DEFAULT_ZONE_SUFFIX in popup:
+        raise ValueError(f"{popup_path}: production zone suffix {DEFAULT_ZONE_SUFFIX!r} remained after staging transform")
+    popup_path.write_text(popup, encoding="utf-8")
 
     return unpacked
 
