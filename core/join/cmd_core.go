@@ -127,10 +127,13 @@ func newAuditCertsCmd(h cliHandlers, o *options) *cobra.Command {
 		Use:   "audit-certs [pen]",
 		Short: "Compare public Certificate Transparency logs against a pen's known names",
 		Long: "Check public Certificate Transparency logs (crt.sh) for certificates issued\n" +
-			"under a joined pen's zone and flag any active certificate whose name is not\n" +
-			"in the pen's live site directory or whose issuer is unexpected.\n\n" +
-			"Opt-in only (never polled in the background). Querying crt.sh reveals to\n" +
-			"crt.sh which pen zone you checked.",
+			"under a joined pen's zone. Flags active certificates whose hostname is not\n" +
+			"in the pen's live site directory, whose issuer is outside Let's Encrypt or\n" +
+			"Google Trust Services, or (for shares hosted on this computer) whose serial\n" +
+			"number does not match the local CertMagic certificate stored on disk.\n\n" +
+			"Note: for sites hosted on other devices, this checks hostname and issuer\n" +
+			"only. Opt-in only (never polled in the background); querying crt.sh reveals\n" +
+			"to crt.sh which pen zone you checked.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return h.auditCerts(args, *o)
