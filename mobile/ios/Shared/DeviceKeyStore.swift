@@ -30,7 +30,15 @@ public enum DeviceKeyStore {
         }
 
         var dirURL = baseURL.appendingPathComponent("hogman-data", isDirectory: true)
-        try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        try fm.createDirectory(
+            at: dirURL,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        )
+        try? fm.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: dirURL.path
+        )
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dirURL.setResourceValues(values)
@@ -98,7 +106,8 @@ public enum DeviceKeyStore {
         ]
         if let accessGroup = Bundle.main.object(forInfoDictionaryKey: "HogmanKeychainAccessGroup") as? String,
            !accessGroup.isEmpty,
-           !accessGroup.contains("$(") {
+           !accessGroup.contains("$("),
+           !accessGroup.hasPrefix(".") {
             q[kSecAttrAccessGroup as String] = accessGroup
         }
         return q

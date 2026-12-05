@@ -182,6 +182,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = CL0000010000000000000001 /* Build configuration list for PBXNativeTarget "Hogman" */;
 			buildPhases = (
+				SS0000010000000000000001 /* Verify Release Core Not Debug */,
 				SR0000010000000000000001 /* Sources */,
 				FW0000010000000000000001 /* Frameworks */,
 				CF0000010000000000000001 /* Embed Foundation Extensions */,
@@ -200,6 +201,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = CL0000020000000000000001 /* Build configuration list for PBXNativeTarget "HogmanTunnel" */;
 			buildPhases = (
+				SS0000020000000000000001 /* Verify Release Core Not Debug */,
 				SR0000020000000000000001 /* Sources */,
 				FW0000020000000000000001 /* Frameworks */,
 			);
@@ -270,6 +272,47 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		SS0000010000000000000001 /* Verify Release Core Not Debug */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Verify Release Core Not Debug";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"$CONFIGURATION\" = \"Release\" ]; then\n  MARKER=\"$SRCROOT/../build/ios/build-mode.txt\"\n  if [ ! -f \"$MARKER\" ]; then\n    echo \"error: Missing $MARKER. Rebuild iOS Go core in release mode with: HOGMAN_MOBILE_DEBUG=0 mobile/build-core.sh ios\" >&2\n    exit 1\n  fi\n  MODE=\"$(tr -d '\\r\\n ' < \"$MARKER\")\"\n  if [ \"$MODE\" != \"release\" ]; then\n    echo \"error: Refusing to package non-release HogmanCore.xcframework ($MODE) into a Release build. Rebuild with: HOGMAN_MOBILE_DEBUG=0 mobile/build-core.sh ios\" >&2\n    exit 1\n  fi\nfi\n";
+		};
+		SS0000020000000000000001 /* Verify Release Core Not Debug */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Verify Release Core Not Debug";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"$CONFIGURATION\" = \"Release\" ]; then\n  MARKER=\"$SRCROOT/../build/ios/build-mode.txt\"\n  if [ ! -f \"$MARKER\" ]; then\n    echo \"error: Missing $MARKER. Rebuild iOS Go core in release mode with: HOGMAN_MOBILE_DEBUG=0 mobile/build-core.sh ios\" >&2\n    exit 1\n  fi\n  MODE=\"$(tr -d '\\r\\n ' < \"$MARKER\")\"\n  if [ \"$MODE\" != \"release\" ]; then\n    echo \"error: Refusing to package non-release HogmanCore.xcframework ($MODE) into a Release build. Rebuild with: HOGMAN_MOBILE_DEBUG=0 mobile/build-core.sh ios\" >&2\n    exit 1\n  fi\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		SR0000010000000000000001 /* Sources */ = {
@@ -478,7 +521,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				BC0000000000000000000001 /* Debug */,
-				BC00000000000000000002 /* Release */,
+				BC0000000000000000000002 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

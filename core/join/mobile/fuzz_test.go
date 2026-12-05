@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
 func FuzzParseLinkJSON(f *testing.F) {
-	f.Add("https://bobo.gate.example.com/join#t=abc")
-	f.Add("https://bobo.gate.example.com/join#k=xyz&for=share")
-	f.Add("hogman://join#t=abc")
+	f.Add("https://bobo.gate.example.com/join#t=abc123456")
+	f.Add("https://bobo.gate.example.com/join#k=xyz123456&for=share")
+	f.Add("https://bobo.gate.example.com/\x7fjoin#t=secret99999")
+	f.Add("hogman://join#t=abc123456")
 	f.Add("")
 	c := NewController()
 	f.Fuzz(func(t *testing.T, raw string) {
@@ -18,6 +20,9 @@ func FuzzParseLinkJSON(f *testing.F) {
 		var env jsonEnvelope
 		if err := json.Unmarshal([]byte(out), &env); err != nil {
 			t.Fatalf("ParseLinkJSON returned invalid JSON %q: %v", out, err)
+		}
+		if _, frag, ok := strings.Cut(raw, "#"); ok && len(frag) >= 6 && strings.Contains(env.Error, frag) {
+			t.Fatalf("ParseLinkJSON leaked fragment %q into error %q", frag, env.Error)
 		}
 	})
 }

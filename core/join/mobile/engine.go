@@ -33,6 +33,7 @@ import (
 	"tailscale.com/net/tsdial"
 	"tailscale.com/tsd"
 	"tailscale.com/types/logid"
+	"tailscale.com/util/eventbus"
 	"tailscale.com/wgengine"
 	"tailscale.com/wgengine/router"
 
@@ -76,7 +77,7 @@ type PenMeta struct {
 // ParsedLink describes a validated join link without exposing secret tokens.
 type ParsedLink struct {
 	Host     string `json:"host"`
-	Kind     string `json:"kind"` // "invite" (#t=) or "device" (#k=)
+	Kind     string `json:"kind"` // "device" (#k=/#d=), "invite" (#t=/#i=), "pen_code" (#c=), or "code" (<pen>/<code>)
 	ForShare bool   `json:"for_share"`
 }
 
@@ -115,29 +116,35 @@ type TunnelCallbacks struct {
 	ReconfigVPN func(cfg TunnelReconfig) int
 }
 
+// Testable package hooks overridable in unit tests.
+var (
+	probePenStatusFn     = penapi.ProbePenStatus
+	newControlHTTPClient = controlHTTPClient
+)
+
 // Controller manages Hogman Mobile pen enrollment and the single active tunnel.
 type Controller struct {
-	mu       sync.Mutex
-	active   *activeTunnel
-	lastStat TunnelStatus
+	lifecycleMu sync.Mutex
+	mu          sync.Mutex
+	active      *activeTunnel
+	lastStat    TunnelStatus
 }
 
 type activeTunnel struct {
 	zone       string
 	portal     string
 	penDir     string
-	controlCA  string
 	mtu        int
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
+	bus        *eventbus.Bus
 	swappable  *SwappableTUN
 	dnsStub    *SplitDNSStub
 	netMon     *netmon.Monitor
 	eng        wgengine.Engine
 	lb         *ipnlocal.LocalBackend
 	store      *EncryptedStateStore
-	protectFn  func(int) error
 	reconfigFn func(TunnelReconfig) int
 
 	mu              sync.Mutex
@@ -198,17 +205,22 @@ func (c *Controller) ParseLink(rawLink string) (*ParsedLink, error) {
 	if err != nil {
 		return nil, err
 	}
-	if l.ForShare {
-		return nil, errors.New("that is a server link; mobile devices join with a personal or invite link")
+	if l.ForShare || l.CodeHint == "s" {
+		return nil, errors.New("that is a server link; mobile devices join with a personal, invite, or pen-code link")
 	}
-	kind := "device"
-	if l.InviteToken != "" {
-		kind = "invite"
+	kind := "invite"
+	switch {
+	case l.DeviceKey != "" || l.CodeHint == "d":
+		kind = "device"
+	case l.CodeHint == "c":
+		kind = "pen_code"
+	case l.ShortCode != "" && l.CodeHint == "":
+		kind = "code"
 	}
 	return &ParsedLink{
 		Host:     l.Host,
 		Kind:     kind,
-		ForShare: l.ForShare,
+		ForShare: false,
 	}, nil
 }
 
@@ -246,11 +258,11 @@ func (c *Controller) Join(dataDir string, stateKey []byte, rawLink, handle, devi
 	if err != nil {
 		return nil, err
 	}
-	if l.ForShare {
-		return nil, errors.New("that is a server link; mobile devices join with a personal or invite link")
+	if l.ForShare || l.CodeHint == "s" {
+		return nil, errors.New("that is a server link; mobile devices join with a personal, invite, or pen-code link")
 	}
 
-	client, err := controlHTTPClient(controlCAPEM)
+	client, err := newControlHTTPClient(controlCAPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -267,12 +279,30 @@ func (c *Controller) Join(dataDir string, stateKey []byte, rawLink, handle, devi
 	resolvedHandle := ""
 	if l.InviteToken != "" {
 		h := strings.ToLower(strings.TrimSpace(handle))
-		if !link.HandleRE.MatchString(h) {
-			return nil, errors.New("choose a handle: 2-32 lowercase letters, digits, or dashes, starting with a letter")
+		var en *penapi.Enrolment
+		switch {
+		case l.CodeHint == "d":
+			// Personal device one-time codes (#d=) are bound to a member server-side.
+			en, err = penapi.RedeemWithPurpose(client, l.Host, l.InviteToken, "", "personal")
+		case l.ShortCode != "" && l.CodeHint == "" && h == "":
+			// Bare <pen>/<code>: probe with empty handle first so personal device
+			// codes redeem in one step while invites/pen codes return handle_required.
+			en, err = penapi.RedeemWithPurpose(client, l.Host, l.InviteToken, "", "personal")
+			var re *penapi.RedeemError
+			if err != nil && errors.As(err, &re) && re.Status == http.StatusBadRequest && re.Code == "handle_required" {
+				return nil, newCodedError("handle_required", "choose a handle: 2-32 lowercase letters, digits, or dashes, starting with a letter")
+			}
+		default:
+			if !link.HandleRE.MatchString(h) {
+				return nil, newCodedError("handle_required", "choose a handle: 2-32 lowercase letters, digits, or dashes, starting with a letter")
+			}
+			en, err = penapi.RedeemWithPurpose(client, l.Host, l.InviteToken, h, "personal")
 		}
-		en, err := penapi.Redeem(client, l.Host, l.InviteToken, h)
 		if err != nil {
 			return nil, err
+		}
+		if en.Kind == "server" {
+			return nil, errors.New("that is a server share code; mobile devices join as personal devices only")
 		}
 		authKey = en.AuthKey
 		resolvedHandle = en.Handle
@@ -284,6 +314,15 @@ func (c *Controller) Join(dataDir string, stateKey []byte, rawLink, handle, devi
 	hostname, err := resolveMobileHostname(deviceName)
 	if err != nil {
 		return nil, err
+	}
+
+	// Stop an active tunnel for this zone before replacing its encrypted state
+	// and plaintext netmap cache on disk.
+	c.mu.Lock()
+	activeSameZone := c.active != nil && c.active.zone == zone
+	c.mu.Unlock()
+	if activeSameZone {
+		c.StopTunnel()
 	}
 
 	dir := penDirPath(dataDir, zone)
@@ -301,8 +340,9 @@ func (c *Controller) Join(dataDir string, stateKey []byte, rawLink, handle, devi
 	if allowCustomControlCA && controlCAPEM != "" {
 		meta.ControlCA = controlCAPEM
 	}
-	// Reset stale encrypted node state when re-enrolling with a fresh key.
+	// Reset stale encrypted node state and plaintext netmap cache when re-enrolling.
 	_ = os.Remove(filepath.Join(dir, encryptedStoreFilename))
+	_ = os.RemoveAll(filepath.Join(dir, "profile-data"))
 
 	if err := savePenMeta(dir, meta); err != nil {
 		return nil, err
@@ -385,7 +425,10 @@ func (c *Controller) StartTunnel(dataDir string, stateKey []byte, zone string, m
 		}
 	}
 
-	c.StopTunnel()
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+
+	c.stopTunnelLocked()
 
 	dir := penDirPath(dataDir, zone)
 	meta, err := loadPenMeta(dir)
@@ -395,14 +438,59 @@ func (c *Controller) StartTunnel(dataDir string, stateKey []byte, zone string, m
 
 	var extraCAs *x509.CertPool
 	if allowCustomControlCA && meta.ControlCA != "" {
-		pool := x509.NewCertPool()
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
 		if !pool.AppendCertsFromPEM([]byte(meta.ControlCA)) {
 			return errors.New("stored control CA is invalid PEM")
 		}
 		extraCAs = pool
 	}
 
-	encStore, err := NewEncryptedStateStore(dir, zone, stateKey)
+	var (
+		committed bool
+		encStore  *EncryptedStateStore
+		bus       *eventbus.Bus
+		netMon    *netmon.Monitor
+		swappable *SwappableTUN
+		eng       wgengine.Engine
+		dnsStub   *SplitDNSStub
+		lb        *ipnlocal.LocalBackend
+		cancel    context.CancelFunc
+	)
+	defer func() {
+		if committed {
+			return
+		}
+		if cancel != nil {
+			cancel()
+		}
+		if dnsStub != nil {
+			dnsStub.Close()
+		}
+		if lb != nil {
+			lb.Shutdown()
+		}
+		if eng != nil {
+			eng.Close()
+		}
+		if swappable != nil {
+			_ = swappable.Close()
+		}
+		if netMon != nil {
+			_ = netMon.Close()
+		}
+		if bus != nil {
+			bus.Close()
+		}
+		if encStore != nil {
+			encStore.Close()
+		}
+		registerPlatformProtectFunc(nil)
+	}()
+
+	encStore, err = NewEncryptedStateStore(dir, zone, stateKey)
 	if err != nil {
 		return err
 	}
@@ -413,37 +501,34 @@ func (c *Controller) StartTunnel(dataDir string, stateKey []byte, zone string, m
 		authKey = strings.TrimSpace(string(rawKey))
 		clear(rawKey)
 	} else if !os.IsNotExist(err) {
-		encStore.Close()
 		return fmt.Errorf("load pending enrollment key: %w", err)
 	}
 
 	registerPlatformProtectFunc(cb.ProtectFD)
 
 	sys := tsd.NewSystem()
-	netMon, err := netmon.New(sys.Bus.Get(), noopLogf)
+	sys.ExtraRootCAs = extraCAs
+	bus = sys.Bus.Get()
+	netMon, err = netmon.New(bus, noopLogf)
 	if err != nil {
-		encStore.Close()
 		return fmt.Errorf("netmon: %w", err)
 	}
 
 	dialer := &tsdial.Dialer{Logf: noopLogf}
-	dialer.SetBus(sys.Bus.Get())
+	dialer.SetBus(bus)
 
-	swappable := NewSwappableTUN(mtu)
+	swappable = NewSwappableTUN(mtu)
 	fakeRouter := router.NewFake(noopLogf)
 	noopDNS, err := tsdns.NewNoopManager()
 	if err != nil {
-		_ = swappable.Close()
-		_ = netMon.Close()
-		encStore.Close()
 		return fmt.Errorf("dns manager: %w", err)
 	}
 
-	eng, err := wgengine.NewUserspaceEngine(noopLogf, wgengine.Config{
+	eng, err = wgengine.NewUserspaceEngine(noopLogf, wgengine.Config{
 		Tun:           swappable,
 		Router:        fakeRouter,
 		DNS:           noopDNS,
-		EventBus:      sys.Bus.Get(),
+		EventBus:      bus,
 		NetMon:        netMon,
 		Dialer:        dialer,
 		SetSubsystem:  sys.Set,
@@ -453,17 +538,18 @@ func (c *Controller) StartTunnel(dataDir string, stateKey []byte, zone string, m
 		Metrics:       sys.UserMetricsRegistry(),
 	})
 	if err != nil {
-		_ = swappable.Close()
-		_ = netMon.Close()
-		encStore.Close()
 		return fmt.Errorf("wgengine: %w", err)
 	}
 	sys.Set(eng)
 	sys.Set(encStore)
 
-	dnsStub := NewSplitDNSStub(zone, cb.ProtectFD)
+	dnsStub = NewSplitDNSStub(zone, cb.ProtectFD)
+	dnsStub.SetMTU(mtu)
 	if u, err := url.Parse(meta.LoginServer); err == nil && u.Hostname() != "" {
 		dnsStub.SetLoginHost(u.Hostname())
+	}
+	if len(upstreamDNS) == 0 {
+		upstreamDNS = systemUpstreamDNS()
 	}
 	dnsStub.UpdateUpstream(upstreamDNS)
 
@@ -473,18 +559,10 @@ func (c *Controller) StartTunnel(dataDir string, stateKey []byte, zone string, m
 
 	privLogID, err := logid.NewPrivateID()
 	if err != nil {
-		eng.Close()
-		_ = swappable.Close()
-		_ = netMon.Close()
-		encStore.Close()
 		return fmt.Errorf("logid: %w", err)
 	}
-	lb, err := ipnlocal.NewLocalBackend(noopLogf, privLogID.Public(), sys, controlclient.LoginDefault|controlclient.LocalBackendStartKeyOSNeutral)
+	lb, err = ipnlocal.NewLocalBackend(noopLogf, privLogID.Public(), sys, controlclient.LoginDefault|controlclient.LocalBackendStartKeyOSNeutral)
 	if err != nil {
-		eng.Close()
-		_ = swappable.Close()
-		_ = netMon.Close()
-		encStore.Close()
 		return fmt.Errorf("local backend: %w", err)
 	}
 	lb.SetVarRoot(dir)
@@ -500,23 +578,15 @@ func (c *Controller) StartTunnel(dataDir string, stateKey []byte, zone string, m
 		UpdatePrefs: prefs,
 		AuthKey:     authKey,
 	}); err != nil {
-		lb.Shutdown()
-		eng.Close()
-		_ = swappable.Close()
-		_ = netMon.Close()
-		encStore.Close()
 		return fmt.Errorf("start backend: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, tunCancel := context.WithCancel(context.Background())
+	cancel = tunCancel
 	if authKey != "" && lb.State() == ipn.NeedsLogin {
 		if err := lb.StartLoginInteractive(ctx); err != nil {
-			cancel()
-			lb.Shutdown()
-			eng.Close()
-			_ = swappable.Close()
-			_ = netMon.Close()
-			encStore.Close()
+			tunCancel()
+			cancel = nil
 			return fmt.Errorf("start login: %w", err)
 		}
 	}
@@ -524,20 +594,20 @@ func (c *Controller) StartTunnel(dataDir string, stateKey []byte, zone string, m
 		zone:       zone,
 		portal:     meta.Portal,
 		penDir:     dir,
-		controlCA:  meta.ControlCA,
 		mtu:        mtu,
 		ctx:        ctx,
-		cancel:     cancel,
+		cancel:     tunCancel,
 		done:       make(chan struct{}),
+		bus:        bus,
 		swappable:  swappable,
 		dnsStub:    dnsStub,
 		netMon:     netMon,
 		eng:        eng,
 		lb:         lb,
 		store:      encStore,
-		protectFn:  cb.ProtectFD,
 		reconfigFn: cb.ReconfigVPN,
 	}
+	committed = true
 
 	c.mu.Lock()
 	c.active = at
@@ -564,6 +634,24 @@ func (c *Controller) watchTunnel(at *activeTunnel, meta *PenMeta, hadAuthKey boo
 			return false
 		}
 		if n.ErrMessage != nil && *n.ErrMessage != "" {
+			if st := probePenStatusFn(meta.LoginServer, "", meta.ControlCA, 3*time.Second); st.Kind == penapi.PenStatusDeleted {
+				c.setStatusIfActive(at, TunnelStatus{
+					State:      "removed",
+					Zone:       at.zone,
+					Portal:     at.portal,
+					NeedsLogin: true,
+					Error:      fmt.Sprintf("%s has been deleted", at.zone),
+				})
+				return false
+			} else if st.Kind == penapi.PenStatusSleeping {
+				c.setStatusIfActive(at, TunnelStatus{
+					State:  "error",
+					Zone:   at.zone,
+					Portal: at.portal,
+					Error:  fmt.Sprintf("%s is currently asleep", at.zone),
+				})
+				return false
+			}
 			c.setStatusIfActive(at, TunnelStatus{
 				State:  "error",
 				Zone:   at.zone,
@@ -624,6 +712,22 @@ func (c *Controller) watchTunnel(at *activeTunnel, meta *PenMeta, hadAuthKey boo
 
 		// Delete pending one-time authkey as soon as Headscale enrollment succeeds.
 		_ = os.Remove(filepath.Join(at.penDir, encryptedAuthKeyFile))
+
+		// Enforce personal-device role even for legacy unmarked keys: refuse
+		// tag:server nodes on mobile devices.
+		if st.Self != nil && st.Self.Tags != nil {
+			for _, t := range st.Self.Tags.All() {
+				if t == "tag:server" {
+					c.setStatusIfActive(at, TunnelStatus{
+						State:  "error",
+						Zone:   at.zone,
+						Portal: at.portal,
+						Error:  "that is a server key; mobile devices join as personal devices only",
+					})
+					return false
+				}
+			}
+		}
 
 		selfIPv4, penDNS, peerRoutes, allowedPeers := ComputeTunnelPlan(st, meta.DNSServer)
 		if !selfIPv4.IsValid() {
@@ -789,7 +893,7 @@ func reconfigEqual(a, b TunnelReconfig) bool {
 		slices.Equal(a.PeerRoutes, b.PeerRoutes)
 }
 
-// UpdateNetwork refreshes the upstream DNS servers used by the Android
+// UpdateNetwork refreshes the upstream DNS servers used by the mobile
 // split-DNS stub and nudges netmon/WireGuard on network link changes.
 func (c *Controller) UpdateNetwork(upstreamDNS []netip.Addr, linkChanged bool) {
 	c.mu.Lock()
@@ -797,6 +901,9 @@ func (c *Controller) UpdateNetwork(upstreamDNS []netip.Addr, linkChanged bool) {
 	c.mu.Unlock()
 	if at == nil {
 		return
+	}
+	if len(upstreamDNS) == 0 {
+		upstreamDNS = systemUpstreamDNS()
 	}
 	at.dnsStub.UpdateUpstream(upstreamDNS)
 	if linkChanged && at.netMon != nil {
@@ -819,6 +926,12 @@ func (c *Controller) Status() TunnelStatus {
 
 // StopTunnel tears down the active tunnel (if any) and wipes the in-memory DEK.
 func (c *Controller) StopTunnel() {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	c.stopTunnelLocked()
+}
+
+func (c *Controller) stopTunnelLocked() {
 	c.mu.Lock()
 	at := c.active
 	c.active = nil
@@ -829,6 +942,9 @@ func (c *Controller) StopTunnel() {
 		return
 	}
 	at.cancel()
+	if at.dnsStub != nil {
+		at.dnsStub.Close()
+	}
 	select {
 	case <-at.done:
 	case <-time.After(6 * time.Second):
@@ -844,6 +960,9 @@ func (c *Controller) StopTunnel() {
 	}
 	if at.netMon != nil {
 		_ = at.netMon.Close()
+	}
+	if at.bus != nil {
+		at.bus.Close()
 	}
 	if at.store != nil {
 		at.store.Close()
@@ -882,11 +1001,32 @@ func (c *Controller) Leave(dataDir string, stateKey []byte, zone string, force b
 		routesConfirmed := at.routesConfirmed
 		at.mu.Unlock()
 		tunName, _ := at.swappable.Name()
-		if err := selfDeleteOverTunnel(zone, selfIPv4, penDNS, tunName, routesConfirmed, force); err != nil && !force {
+		checkNeedsLogin := func(_ context.Context) bool {
+			if at.lb == nil {
+				return false
+			}
+			st := at.lb.StatusWithoutPeers()
+			return st != nil && st.BackendState == "NeedsLogin"
+		}
+		if err := selfDeleteOverTunnel(zone, selfIPv4, penDNS, tunName, routesConfirmed, force, checkNeedsLogin); err != nil && !force {
 			return err
 		}
 		c.StopTunnel()
 	} else if !force && (at == nil || at.zone != zone || !stat.NeedsLogin) {
+		// Mirror desktop leave: if the pen server authoritatively reports 410
+		// deleted, clean local removal is safe without typed force confirmation.
+		if meta, merr := loadPenMeta(dir); merr == nil && meta.LoginServer != "" {
+			st := probePenStatusFn(meta.LoginServer, "", meta.ControlCA, 4*time.Second)
+			switch st.Kind {
+			case penapi.PenStatusDeleted:
+				if at != nil && at.zone == zone {
+					c.StopTunnel()
+				}
+				return os.RemoveAll(dir)
+			case penapi.PenStatusSleeping:
+				return fmt.Errorf("%s is currently asleep; confirm force leave by typing %s to remove it from this device", zone, zone)
+			}
+		}
 		return fmt.Errorf("connect to %s first so this device can be removed cleanly, or confirm force leave by typing %s", zone, zone)
 	} else if at != nil && at.zone == zone {
 		c.StopTunnel()
@@ -895,7 +1035,7 @@ func (c *Controller) Leave(dataDir string, stateKey []byte, zone string, force b
 	return os.RemoveAll(dir)
 }
 
-func selfDeleteOverTunnel(zone string, selfIPv4, homeIP netip.Addr, tunName string, routesConfirmed, force bool) error {
+func selfDeleteOverTunnel(zone string, selfIPv4, homeIP netip.Addr, tunName string, routesConfirmed, force bool, checkNeedsLogin func(context.Context) bool) error {
 	if !routesConfirmed {
 		return errors.New("pen tunnel routes are not confirmed yet")
 	}
@@ -930,26 +1070,41 @@ func selfDeleteOverTunnel(zone string, selfIPv4, homeIP netip.Addr, tunName stri
 	if me.ThisDevice.ID <= 0 {
 		return errors.New("pen did not report this device's ID")
 	}
-	delCtx, delCancel := context.WithTimeout(context.Background(), penapi.SelfDeleteTimeout)
+	delCtx, delCancel := context.WithTimeout(context.Background(), penapi.SelfDeleteTimeout+penapi.ConfirmDeleteTimeout)
 	defer delCancel()
-	code, err := penapi.HomeAPICtx(delCtx, hc, zone, http.MethodDelete, fmt.Sprintf("/devices/%d", me.ThisDevice.ID), nil, nil)
-	if err != nil && code != http.StatusNotFound && code != 0 {
-		return fmt.Errorf("could not remove device from %s: %w", zone, err)
+	res := penapi.DeleteSelfDevice(delCtx, hc, zone, me.ThisDevice.ID, checkNeedsLogin)
+	switch res.Outcome {
+	case penapi.SelfDeleteRemoved:
+		return nil
+	case penapi.SelfDeleteUnconfirmed:
+		return fmt.Errorf("could not confirm removal of this device from %s; try again or confirm force leave by typing %s", zone, zone)
+	default:
+		if res.Err != nil {
+			return fmt.Errorf("could not remove device from %s: %w", zone, res.Err)
+		}
+		return fmt.Errorf("could not remove device from %s", zone)
 	}
-	return nil
 }
 
+// isSoleOwnerLastDevice matches desktop leaveRiskFromMe: fails closed when
+// IsOwner is nil (older registrar) and requires another live personal device
+// distinct from ThisDevice.ID before allowing unforced owner leave.
 func isSoleOwnerLastDevice(me *penapi.MeView) bool {
-	if me == nil || me.IsOwner == nil || !*me.IsOwner || me.Owners == nil || *me.Owners > 1 {
+	if me == nil || me.IsOwner == nil {
+		return true
+	}
+	if !*me.IsOwner {
 		return false
 	}
-	livePersonal := 0
+	if me.Owners != nil && *me.Owners > 1 {
+		return false
+	}
 	for _, d := range me.Devices {
-		if d.Kind == "personal" && d.RemovedAt == nil {
-			livePersonal++
+		if d.Kind == "personal" && d.RemovedAt == nil && d.ID != me.ThisDevice.ID {
+			return false
 		}
 	}
-	return livePersonal <= 1
+	return true
 }
 
 func resolveMobileHostname(deviceName string) (string, error) {

@@ -17,7 +17,16 @@ JOIN_DIR="$ROOT/core/join"
 OUT_ROOT="${OUT_DIR:-$ROOT/mobile/build}"
 TARGET="${1:-all}"
 
-MOBILE_TAGS="ts_omit_netstack,ts_omit_peerapiserver,ts_omit_peerapiclient,ts_omit_ssh,ts_omit_taildrop,ts_omit_drive,ts_omit_serve,ts_omit_webclient,ts_omit_webbrowser,ts_omit_capture,ts_omit_bird,ts_omit_aws,ts_omit_cloud,ts_omit_kube,ts_omit_tpm,ts_omit_dbus,ts_omit_iptables,ts_omit_networkmanager,ts_omit_resolved,ts_omit_sdnotify,ts_omit_synology,ts_omit_systray,ts_omit_syspolicy,ts_omit_wakeonlan,ts_omit_advertiseexitnode,ts_omit_advertiseroutes,ts_omit_useexitnode,ts_omit_useroutes,ts_omit_appconnectors,ts_omit_relayserver,ts_omit_tailnetlock,ts_omit_c2n,ts_omit_clientupdate,ts_omit_clientmetrics,ts_omit_logtail,ts_omit_netlog,ts_omit_portlist,ts_omit_posture,ts_omit_ace,ts_omit_acme,ts_omit_completion,ts_omit_completion_scripts,ts_omit_doctor,ts_omit_tap,ts_omit_desktop_sessions,ts_omit_flashappliance,ts_omit_identityfederation,ts_omit_oauthkey,ts_omit_outboundproxy,ts_omit_useproxy,ts_omit_remoteconfig,ts_omit_cliconndiag,ts_omit_qrcodes,ts_omit_gro,ts_omit_debug,ts_omit_debugportmapper,ts_omit_debugeventbus"
+MOBILE_TAGS_FILE="$JOIN_DIR/mobile/build-tags.txt"
+if [ ! -f "$MOBILE_TAGS_FILE" ]; then
+  echo "error: missing $MOBILE_TAGS_FILE (run 'cd core/join && go run ./cmd/gen-build-tags')" >&2
+  exit 1
+fi
+MOBILE_TAGS="$(tr -d '[:space:]' < "$MOBILE_TAGS_FILE")"
+if [ -z "$MOBILE_TAGS" ]; then
+  echo "error: $MOBILE_TAGS_FILE is empty" >&2
+  exit 1
+fi
 if [ "${HOGMAN_MOBILE_DEBUG:-0}" = "1" ]; then
   MOBILE_TAGS="${MOBILE_TAGS},hogman_mobile_debug"
 fi
@@ -28,6 +37,15 @@ find_ndk() {
     return
   fi
   local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+  local gradle_file="$ROOT/mobile/android/app/build.gradle.kts"
+  local pinned=""
+  if [ -f "$gradle_file" ]; then
+    pinned="$(sed -n 's/.*ndkVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$gradle_file" | head -n 1)"
+  fi
+  if [ -n "$pinned" ] && [ -d "$sdk/ndk/$pinned" ]; then
+    echo "$sdk/ndk/$pinned"
+    return
+  fi
   if [ -d "$sdk/ndk" ]; then
     ls -1d "$sdk/ndk"/* 2>/dev/null | sort -V | tail -n 1
     return
@@ -36,15 +54,29 @@ find_ndk() {
   exit 1
 }
 
+find_ndk_toolchain_bin() {
+  local ndk="$1"
+  local prebuilt_root="$ndk/toolchains/llvm/prebuilt"
+  local os_tag arch_tag candidate
+  os_tag="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch_tag="$(uname -m)"
+  for candidate in \
+    "$prebuilt_root/${os_tag}-${arch_tag}/bin" \
+    "$prebuilt_root/${os_tag}-x86_64/bin" \
+    "$prebuilt_root"/*/bin; do
+    if [ -d "$candidate" ]; then
+      echo "$candidate"
+      return
+    fi
+  done
+  echo "error: no LLVM toolchain bin directory found under $prebuilt_root" >&2
+  exit 1
+}
+
 build_android() {
-  local ndk host_tag tc out_dir api
+  local ndk tc out_dir api
   ndk="$(find_ndk)"
-  case "$(uname -s)" in
-    Darwin) host_tag="darwin-x86_64" ;;
-    Linux)  host_tag="linux-x86_64" ;;
-    *)      echo "unsupported host OS $(uname -s)" >&2; exit 1 ;;
-  esac
-  tc="$ndk/toolchains/llvm/prebuilt/$host_tag/bin"
+  tc="$(find_ndk_toolchain_bin "$ndk")"
   api="${ANDROID_API:-28}"
   out_dir="$OUT_ROOT/android"
   mkdir -p "$out_dir/jniLibs/arm64-v8a" "$out_dir/jniLibs/x86_64" "$out_dir/include"
@@ -130,6 +162,12 @@ EOF
     -library "$out_dir/device/libhogman.a" -headers "$out_dir/device/headers" \
     -library "$out_dir/sim/libhogman.a" -headers "$out_dir/sim/headers" \
     -output "$out_dir/HogmanCore.xcframework"
+
+  if [ "${HOGMAN_MOBILE_DEBUG:-0}" = "1" ]; then
+    echo "debug" >"$out_dir/build-mode.txt"
+  else
+    echo "release" >"$out_dir/build-mode.txt"
+  fi
 
   ls -lh "$out_dir/device/libhogman.a" "$out_dir/sim/libhogman.a"
 }

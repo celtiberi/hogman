@@ -14,7 +14,10 @@ private func cReconfigTrampoline(
     _ userData: UnsafeMutableRawPointer?
 ) -> Int32 {
     guard let reconfigJSON, let userData else { return -2 }
-    let box = Unmanaged<TunnelReconfigBox>.fromOpaque(userData).takeUnretainedValue()
+    let gen = UInt(bitPattern: userData)
+    guard let box = HogmanCoreBridge.retainedReconfigBox(forGeneration: gen) else {
+        return -2
+    }
     let str = String(cString: reconfigJSON)
     guard let data = str.data(using: .utf8),
           let cfg = try? JSONDecoder().decode(TunnelReconfig.self, from: data) else {
@@ -26,7 +29,15 @@ private func cReconfigTrampoline(
 /// Safe Swift boundary over libhogman's 9-function C-ABI.
 public enum HogmanCoreBridge {
     private static let lock = NSLock()
-    private static var activeReconfigBox: Unmanaged<TunnelReconfigBox>?
+    private static var activeGeneration: UInt = 0
+    private static var activeReconfigBox: TunnelReconfigBox?
+
+    fileprivate static func retainedReconfigBox(forGeneration gen: UInt) -> TunnelReconfigBox? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard gen != 0, gen == activeGeneration else { return nil }
+        return activeReconfigBox
+    }
 
     public static func parseLink(_ rawLink: String) throws -> ParsedLink {
         let json = rawLink.withCString { cLink in
@@ -82,16 +93,19 @@ public enum HogmanCoreBridge {
         upstreamDNSJSON: String = "[]",
         onReconfig: @escaping (TunnelReconfig) -> Int32
     ) throws -> TunnelStatus {
-        let newBox = Unmanaged.passRetained(TunnelReconfigBox(handler: onReconfig))
+        let newBox = TunnelReconfigBox(handler: onReconfig)
 
-        // Stop any previous tunnel first so old Go goroutines exit before releasing the old box.
+        // Stop any previous tunnel first so old Go goroutines exit before swapping the box.
         _ = takeCString(hogman_stop_tunnel())
 
         lock.lock()
-        let oldBox = activeReconfigBox
+        activeGeneration &+= 1
+        if activeGeneration == 0 {
+            activeGeneration = 1
+        }
+        let gen = activeGeneration
         activeReconfigBox = newBox
         lock.unlock()
-        oldBox?.release()
 
         do {
             let json: String = try DeviceKeyStore.withStateKey { keyPtr, keyLen in
@@ -108,7 +122,7 @@ public enum HogmanCoreBridge {
                                     UnsafeMutablePointer(mutating: cDNS),
                                     nil,
                                     cReconfigTrampoline,
-                                    newBox.toOpaque()
+                                    UnsafeMutableRawPointer(bitPattern: gen)
                                 )
                             )
                         }
@@ -117,13 +131,13 @@ public enum HogmanCoreBridge {
             }
             return try decodeEnvelope(json, as: TunnelStatus.self)
         } catch {
-            // Stop any partially started tunnel before releasing the callback context.
+            // Stop any partially started tunnel and invalidate the generation token.
             _ = takeCString(hogman_stop_tunnel())
             lock.lock()
-            let failedBox = activeReconfigBox
-            activeReconfigBox = nil
+            if activeGeneration == gen {
+                activeReconfigBox = nil
+            }
             lock.unlock()
-            failedBox?.release()
             throw error
         }
     }
@@ -146,12 +160,13 @@ public enum HogmanCoreBridge {
 
     @discardableResult
     public static func stopTunnel() -> TunnelStatus {
-        let json = takeCString(hogman_stop_tunnel())
+        // Invalidate generation token first so any late callback returns -2
+        // cleanly without ever dereferencing a freed raw pointer.
         lock.lock()
-        let oldBox = activeReconfigBox
+        activeGeneration &+= 1
         activeReconfigBox = nil
         lock.unlock()
-        oldBox?.release()
+        let json = takeCString(hogman_stop_tunnel())
         return (try? decodeEnvelope(json, as: TunnelStatus.self)) ?? .disconnected
     }
 
@@ -188,7 +203,11 @@ public enum HogmanCoreBridge {
             throw HogmanError.invalidResponse
         }
         if !env.ok {
-            throw HogmanError.core(env.error ?? "Unknown Hogman error")
+            let msg = env.error ?? "Unknown Hogman error"
+            if env.errorCode == "handle_required" {
+                throw HogmanError.handleRequired(msg)
+            }
+            throw HogmanError.core(msg)
         }
         guard let payload = env.data else {
             throw HogmanError.invalidResponse
@@ -202,7 +221,11 @@ public enum HogmanCoreBridge {
             throw HogmanError.invalidResponse
         }
         if !env.ok {
-            throw HogmanError.core(env.error ?? "Unknown Hogman error")
+            let msg = env.error ?? "Unknown Hogman error"
+            if env.errorCode == "handle_required" {
+                throw HogmanError.handleRequired(msg)
+            }
+            throw HogmanError.core(msg)
         }
     }
 }

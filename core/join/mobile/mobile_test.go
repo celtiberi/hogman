@@ -1,12 +1,17 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +20,8 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/key"
 	"tailscale.com/types/views"
+
+	"hogman/join/internal/penapi"
 )
 
 func TestParseLinkValidationAndCaps(t *testing.T) {
@@ -294,12 +301,12 @@ func TestSelfDeleteOverTunnelFailsClosedWithoutConfirmedRoutesOrTUN(t *testing.T
 	homeIP := netip.MustParseAddr("100.64.0.1")
 
 	// Unconfirmed routes must refuse immediately before creating any socket.
-	if err := selfDeleteOverTunnel("bobo.pens.example.com", selfIP, homeIP, "utun99", false, false); err == nil || !strings.Contains(err.Error(), "not confirmed") {
+	if err := selfDeleteOverTunnel("bobo.pens.example.com", selfIP, homeIP, "utun99", false, false, nil); err == nil || !strings.Contains(err.Error(), "not confirmed") {
 		t.Fatalf("expected unconfirmed-routes error, got: %v", err)
 	}
 
 	// Confirmed routes with a nonexistent TUN interface / inactive IP must fail closed.
-	if err := selfDeleteOverTunnel("bobo.pens.example.com", selfIP, homeIP, "nonexistent_tun_99", true, false); err == nil {
+	if err := selfDeleteOverTunnel("bobo.pens.example.com", selfIP, homeIP, "nonexistent_tun_99", true, false, nil); err == nil {
 		t.Fatalf("expected fail-closed error when TUN interface does not exist")
 	}
 }
@@ -386,5 +393,267 @@ func TestLoadPenMetaCanonicalizesPortalFromZone(t *testing.T) {
 	}
 	if meta.Portal != "https://home.bobo.pens.example.com" {
 		t.Fatalf("Portal = %q, want canonical https://home.bobo.pens.example.com", meta.Portal)
+	}
+}
+
+func TestValidateZoneNameRejectsDotTraversalAndLeaveNeverWipesAllPens(t *testing.T) {
+	c := NewController()
+	dataDir := t.TempDir()
+	key := testKey(7)
+	validZone := "keepme.pens.example.com"
+	if err := savePenMeta(penDirPath(dataDir, validZone), &PenMeta{
+		Zone:        validZone,
+		LoginServer: "https://gate.example.com",
+		Portal:      "https://home." + validZone,
+		DNSServer:   "100.64.0.1",
+		Hostname:    "phone",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{".", "..", "localhost", "a@b.com", "foo#bar.com", ".example.com", "example.com.", "a/b.com", "a\nb.com"} {
+		if _, err := validateZoneName(bad); err == nil {
+			t.Errorf("validateZoneName(%q) succeeded, want error", bad)
+		}
+	}
+
+	// Attempting force leave with zone="." must fail and leave existing pens intact.
+	if err := c.Leave(dataDir, key, ".", true); err == nil {
+		t.Fatal("Leave(zone='.') succeeded, want error")
+	}
+	if _, err := os.Stat(filepath.Join(penDirPath(dataDir, validZone), penMetaFilename)); err != nil {
+		t.Fatalf("existing pen was wiped after rejected zone='.': %v", err)
+	}
+}
+
+func TestParseLinkShortCodesAndNoFragmentLeak(t *testing.T) {
+	c := NewController()
+	for _, tc := range []struct {
+		raw  string
+		kind string
+	}{
+		{"https://bobo.gate.example.com/join#d=k7m4-p9x2-q3w8", "device"},
+		{"https://bobo.gate.example.com/join#i=k7m4-p9x2-q3w8", "invite"},
+		{"https://bobo.gate.example.com/join#c=k7m4-p9x2-q3w8", "pen_code"},
+		{"bobo/k7m4-p9x2-q3w8", "code"},
+	} {
+		got, err := c.ParseLink(tc.raw)
+		if err != nil {
+			t.Fatalf("ParseLink(%q): %v", tc.raw, err)
+		}
+		if got.Kind != tc.kind {
+			t.Fatalf("ParseLink(%q).Kind = %q, want %q", tc.raw, got.Kind, tc.kind)
+		}
+	}
+	if _, err := c.ParseLink("https://bobo.gate.example.com/join#s=k7m4-p9x2-q3w8"); err == nil {
+		t.Fatal("expected #s= server share code to be rejected on mobile")
+	}
+
+	// Secret fragments must never appear in ParseLink error strings.
+	const secret = "topsecretfragment999"
+	for _, malformed := range []string{
+		"https://bobo.gate.example.com/\x7fjoin#t=" + secret,
+		"https://bobo.gate.example.com/join#t=%zz" + secret,
+	} {
+		out := c.ParseLinkJSON(malformed)
+		if strings.Contains(out, secret) {
+			t.Fatalf("ParseLinkJSON(%q) leaked secret fragment: %q", malformed, out)
+		}
+	}
+}
+
+func TestIsSoleOwnerLastDeviceFailsClosedAndChecksDistinctDeviceID(t *testing.T) {
+	boolPtr := func(b bool) *bool { return &b }
+	intPtr := func(i int) *int { return &i }
+
+	// Fail closed when IsOwner is nil (older registrar).
+	if !isSoleOwnerLastDevice(&penapi.MeView{}) {
+		t.Fatal("expected fail-closed true when IsOwner is nil")
+	}
+	// Non-owner can leave freely.
+	if isSoleOwnerLastDevice(&penapi.MeView{IsOwner: boolPtr(false)}) {
+		t.Fatal("non-owner should not trigger sole-owner lock")
+	}
+	// Multiple owners can leave freely.
+	if isSoleOwnerLastDevice(&penapi.MeView{IsOwner: boolPtr(true), Owners: intPtr(2)}) {
+		t.Fatal("multi-owner should not trigger sole-owner lock")
+	}
+	// Sole owner with only this device (even if another server exists) is blocked.
+	meLast := &penapi.MeView{
+		IsOwner: boolPtr(true),
+		Owners:  intPtr(1),
+	}
+	meLast.ThisDevice.ID = 10
+	meLast.Devices = []penapi.MeDeviceView{
+		{ID: 10, Kind: "personal"},
+		{ID: 20, Kind: "server"},
+	}
+	if !isSoleOwnerLastDevice(meLast) {
+		t.Fatal("sole owner on last personal device must be blocked")
+	}
+	// Sole owner with another distinct live personal device is allowed.
+	meOther := &penapi.MeView{
+		IsOwner: boolPtr(true),
+		Owners:  intPtr(1),
+	}
+	meOther.ThisDevice.ID = 10
+	meOther.Devices = []penapi.MeDeviceView{
+		{ID: 10, Kind: "personal"},
+		{ID: 11, Kind: "personal"},
+	}
+	if isSoleOwnerLastDevice(meOther) {
+		t.Fatal("sole owner with another live personal device should be allowed to leave")
+	}
+}
+
+func TestLeaveHonorsProbePenStatusDeletedAndSleeping(t *testing.T) {
+	origProbe := probePenStatusFn
+	t.Cleanup(func() { probePenStatusFn = origProbe })
+
+	c := NewController()
+	dataDir := t.TempDir()
+	key := testKey(9)
+	zone := "gone.pens.example.com"
+	if err := savePenMeta(penDirPath(dataDir, zone), &PenMeta{
+		Zone:        zone,
+		LoginServer: "https://gone.gate.example.com",
+		Portal:      "https://home." + zone,
+		DNSServer:   "100.64.0.1",
+		Hostname:    "phone",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sleeping pen surfaces sleeping message and still requires force.
+	probePenStatusFn = func(loginServer, caFile, caPEM string, timeout time.Duration) penapi.PenStatus {
+		return penapi.PenStatus{Kind: penapi.PenStatusSleeping}
+	}
+	if err := c.Leave(dataDir, key, zone, false); err == nil || !strings.Contains(err.Error(), "asleep") {
+		t.Fatalf("sleeping Leave error = %v, want asleep guidance", err)
+	}
+
+	// Authoritatively deleted pen allows clean unforced local leave.
+	probePenStatusFn = func(loginServer, caFile, caPEM string, timeout time.Duration) penapi.PenStatus {
+		return penapi.PenStatus{Kind: penapi.PenStatusDeleted}
+	}
+	if err := c.Leave(dataDir, key, zone, false); err != nil {
+		t.Fatalf("deleted pen unforced Leave failed: %v", err)
+	}
+	if _, err := os.Stat(penDirPath(dataDir, zone)); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted pen dir removed, err=%v", err)
+	}
+}
+
+func TestSwappableTUNConcurrentAttachAndCloseNeverPanics(t *testing.T) {
+	for i := 0; i < 64; i++ {
+		sw := NewSwappableTUN(1280)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = sw.Attach(newMockTUN())
+		}()
+		go func() {
+			defer wg.Done()
+			_ = sw.Close()
+		}()
+		wg.Wait()
+	}
+}
+
+func TestSystemUpstreamDNSFiltersStubAndLoopback(t *testing.T) {
+	for _, ip := range systemUpstreamDNS() {
+		if !ip.IsValid() || ip == SplitDNSStubIP || ip.IsLoopback() || ip.IsUnspecified() {
+			t.Fatalf("systemUpstreamDNS returned forbidden IP %v", ip)
+		}
+	}
+}
+
+func TestJoinEnforcesPersonalPurposeAndShortCodeFlows(t *testing.T) {
+	var lastPurpose, lastHandle string
+	var returnKind string
+	var requireHandle bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/hogman/v1/network":
+			_, _ = w.Write([]byte(`{"zone":"bobo.example.com","login_server":"https://bobo.example.com","portal":"https://home.bobo.example.com","dns_server":"100.64.0.1"}`))
+		case "/hogman/v1/redeem":
+			var req struct {
+				Token   string `json:"token"`
+				Handle  string `json:"handle"`
+				Purpose string `json:"purpose"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			lastPurpose = req.Purpose
+			lastHandle = req.Handle
+			if requireHandle && req.Handle == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"handle is required","code":"handle_required"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"handle":"alice","auth_key":"tskey-auth-test","kind":"` + returnKind + `"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	origClientFn := newControlHTTPClient
+	t.Cleanup(func() { newControlHTTPClient = origClientFn })
+	newControlHTTPClient = func(string) (*http.Client, error) {
+		tr := srv.Client().Transport.(*http.Transport).Clone()
+		// Route any pen gate host to the local TLS test server.
+		baseDial := tr.DialContext
+		tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return baseDial(ctx, network, srv.Listener.Addr().String())
+		}
+		return &http.Client{Transport: tr}, nil
+	}
+
+	c := NewController()
+	dataDir := t.TempDir()
+	key := testKey(11)
+
+	// 1. #d= personal device code redeems cleanly with empty handle and purpose="personal".
+	returnKind = "personal"
+	requireHandle = false
+	meta, err := c.Join(dataDir, key, "https://bobo.example.com/join#d=k7m4-p9x2-q3w8", "", "iphone", "")
+	if err != nil {
+		t.Fatalf("Join(#d=): %v", err)
+	}
+	if lastPurpose != "personal" || lastHandle != "" || meta.Zone != "bobo.example.com" {
+		t.Fatalf("Join(#d=) sent purpose=%q handle=%q meta=%+v", lastPurpose, lastHandle, meta)
+	}
+
+	// 2. Server-share code disguised as #d= must fail closed when registrar returns kind="server".
+	returnKind = "server"
+	if _, err := c.Join(dataDir, key, "https://bobo.example.com/join#d=k7m4-p9x2-q3w8", "", "iphone", ""); err == nil || !strings.Contains(err.Error(), "server share code") {
+		t.Fatalf("expected fail-closed server-share rejection, got: %v", err)
+	}
+
+	// 3. Bare <pen>/<code> probes empty handle and returns typed error_code="handle_required".
+	returnKind = "personal"
+	requireHandle = true
+	rawOut := c.JoinJSON(dataDir, key, "bobo.example.com/k7m4-p9x2-q3w8", "", "iphone", "")
+	var env struct {
+		OK        bool   `json:"ok"`
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal([]byte(rawOut), &env); err != nil || env.OK || env.ErrorCode != "handle_required" {
+		t.Fatalf("bare code empty-handle JoinJSON = %q, want error_code=handle_required", rawOut)
+	}
+	if lastPurpose != "personal" {
+		t.Fatalf("bare code probe sent purpose=%q, want personal", lastPurpose)
+	}
+
+	// 4. Retrying bare code with handle succeeds.
+	if _, err := c.Join(dataDir, key, "bobo.example.com/k7m4-p9x2-q3w8", "alice", "iphone", ""); err != nil {
+		t.Fatalf("bare code with handle failed: %v", err)
+	}
+	if lastHandle != "alice" || lastPurpose != "personal" {
+		t.Fatalf("bare code retry sent handle=%q purpose=%q", lastHandle, lastPurpose)
 	}
 }

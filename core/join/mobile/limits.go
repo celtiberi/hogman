@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"hogman/join/internal/link"
 )
 
 const (
@@ -50,7 +52,7 @@ func validateZoneName(zone string) (string, error) {
 	if err := checkMaxLen("zone", zone, MaxZoneBytes); err != nil {
 		return "", err
 	}
-	if zone == "" || strings.ContainsAny(zone, `/\:*?"<>| `) || strings.Contains(zone, "..") {
+	if !link.ValidPublicDNSName(zone) {
 		return "", errors.New("invalid pen zone")
 	}
 	return zone, nil

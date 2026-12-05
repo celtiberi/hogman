@@ -21,7 +21,7 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>HogmanKeychainAccessGroup</key>
-	<string>$(AppIdentifierPrefix)network.hogman.mobile.shared</string>
+	<string>$(DEVELOPMENT_TEAM).network.hogman.mobile.shared</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

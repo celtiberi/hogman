@@ -4,9 +4,16 @@ package mobile
 
 import (
 	"fmt"
+	"syscall"
 
 	"github.com/tailscale/wireguard-go/tun"
 )
+
+func closeRawFD(fd int) {
+	if fd >= 0 {
+		_ = syscall.Close(fd)
+	}
+}
 
 func openTUNFromFD(fd, _ int) (tun.Device, error) {
 	if fd < 0 {

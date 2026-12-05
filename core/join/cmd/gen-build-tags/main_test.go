@@ -146,4 +146,13 @@ func TestRepoBuildTagsInSync(t *testing.T) {
 	if err := run(allow, targets, true, false, &buf); err != nil {
 		t.Fatalf("repo build-tags.txt drift detected: %v", err)
 	}
+
+	mobileAllow := filepath.Join("..", "..", "..", "mobile-build-tags-allowlist.txt")
+	if _, err := os.Stat(mobileAllow); err == nil {
+		buf.Reset()
+		mobileTargets := []string{filepath.Join("..", "..", "mobile", "build-tags.txt")}
+		if err := runWithRequired(mobileAllow, mobileTargets, mobileRequiredAllowlist, true, false, &buf); err != nil {
+			t.Fatalf("repo mobile/build-tags.txt drift detected: %v", err)
+		}
+	}
 }

@@ -61,23 +61,35 @@ func (s *SwappableTUN) Attach(dev tun.Device) error {
 	}
 	prevChanged := s.changed
 	s.changed = make(chan struct{})
+	// Notify MTU update while still holding s.mu and !s.closed so Attach can
+	// never race Close() closing s.events (send on closed channel panic).
+	select {
+	case s.events <- tun.EventMTUUpdate:
+	default:
+	}
 	s.mu.Unlock()
 
 	close(prevChanged)
 	if old != nil {
 		_ = old.Close()
 	}
-	select {
-	case s.events <- tun.EventMTUUpdate:
-	default:
-	}
 	return nil
 }
 
-// AttachFD wraps a platform TUN file descriptor and attaches it.
+// AttachFD wraps a platform TUN file descriptor and attaches it, closing fd
+// on error so a failed wrap never leaks a detached VPN TUN descriptor.
 func (s *SwappableTUN) AttachFD(fd int) error {
-	dev, err := openTUNFromFD(fd, s.mtu)
+	s.mu.Lock()
+	mtu := s.mtu
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		closeRawFD(fd)
+		return os.ErrClosed
+	}
+	dev, err := openTUNFromFD(fd, mtu)
 	if err != nil {
+		closeRawFD(fd)
 		return err
 	}
 	return s.Attach(dev)

@@ -33,12 +33,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
@@ -99,7 +100,6 @@ private fun HogmanAppScreen() {
     val tunnelSnap by TunnelStateStore.state.collectAsState()
 
     var pens by remember { mutableStateOf<List<PenMeta>>(emptyList()) }
-    var busyMessage by remember { mutableStateOf<String?>(null) }
     var uiError by remember { mutableStateOf<String?>(null) }
     var pendingConnectZone by remember { mutableStateOf<String?>(null) }
 
@@ -283,25 +283,6 @@ private fun HogmanAppScreen() {
                 }
             }
 
-            if (busyMessage != null) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = HogmanColors.Accent,
-                        )
-                        Text(busyMessage!!, color = HogmanColors.InkMuted)
-                    }
-                }
-            }
-
             item {
                 Row(
                     modifier = Modifier
@@ -347,7 +328,7 @@ private fun HogmanAppScreen() {
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Scan a QR code from home.<pen> or paste an invite or device link to join.",
+                                text = "Scan a QR code from home.<pen> or paste a join link or pen/code to join.",
                                 color = HogmanColors.InkMuted,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -381,7 +362,10 @@ private fun HogmanAppScreen() {
                 showJoinDialog = false
                 showQrScanner = true
             },
-            onDismiss = { showJoinDialog = false },
+            onDismiss = {
+                showJoinDialog = false
+                joinLinkText = ""
+            },
             onJoined = { meta ->
                 showJoinDialog = false
                 joinLinkText = ""
@@ -401,7 +385,6 @@ private fun HogmanAppScreen() {
                 if (tunnelSnap.status.zone == zone) {
                     HogmanVpnService.disconnect(context)
                 }
-                busyMessage = null
                 refreshPens()
             },
         )
@@ -667,12 +650,18 @@ private fun JoinPenDialog(
     var parsed by remember { mutableStateOf<ParsedLink?>(null) }
     var parseErr by remember { mutableStateOf<String?>(null) }
     var handle by remember { mutableStateOf("") }
+    var handleRequiredByServer by remember { mutableStateOf(false) }
     var deviceName by remember { mutableStateOf(defaultDeviceName()) }
     var submitErr by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
 
+    val showsHandleField = parsed?.kind == "invite" ||
+        parsed?.kind == "pen_code" ||
+        (parsed?.kind == "code" && handleRequiredByServer)
+
     LaunchedEffect(rawLink) {
         submitErr = null
+        handleRequiredByServer = false
         val trimmed = rawLink.trim()
         if (trimmed.isEmpty()) {
             parsed = null
@@ -695,9 +684,10 @@ private fun JoinPenDialog(
     AlertDialog(
         onDismissRequest = {
             if (!submitting) {
-                if (parsed != null || rawLink.contains("#t=") || rawLink.contains("#k=")) {
+                if (parsed != null || rawLink.isNotBlank()) {
                     clearClipboardIfMatches(context, rawLink.trim())
                 }
+                rawLink = ""
                 onDismiss()
             }
         },
@@ -746,19 +736,25 @@ private fun JoinPenDialog(
                 OutlinedTextField(
                     value = rawLink,
                     onValueChange = { rawLink = it },
-                    label = { Text("Join or invite link") },
+                    label = { Text("Join link or pen/code") },
                     singleLine = true,
                     enabled = !submitting,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
                 parsed?.let { p ->
+                    val summary = when (p.kind) {
+                        "invite" -> "Invite link for ${p.host}"
+                        "pen_code" -> "Pen join code for ${p.host}"
+                        "code" -> "Join code for ${p.host}"
+                        else -> "One-time device link for ${p.host}"
+                    }
                     Text(
-                        text = if (p.kind == "invite") {
-                            "Invite link for ${p.host}"
-                        } else {
-                            "One-time device link for ${p.host}"
-                        },
+                        text = summary,
                         color = HogmanColors.Ok,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -767,13 +763,14 @@ private fun JoinPenDialog(
                     Text(err, color = HogmanColors.Danger, style = MaterialTheme.typography.bodySmall)
                 }
 
-                if (parsed?.kind == "invite") {
+                if (showsHandleField) {
                     OutlinedTextField(
                         value = handle,
                         onValueChange = { handle = it.lowercase() },
                         label = { Text("Choose your handle (e.g. alice)") },
                         singleLine = true,
                         enabled = !submitting,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -784,6 +781,7 @@ private fun JoinPenDialog(
                     label = { Text("Device name") },
                     singleLine = true,
                     enabled = !submitting,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -794,7 +792,7 @@ private fun JoinPenDialog(
         },
         confirmButton = {
             Button(
-                enabled = !submitting && parsed != null && (parsed?.kind != "invite" || handle.isNotBlank()),
+                enabled = !submitting && parsed != null && (!showsHandleField || handle.isNotBlank()),
                 onClick = {
                     submitting = true
                     submitErr = null
@@ -803,24 +801,37 @@ private fun JoinPenDialog(
                     val devCopy = deviceName.trim()
                     scope.launch {
                         val res = withContext(Dispatchers.IO) {
-                            val dataDir = DeviceKeyStore.dataDir(context)
-                            DeviceKeyStore.withStateKey(context) { dek ->
-                                HogmanNative.join(
-                                    dataDir = dataDir,
-                                    stateKey = dek,
-                                    rawLink = linkCopy,
-                                    handle = handleCopy,
-                                    deviceName = devCopy,
-                                )
+                            try {
+                                val dataDir = DeviceKeyStore.dataDir(context)
+                                DeviceKeyStore.withStateKey(context) { dek ->
+                                    HogmanNative.join(
+                                        dataDir = dataDir,
+                                        stateKey = dek,
+                                        rawLink = linkCopy,
+                                        handle = handleCopy,
+                                        deviceName = devCopy,
+                                    )
+                                }
+                            } catch (t: Throwable) {
+                                ApiResult.Err(t.message ?: "failed to open device encryption key")
                             }
                         }
                         submitting = false
+                        if (res is ApiResult.Err && res.errorCode == "handle_required") {
+                            handleRequiredByServer = true
+                            submitErr = res.message
+                            return@launch
+                        }
                         // Always clear the clipboard if it still holds this secret link
                         // (handles both Paste button and long-press paste, success or failure,
                         // without wiping anything unrelated copied afterward).
                         clearClipboardIfMatches(context, linkCopy)
                         when (res) {
-                            is ApiResult.Ok -> onJoined(res.data)
+                            is ApiResult.Ok -> {
+                                rawLink = ""
+                                onJoined(res.data)
+                            }
+
                             is ApiResult.Err -> submitErr = res.message
                         }
                     }
@@ -833,9 +844,10 @@ private fun JoinPenDialog(
             TextButton(
                 enabled = !submitting,
                 onClick = {
-                    if (parsed != null || rawLink.contains("#t=") || rawLink.contains("#k=")) {
+                    if (parsed != null || rawLink.isNotBlank()) {
                         clearClipboardIfMatches(context, rawLink.trim())
                     }
+                    rawLink = ""
                     onDismiss()
                 },
             ) {
@@ -906,9 +918,13 @@ private fun LeavePenDialog(
                     val force = needForceConfirm
                     scope.launch {
                         val res = withContext(Dispatchers.IO) {
-                            val dataDir = DeviceKeyStore.dataDir(context)
-                            DeviceKeyStore.withStateKey(context) { dek ->
-                                HogmanNative.leave(dataDir, dek, pen.zone, force)
+                            try {
+                                val dataDir = DeviceKeyStore.dataDir(context)
+                                DeviceKeyStore.withStateKey(context) { dek ->
+                                    HogmanNative.leave(dataDir, dek, pen.zone, force)
+                                }
+                            } catch (t: Throwable) {
+                                ApiResult.Err(t.message ?: "failed to open device encryption key")
                             }
                         }
                         leaving = false

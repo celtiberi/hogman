@@ -250,7 +250,9 @@ func ParseWithGateDomain(raw, gateDomain string) (*Link, error) {
 
 	u, err := url.Parse(cleaned)
 	if err != nil {
-		return nil, fmt.Errorf("not a link: %w", err)
+		// Never include url.Error.URL (or its raw fragment) in returned error text
+		// because join URLs carry secret invite/device tokens after '#'.
+		return nil, errors.New("not a valid link (expected https://<host>/join#... or <pen>/<code>)")
 	}
 	if u.User != nil {
 		return nil, errors.New("the link must not contain credentials")
@@ -263,7 +265,7 @@ func ParseWithGateDomain(raw, gateDomain string) (*Link, error) {
 	}
 	q, err := url.ParseQuery(u.Fragment)
 	if err != nil {
-		return nil, fmt.Errorf("the part after # is damaged: %w", err)
+		return nil, errors.New("the part after # is damaged")
 	}
 	if q.Get("fp") != "" {
 		return nil, errors.New("this link is from an older release (carries fp=) and is no longer supported; ask whoever sent it for a fresh one")

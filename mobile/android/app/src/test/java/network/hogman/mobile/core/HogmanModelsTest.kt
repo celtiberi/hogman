@@ -9,19 +9,27 @@ import org.junit.Test
 class HogmanModelsTest {
 
     @Test
-    fun decodeParsedLinkAcceptsInviteAndDeviceLinks() {
-        val raw = """{"ok":true,"data":{"host":"bobo.gate.example.com","kind":"invite","for_share":false}}"""
-        val res = HogmanModels.decodeParsedLink(raw) as ApiResult.Ok
-        assertEquals("bobo.gate.example.com", res.data.host)
-        assertEquals("invite", res.data.kind)
-        assertFalse(res.data.forShare)
+    fun decodeParsedLinkAcceptsAllSupportedLinkKinds() {
+        for (kind in listOf("invite", "device", "pen_code", "code")) {
+            val raw = """{"ok":true,"data":{"host":"bobo.gate.example.com","kind":"$kind","for_share":false}}"""
+            val res = HogmanModels.decodeParsedLink(raw) as ApiResult.Ok
+            assertEquals("bobo.gate.example.com", res.data.host)
+            assertEquals(kind, res.data.kind)
+            assertFalse(res.data.forShare)
+        }
     }
 
     @Test
-    fun decodeEnvelopeSurfacesErrorMessage() {
-        val raw = """{"ok":false,"error":"handle already taken"}"""
+    fun decodeEnvelopeSurfacesErrorMessageAndErrorCode() {
+        val raw = """{"ok":false,"error":"choose a handle","error_code":"handle_required"}"""
         val res = HogmanModels.decodePenMeta(raw) as ApiResult.Err
-        assertEquals("handle already taken", res.message)
+        assertEquals("choose a handle", res.message)
+        assertEquals("handle_required", res.errorCode)
+
+        val plain = """{"ok":false,"error":"handle already taken"}"""
+        val res2 = HogmanModels.decodePenMeta(plain) as ApiResult.Err
+        assertEquals("handle already taken", res2.message)
+        assertEquals("", res2.errorCode)
     }
 
     @Test

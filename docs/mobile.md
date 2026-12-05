@@ -7,7 +7,7 @@ This document specifies how Hogman works on iOS and Android: how traffic is rout
 ## Goals and Non-Goals
 
 **Goals:**
-- Join a Hogman pen on iOS or Android using the same invite (`#t=`) and personal device (`#k=`) links as desktop.
+- Join a Hogman pen on iOS or Android using the same invite (`#i=` / `#t=`), personal device (`#d=` / `#k=`), pen code (`#c=`), and bare `<pen>/<code>` links as desktop.
 - Open pen sites (`https://home.bobo.pens.hogman.network`, `https://photos.bobo.pens.hogman.network`) in Safari, Chrome, Home Screen PWAs, and native mobile apps with standard public-CA HTTPS certificates and no custom root CA (D-18).
 - Route **only** pen traffic through Hogman; normal internet browsing and carrier DNS never enter the tunnel.
 - Share the exact enrollment, link-parsing, control-plane, and WireGuard/Tailscale logic with the desktop client (`core/join`) instead of reimplementing protocol logic in Swift and Kotlin.
@@ -59,7 +59,7 @@ Instead, `libhogman` configures narrow `/32` routes via `reconfig_cb` whenever t
 - Local interface address: `<self_ipv4>/32`
 - Included routes:
   - One `/32` route per active `tag:infra` peer IPv4 and `tag:server` peer IPv4 in the pen's live netmap (other personal devices are unreachable under the ACL and are not routed).
-  - On Android only: `100.100.100.100/32` for the local split-DNS stub.
+  - `100.100.100.100/32` on both iOS and Android for the in-engine peer-filtered split-DNS stub.
 - **Zero IPv6 routes and zero default route (`0.0.0.0/0` or `::/0`).**
 
 Regular internet traffic and carrier CGNAT infrastructure never enter the TUN interface.
@@ -75,7 +75,7 @@ On desktop, `agent.Dial` refuses to connect to any IP not present in the pen's H
 ### 3. Platform-Specific Split DNS
 - **iOS (`NEPacketTunnelNetworkSettings`):**
   iOS supports native domain-matched split DNS directly in `NEDNSSettings`:
-  - `servers = [penDNSStubIPv4]` (peer-filtered DNS forwarded to the active `tag:infra` peer resolved via `mesh.ResolvePenDNSIP`, refusing member/server peers from impersonating pen DNS)
+  - `servers = [penDNSStubIPv4]` (`100.100.100.100`, peer-filtered DNS forwarded to the active `tag:infra` peer resolved via `peerstatus.ResolvePenDNSIP`, refusing member/server peers from impersonating pen DNS; queries for a self-hosted `LoginServer` inside `zone` forward to the device's physical network resolvers read via Darwin `<resolv.h>`)
   - `matchDomains = [zone]` (e.g. `bobo.pens.hogman.network`)
   - `matchDomainsNoSearch = true`
   - Result: iOS sends **only** `*.<zone>` DNS queries into the extension; all other DNS queries go directly to Wi-Fi/cellular DNS without waking the extension.
@@ -105,7 +105,7 @@ Hogman Mobile avoids gVisor entirely:
 1. **Direct kernel TUN:** Wire `tailscale.com/wgengine.NewUserspaceEngine` + `tailscale.com/ipn/ipnlocal.NewLocalBackend` directly onto the OS TUN file descriptor:
    - Android: `tun.CreateUnmonitoredTUNFromFD(tunFD)` from `VpnService.Builder.establish().detachFd()`
    - iOS: sandbox-safe unmonitored `utun` wrapper (`darwinUnmonitoredTUN`, no `AF_ROUTE` raw socket or `SIOCSIFMTU` ioctl) over `NEPacketTunnelProvider`'s utun descriptor
-2. **Compile-time feature stripping (`ts_omit_*`):** Build mobile artifacts with `-tags` omitting gVisor netstack (`ts_omit_netstack`) and unused desktop/server subsystems (`ts_omit_peerapiserver`, `ts_omit_peerapiclient`, `ts_omit_ssh`, `ts_omit_taildrop`, `ts_omit_drive`, `ts_omit_serve`, `ts_omit_webclient`, `ts_omit_webbrowser`, `ts_omit_capture`, `ts_omit_bird`, `ts_omit_aws`, `ts_omit_cloud`, `ts_omit_kube`, `ts_omit_tpm`, `ts_omit_dbus`, `ts_omit_iptables`, `ts_omit_networkmanager`, `ts_omit_resolved`, `ts_omit_sdnotify`, `ts_omit_synology`, `ts_omit_systray`, `ts_omit_syspolicy`, `ts_omit_wakeonlan`, `ts_omit_advertiseexitnode`, `ts_omit_advertiseroutes`, `ts_omit_useexitnode`, `ts_omit_useroutes`, `ts_omit_appconnectors`, `ts_omit_relayserver`, `ts_omit_tailnetlock`, `ts_omit_c2n`, `ts_omit_clientupdate`, `ts_omit_clientmetrics`, `ts_omit_logtail`, `ts_omit_netlog`, `ts_omit_portlist`, `ts_omit_posture`, `ts_omit_ace`, `ts_omit_acme`, `ts_omit_completion`, `ts_omit_completion_scripts`, `ts_omit_doctor`, `ts_omit_tap`, `ts_omit_desktop_sessions`, `ts_omit_flashappliance`, `ts_omit_identityfederation`, `ts_omit_oauthkey`, `ts_omit_outboundproxy`, `ts_omit_useproxy`, `ts_omit_remoteconfig`, `ts_omit_cliconndiag`, `ts_omit_qrcodes`, `ts_omit_gro`, `ts_omit_debug`, `ts_omit_debugportmapper`, `ts_omit_debugeventbus`).
+2. **Compile-time feature stripping (`ts_omit_*`):** Build mobile artifacts with `-tags` sourced from the allowlist-generated `core/join/mobile/build-tags.txt` (derived from `core/mobile-build-tags-allowlist.txt` by `core/join/cmd/gen-build-tags` and verified in CI), omitting gVisor netstack (`ts_omit_netstack`) and unused desktop/server subsystems, enforced with compile-time guards in `core/join/mobile/cabi/` (`peerapi_guard.go`, `bakedroots_guard.go`).
 3. **Go GC tuning:** Inside the mobile tunnel entrypoint, set `debug.SetMemoryLimit(28 << 20)` (28 MiB soft cap) and `debug.SetGCPercent(25)` on iOS so garbage collection stays ahead of Jetsam.
 4. **Verification gate:** Measure steady-state and active HTTPS transfer RSS on Android Emulator and macOS/iOS harnesses during Stage 2 before moving to App Store packaging, targeting **≤ 25 MB steady-state RSS**.
 
@@ -116,7 +116,7 @@ Hogman Mobile avoids gVisor entirely:
 ### Repository Layout
 ```text
 core/join/
-  internal/{link,penapi,mesh,state,...}   # Existing shared protocol & state packages
+  internal/{link,penapi,peerstatus,...}   # Existing shared protocol & peer-status packages
   mobile/                                 # Shared Go mobile engine + C-ABI exports (no separate go.mod)
 mobile/
   android/                                # Kotlin + Jetpack Compose + VpnService + JNI C shim
@@ -124,7 +124,7 @@ mobile/
 docs/mobile.md                            # This specification
 ```
 
-Placing the Go mobile package at `core/join/mobile/` lets it import `hogman/join/internal/{link,penapi,mesh,state}` directly with a single `go.mod` and a single pinned `tailscale.com` version — zero duplicate link parsing, invite redemption, or peer-status logic.
+Placing the Go mobile package at `core/join/mobile/` lets it import `hogman/join/internal/{link,penapi,peerstatus}` directly with a single `go.mod` and a single pinned `tailscale.com` version — zero duplicate link parsing, invite redemption, or peer-status logic.
 
 ### Why C-ABI (`c-shared` / `c-archive`) Instead of `gomobile`
 The boundary between Swift/Kotlin and Go is small (9 coarse-grained JSON/callback calls). Using Go's built-in `-buildmode=c-shared` (Android) and `-buildmode=c-archive` (iOS):
@@ -135,8 +135,8 @@ The boundary between Swift/Kotlin and Go is small (9 coarse-grained JSON/callbac
 
 ### C-ABI Safety Rules
 - **Hard input size caps, reject — never truncate (D-56):** Every C-ABI string parameter enforces an explicit byte limit (e.g., 4 KiB for join links, 256 B for zone/handle/hostname, 16 KiB for DNS JSON, 64 KiB for debug-only CA PEM) and returns a structured `{"ok":false,"error":"..."}` error if exceeded rather than truncating.
-- **No secret leakage in error strings or crash dumps:** Join links, `#t=` tokens, `#k=` keys, and `state_key` values are never included in returned errors, logs, or panic traces.
-- **JNI thread attachment:** Callbacks invoked from Go goroutines (`protect_cb`, `reconfig_cb`) must attach the calling OS thread to the JVM (`AttachCurrentThread`) and detach cleanly in `hogman_jni.c`.
+- **No secret leakage in error strings or crash dumps:** Join links, `#t=`/`#i=`/`#c=` tokens, `#k=`/`#d=` keys, and `state_key` values are never included in returned errors, logs, or panic traces.
+- **JNI thread attachment:** Callbacks invoked from Go goroutines (`protect_cb`, `reconfig_cb`) attach the calling OS thread to the JVM (`AttachCurrentThread`) and detach automatically on thread exit via `pthread_key_create` in `hogman_jni.c`.
 - **Fuzzing:** Fuzz JSON input parsing and C-ABI round-trips in `core/join/mobile` unit tests.
 - **`control_ca_pem` restricted to debug/staging builds:** Release builds compile out/ignore custom CA PEMs (trusting only OS system roots) and never accept CA material from links or user paste.
 
@@ -146,8 +146,8 @@ All string returns are heap-allocated UTF-8 JSON (`{"ok":true,...}` or `{"ok":fa
 
 | Function | Purpose |
 |---|---|
-| `hogman_parse_link(raw_link)` | Validates `#t=` / `#k=` link using `internal/link`; rejects `for=share` server links; returns `{host, kind, for_share}`. |
-| `hogman_join(data_dir, state_key, state_key_len, raw_link, handle, device_name, control_ca_pem)` | Validates `state_key_len == 32` (`const uint8_t*`, copied into a mutable `[]byte` and zeroed on return), fetches `/hogman/v1/network`, redeems `#t=` invite (or validates `#k=`), persists `<data_dir>/pens/<zone>/pen.json` + AEAD-encrypted one-time `authkey.enc`, returns pen metadata (`zone`, `portal`, `handle`, `hostname`). `control_ca_pem` is rejected/ignored in release builds. |
+| `hogman_parse_link(raw_link)` | Validates `#i=` / `#d=` / `#c=` / bare `<pen>/<code>` and legacy `#t=` / `#k=` links using `internal/link`; rejects `for=share` and `#s=` server links; returns `{host, kind, for_share}` (`kind` is `"device"`, `"invite"`, `"pen_code"`, or `"code"`). |
+| `hogman_join(data_dir, state_key, state_key_len, raw_link, handle, device_name, control_ca_pem)` | Validates `state_key_len == 32` (`const uint8_t*`, copied into a mutable `[]byte` and zeroed on return), fetches `/hogman/v1/network`, redeems short codes / `#t=` invites with `purpose: "personal"` (or validates `#k=`), rejects `kind == "server"` responses, returns `error_code: "handle_required"` when a bare `<pen>/<code>` requires a member handle, persists `<data_dir>/pens/<zone>/pen.json` + AEAD-encrypted one-time `authkey.enc`, and returns pen metadata (`zone`, `portal`, `handle`, `hostname`). `control_ca_pem` is rejected/ignored in release builds. |
 | `hogman_list_pens(data_dir)` | Lists enrolled pens (`zone`, `portal`, `hostname`, `dns_server`). |
 | `hogman_start_tunnel(data_dir, state_key, state_key_len, zone, mtu, upstream_dns_json, protect_cb, reconfig_cb, user_data)` | Validates `state_key_len == 32`, starts `wgengine` + `ipnlocal` backed by the AEAD-encrypted `ipn.StateStore` on `SwappableTUN`, registers `protect_cb` (Android `VpnService.protect`), deletes `authkey.enc` once enrolled, resolves `tag:infra` DNS IP, and invokes `reconfig_cb` with `{self_ipv4, dns_ip, dns_stub_ip, zone, mtu, peer_routes}` (`reconfig_cb` returns a new TUN fd `>= 0`, `-1` to keep existing TUN, or `-2` on fatal OS VPN error). |
 | `hogman_update_network(upstream_dns_json, link_changed)` | Refreshes Android split-DNS upstream resolvers and triggers `netmon` / WireGuard rebind on Wi-Fi ↔ cellular switches. |
@@ -173,12 +173,12 @@ A cloned WireGuard/Tailscale node private key gives two phones the same device i
   - Set `android:allowBackup="false"` **and** provide `res/xml/data_extraction_rules.xml` explicitly excluding all pen state from **both** `<cloud-backup>` and `<device-transfer>` (required on Android 12+ where `allowBackup="false"` alone does not block device-to-device cable/cloud transfers).
 
 ### 2. Fragments, Logging, and Crash Reports
-- **Fragments never leave the device:** Invite tokens (`#t=`) and device keys (`#k=`) stay strictly in the URL fragment, never in query parameters, server logs, crash reports, or OS logs.
-- **No custom URL scheme for secrets:** Custom URL schemes (`hogman://...`) are unverified and can be claimed by any installed app on iOS or Android. Secrets (`#t=`, `#k=`) are **never** carried over a custom URL scheme — only via verified Universal Links / App Links, QR scan, or explicit Paste. If a custom scheme is ever added later (e.g. `hogman://open`), it must never accept or carry `#t=`/`#k=`.
+- **Fragments never leave the device:** Invite tokens (`#i=` / `#t=`), pen codes (`#c=`), and device keys (`#d=` / `#k=`) stay strictly in the URL fragment, never in query parameters, server logs, crash reports, or OS logs.
+- **No custom URL scheme for secrets:** Custom URL schemes (`hogman://...`) are unverified and can be claimed by any installed app on iOS or Android. Secrets (`#i=`, `#d=`, `#c=`, `#t=`, `#k=`) are **never** carried over a custom URL scheme — only via verified Universal Links / App Links, QR scan, or explicit Paste. If a custom scheme is ever added later (e.g. `hogman://open`), it must never accept or carry join secrets.
 - **No telemetry or stray logs:** `core/join/mobile` calls `envknob.SetNoLogsNoSupport()` at init (matching desktop `nologs.go`), suppresses `Logf`/`UserLogf` by default, and ships **zero** third-party crash or analytics SDKs (D-6). Join links and tokens are kept out of error strings and stack frames so OS crash logs never capture them.
 - **One-time `authkey` cleanup:** Just like desktop, the encrypted pending `authkey` is deleted immediately once Headscale enrollment succeeds (`Up` completes).
 - **No background clipboard snooping:** The app never reads the system clipboard automatically; pasting a link requires an explicit user tap on **Paste**.
-- **Removal / revocation handling:** If Headscale returns `NeedsLogin` after enrollment (`mesh.ErrDeviceRemoved`), the tunnel stops cleanly and marks the pen as removed so the user sees a clear "This device was removed from `<pen>`" state rather than retrying forever.
+- **Removal / revocation handling:** If Headscale returns `NeedsLogin` after enrollment, the tunnel stops cleanly and marks the pen as removed so the user sees a clear "This device was removed from `<pen>`" state rather than retrying forever.
 
 ---
 
@@ -187,8 +187,8 @@ A cloned WireGuard/Tailscale node private key gives two phones the same device i
 Nobody copies a shell command on a phone. Mobile supports these join paths using the exact same links as desktop:
 
 1. **Scan QR code (primary laptop → phone flow):**
-   - `home.<pen>` renders client-side QR codes using a **vendored** QR library (no CDN `<script>`, preserving the portal's existing CSP) for **Add another device** (`#k=`, displaying a clear "valid for 1 hour, single use" note beside the code) and **Invite someone** (`#t=`).
-   - Scanning in the Hogman app parses the link locally, prompts for a handle if `#t=` (validating `link.HandleRE` and handling `409` handle-taken retries cleanly), joins, and prompts once for the OS VPN permission.
+   - `home.<pen>` renders client-side QR codes using a **vendored** QR library (no CDN `<script>`, preserving the portal's existing CSP) for **Add another device** (`#d=` / `#k=`, displaying a clear "valid for 1 hour, single use" note beside the code) and **Invite someone** (`#i=` / `#t=` / `#c=`).
+   - Scanning in the Hogman app parses the link locally, prompts for a handle when needed (`#i=` / `#t=` / `#c=`, or when a bare `<pen>/<code>` returns `handle_required`, validating `link.HandleRE` and handling `409` handle-taken retries cleanly), joins, and prompts once for the OS VPN permission.
 2. **Paste join link:** Explicit **Paste** button in the app for links received over Signal/iMessage/email.
 3. **Verified Universal Links / App Links (post-store launch only):**
    - Until Apple Developer and Google Play Organization accounts exist and publish `apple-app-site-association` (AASA) and `assetlinks.json` (`autoVerify`), `/join` on mobile must **not** render a custom-scheme "Open in Hogman" button; instead it instructs the user to scan the QR code or paste the link inside the Hogman app.

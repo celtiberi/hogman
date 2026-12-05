@@ -2,15 +2,30 @@ package mobile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 )
 
 type jsonEnvelope struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-	Data  any    `json:"data,omitempty"`
+	OK        bool   `json:"ok"`
+	Error     string `json:"error,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Data      any    `json:"data,omitempty"`
+}
+
+// codedError attaches a machine-readable error_code (such as "handle_required")
+// alongside the human-readable error message returned across the C-ABI boundary.
+type codedError struct {
+	code string
+	msg  string
+}
+
+func (e *codedError) Error() string { return e.msg }
+
+func newCodedError(code, msg string) error {
+	return &codedError{code: code, msg: msg}
 }
 
 func encodeOK(data any) string {
@@ -23,10 +38,15 @@ func encodeOK(data any) string {
 
 func encodeErr(err error) string {
 	msg := "unknown error"
+	code := ""
 	if err != nil {
 		msg = err.Error()
+		var ce *codedError
+		if errors.As(err, &ce) {
+			code = ce.code
+		}
 	}
-	b, mErr := json.Marshal(jsonEnvelope{OK: false, Error: msg})
+	b, mErr := json.Marshal(jsonEnvelope{OK: false, Error: msg, ErrorCode: code})
 	if mErr != nil {
 		return `{"ok":false,"error":"marshal error"}`
 	}

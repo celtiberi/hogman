@@ -6,7 +6,6 @@ final class TunnelManager: ObservableObject {
     @Published var pens: [PenMeta] = []
     @Published var status: TunnelStatus = .disconnected
     @Published var errorMessage: String?
-    @Published var busyMessage: String?
 
     private var vpnManager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
@@ -84,6 +83,17 @@ final class TunnelManager: ObservableObject {
         return
         #else
         do {
+            // If another pen (or an earlier session) is still connected or connecting,
+            // stop it and wait for .disconnected first; startVPNTunnel() is a no-op
+            // when a tunnel is already active.
+            if let existing = vpnManager {
+                let st = existing.connection.status
+                if st == .connected || st == .connecting || st == .reasserting {
+                    stopPolling()
+                    existing.connection.stopVPNTunnel()
+                    await awaitDisconnected(existing, timeoutSeconds: 5.0)
+                }
+            }
             let manager = try await ensureVPNManager(zone: zone)
             let session = manager.connection as? NETunnelProviderSession
             status = TunnelStatus(
@@ -131,15 +141,32 @@ final class TunnelManager: ObservableObject {
                     cont.resume(throwing: error)
                 }
             }
-            if let replyData,
-               let obj = try? JSONSerialization.jsonObject(with: replyData) as? [String: Any],
-               let ok = obj["ok"] as? Bool,
-               !ok {
+            guard let replyData,
+                  let obj = try? JSONSerialization.jsonObject(with: replyData) as? [String: Any],
+                  let ok = obj["ok"] as? Bool else {
+                throw HogmanError.core("Could not confirm leave with the active VPN extension.")
+            }
+            if !ok {
                 throw HogmanError.core((obj["error"] as? String) ?? "Leave failed")
             }
             disconnect()
             refreshPens()
             return
+        }
+
+        // If the Network Extension is connecting or active for this zone, stop it
+        // and wait for .disconnected before touching its encrypted state files.
+        if let manager = vpnManager {
+            let configuredZone = (manager.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerConfiguration?["zone"] as? String
+            let st = manager.connection.status
+            if (status.zone == zone || configuredZone == zone) &&
+                (st == .connected || st == .connecting || st == .reasserting) {
+                stopPolling()
+                manager.connection.stopVPNTunnel()
+                await awaitDisconnected(manager, timeoutSeconds: 5.0)
+                status = .disconnected
+            }
         }
 
         let dir = try DeviceKeyStore.dataDir()
@@ -150,6 +177,17 @@ final class TunnelManager: ObservableObject {
             disconnect()
         }
         refreshPens()
+    }
+
+    private func awaitDisconnected(_ manager: NETunnelProviderManager, timeoutSeconds: Double) async {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            let st = manager.connection.status
+            if st == .disconnected || st == .invalid {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
     }
 
     private func loadVPNManager() async {

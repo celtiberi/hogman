@@ -8,8 +8,12 @@
 #include "libhogman.h"
 
 #define HOGMAN_STATE_KEY_LEN 32
+/* Cap raw UTF-8 byte inputs well above Go's 64 KiB PEM cap to prevent OOM allocation. */
+#define HOGMAN_MAX_UTF8_BYTES (128 * 1024)
 
 static JavaVM *g_jvm = NULL;
+static pthread_key_t g_detach_key;
+static int g_detach_key_ready = 0;
 
 typedef struct {
     jobject target;
@@ -18,10 +22,18 @@ typedef struct {
     int active;
 } hogman_cb_state_t;
 
+/*
+ * Lock order: g_lifecycle_mu (outer) -> g_cb_mu (inner).
+ * Callbacks invoked from Go goroutines only acquire g_cb_mu.
+ */
+static pthread_mutex_t g_lifecycle_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_cb_mu = PTHREAD_MUTEX_INITIALIZER;
 static hogman_cb_state_t g_cb = { NULL, NULL, NULL, 0 };
 
 static void secure_zero(void *ptr, size_t len) {
+    if (ptr == NULL || len == 0) {
+        return;
+    }
     volatile uint8_t *p = (volatile uint8_t *)ptr;
     while (len--) {
         *p++ = 0;
@@ -83,37 +95,76 @@ static int copy_state_key(JNIEnv *env, jbyteArray arr, uint8_t out[HOGMAN_STATE_
 }
 
 /*
- * Acquires UTF-8 chars for a jstring. Returns 1 on success, or 0 if JNI threw
- * (e.g. OutOfMemoryError), clearing the pending exception so callers abort
- * cleanly without making further JNI calls or passing "" as real input.
+ * Copies a standard UTF-8 jbyteArray into a NUL-terminated C buffer (avoiding
+ * JNI GetStringUTFChars Modified-UTF-8 corruption on 4-byte Unicode). Rejects
+ * oversized arrays and embedded NUL bytes rather than truncating.
  */
-static int acquire_utf(JNIEnv *env, jstring s, const char **out_c, int *needs_release) {
-    *needs_release = 0;
-    if (s == NULL) {
-        *out_c = "";
+static int copy_utf8_cstr(JNIEnv *env, jbyteArray arr, char **out_buf, size_t *out_len) {
+    *out_buf = NULL;
+    *out_len = 0;
+    if (arr == NULL) {
+        char *empty = (char *)malloc(1);
+        if (empty == NULL) {
+            return 0;
+        }
+        empty[0] = '\0';
+        *out_buf = empty;
+        *out_len = 0;
         return 1;
     }
-    const char *c = (*env)->GetStringUTFChars(env, s, NULL);
-    if (c == NULL) {
-        if ((*env)->ExceptionCheck(env)) {
-            (*env)->ExceptionClear(env);
-        }
-        *out_c = NULL;
+    jsize n = (*env)->GetArrayLength(env, arr);
+    if (n < 0 || (size_t)n > HOGMAN_MAX_UTF8_BYTES) {
         return 0;
     }
-    *out_c = c;
-    *needs_release = 1;
+    size_t len = (size_t)n;
+    char *buf = (char *)malloc(len + 1);
+    if (buf == NULL) {
+        return 0;
+    }
+    if (len > 0) {
+        (*env)->GetByteArrayRegion(env, arr, 0, n, (jbyte *)buf);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            secure_zero(buf, len);
+            free(buf);
+            return 0;
+        }
+        if (memchr(buf, '\0', len) != NULL) {
+            secure_zero(buf, len);
+            free(buf);
+            return 0;
+        }
+    }
+    buf[len] = '\0';
+    *out_buf = buf;
+    *out_len = len;
     return 1;
 }
 
-static void release_utf(JNIEnv *env, jstring s, const char *c, int needs_release) {
-    if (needs_release && s != NULL && c != NULL) {
-        (*env)->ReleaseStringUTFChars(env, s, c);
+static void free_utf8_cstr(char *buf, size_t len, int zero) {
+    if (buf == NULL) {
+        return;
+    }
+    if (zero && len > 0) {
+        secure_zero(buf, len);
+    }
+    free(buf);
+}
+
+static void detach_thread_destructor(void *arg) {
+    (void)arg;
+    if (g_jvm != NULL) {
+        (*g_jvm)->DetachCurrentThread(g_jvm);
     }
 }
 
-static JNIEnv *attach_thread(int *did_attach) {
-    *did_attach = 0;
+/*
+ * Attaches the current Go OS thread to the JVM on demand. When g_detach_key_ready
+ * is set, the thread stays attached for its lifetime and detaches automatically
+ * on OS thread exit via pthread_key_create, avoiding per-protect(fd) ART churn.
+ */
+static JNIEnv *attach_thread(int *detach_after_call) {
+    *detach_after_call = 0;
     if (g_jvm == NULL) {
         return NULL;
     }
@@ -124,15 +175,19 @@ static JNIEnv *attach_thread(int *did_attach) {
     }
     if (rc == JNI_EDETACHED) {
         if ((*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) == JNI_OK) {
-            *did_attach = 1;
+            if (g_detach_key_ready && pthread_setspecific(g_detach_key, (void *)1) == 0) {
+                *detach_after_call = 0;
+            } else {
+                *detach_after_call = 1;
+            }
             return env;
         }
     }
     return NULL;
 }
 
-static void detach_if_needed(int did_attach) {
-    if (did_attach && g_jvm != NULL) {
+static void detach_if_needed(int detach_after_call) {
+    if (detach_after_call && g_jvm != NULL) {
         (*g_jvm)->DetachCurrentThread(g_jvm);
     }
 }
@@ -149,8 +204,8 @@ static void clear_callback_state_locked(JNIEnv *env) {
 
 static int jni_protect_cb(int fd, void *user_data) {
     (void)user_data;
-    int did_attach = 0;
-    JNIEnv *env = attach_thread(&did_attach);
+    int detach_after_call = 0;
+    JNIEnv *env = attach_thread(&detach_after_call);
     if (env == NULL) {
         return -1;
     }
@@ -174,14 +229,14 @@ static int jni_protect_cb(int fd, void *user_data) {
         (*env)->DeleteLocalRef(env, local_target);
     }
 
-    detach_if_needed(did_attach);
+    detach_if_needed(detach_after_call);
     return rc;
 }
 
 static int jni_reconfig_cb(const char *reconfig_json, void *user_data) {
     (void)user_data;
-    int did_attach = 0;
-    JNIEnv *env = attach_thread(&did_attach);
+    int detach_after_call = 0;
+    JNIEnv *env = attach_thread(&detach_after_call);
     if (env == NULL) {
         return -2;
     }
@@ -209,27 +264,30 @@ static int jni_reconfig_cb(const char *reconfig_json, void *user_data) {
         (*env)->DeleteLocalRef(env, local_target);
     }
 
-    detach_if_needed(did_attach);
+    detach_if_needed(detach_after_call);
     return rc;
 }
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)reserved;
     g_jvm = vm;
+    if (pthread_key_create(&g_detach_key, detach_thread_destructor) == 0) {
+        g_detach_key_ready = 1;
+    }
     return JNI_VERSION_1_6;
 }
 
 JNIEXPORT jbyteArray JNICALL
 Java_network_hogman_mobile_core_HogmanNative_nativeParseLink(
-    JNIEnv *env, jclass clazz, jstring rawLink) {
+    JNIEnv *env, jclass clazz, jbyteArray rawLinkUtf8) {
     (void)clazz;
-    const char *c_link = NULL;
-    int rel_link = 0;
-    if (!acquire_utf(env, rawLink, &c_link, &rel_link)) {
-        return make_utf8_bytes(env, "{\"ok\":false,\"error\":\"failed to decode link string\"}");
+    char *c_link = NULL;
+    size_t len_link = 0;
+    if (!copy_utf8_cstr(env, rawLinkUtf8, &c_link, &len_link)) {
+        return make_utf8_bytes(env, "{\"ok\":false,\"error\":\"invalid link string\"}");
     }
-    char *res = hogman_parse_link((char *)c_link);
-    release_utf(env, rawLink, c_link, rel_link);
+    char *res = hogman_parse_link(c_link);
+    free_utf8_cstr(c_link, len_link, 1);
     return take_go_json_bytes(env, res);
 }
 
@@ -237,12 +295,12 @@ JNIEXPORT jbyteArray JNICALL
 Java_network_hogman_mobile_core_HogmanNative_nativeJoin(
     JNIEnv *env,
     jclass clazz,
-    jstring dataDir,
+    jbyteArray dataDirUtf8,
     jbyteArray stateKey,
-    jstring rawLink,
-    jstring handle,
-    jstring deviceName,
-    jstring controlCAPEM) {
+    jbyteArray rawLinkUtf8,
+    jbyteArray handleUtf8,
+    jbyteArray deviceNameUtf8,
+    jbyteArray controlCAPEMUtf8) {
     (void)clazz;
     uint8_t key_buf[HOGMAN_STATE_KEY_LEN];
     if (!copy_state_key(env, stateKey, key_buf)) {
@@ -250,52 +308,52 @@ Java_network_hogman_mobile_core_HogmanNative_nativeJoin(
             env, "{\"ok\":false,\"error\":\"state_key must be exactly 32 bytes\"}");
     }
 
-    const char *c_dir = NULL, *c_link = NULL, *c_handle = NULL, *c_dev = NULL, *c_ca = NULL;
-    int rel_dir = 0, rel_link = 0, rel_handle = 0, rel_dev = 0, rel_ca = 0;
-    if (!acquire_utf(env, dataDir, &c_dir, &rel_dir) ||
-        !acquire_utf(env, rawLink, &c_link, &rel_link) ||
-        !acquire_utf(env, handle, &c_handle, &rel_handle) ||
-        !acquire_utf(env, deviceName, &c_dev, &rel_dev) ||
-        !acquire_utf(env, controlCAPEM, &c_ca, &rel_ca)) {
+    char *c_dir = NULL, *c_link = NULL, *c_handle = NULL, *c_dev = NULL, *c_ca = NULL;
+    size_t len_dir = 0, len_link = 0, len_handle = 0, len_dev = 0, len_ca = 0;
+    if (!copy_utf8_cstr(env, dataDirUtf8, &c_dir, &len_dir) ||
+        !copy_utf8_cstr(env, rawLinkUtf8, &c_link, &len_link) ||
+        !copy_utf8_cstr(env, handleUtf8, &c_handle, &len_handle) ||
+        !copy_utf8_cstr(env, deviceNameUtf8, &c_dev, &len_dev) ||
+        !copy_utf8_cstr(env, controlCAPEMUtf8, &c_ca, &len_ca)) {
         secure_zero(key_buf, sizeof(key_buf));
-        release_utf(env, dataDir, c_dir, rel_dir);
-        release_utf(env, rawLink, c_link, rel_link);
-        release_utf(env, handle, c_handle, rel_handle);
-        release_utf(env, deviceName, c_dev, rel_dev);
-        release_utf(env, controlCAPEM, c_ca, rel_ca);
+        free_utf8_cstr(c_dir, len_dir, 0);
+        free_utf8_cstr(c_link, len_link, 1);
+        free_utf8_cstr(c_handle, len_handle, 0);
+        free_utf8_cstr(c_dev, len_dev, 0);
+        free_utf8_cstr(c_ca, len_ca, 0);
         return make_utf8_bytes(env, "{\"ok\":false,\"error\":\"failed to decode join arguments\"}");
     }
 
     char *res = hogman_join(
-        (char *)c_dir,
+        c_dir,
         key_buf,
         HOGMAN_STATE_KEY_LEN,
-        (char *)c_link,
-        (char *)c_handle,
-        (char *)c_dev,
-        (char *)c_ca);
+        c_link,
+        c_handle,
+        c_dev,
+        c_ca);
 
     secure_zero(key_buf, sizeof(key_buf));
-    release_utf(env, dataDir, c_dir, rel_dir);
-    release_utf(env, rawLink, c_link, rel_link);
-    release_utf(env, handle, c_handle, rel_handle);
-    release_utf(env, deviceName, c_dev, rel_dev);
-    release_utf(env, controlCAPEM, c_ca, rel_ca);
+    free_utf8_cstr(c_dir, len_dir, 0);
+    free_utf8_cstr(c_link, len_link, 1);
+    free_utf8_cstr(c_handle, len_handle, 0);
+    free_utf8_cstr(c_dev, len_dev, 0);
+    free_utf8_cstr(c_ca, len_ca, 0);
 
     return take_go_json_bytes(env, res);
 }
 
 JNIEXPORT jbyteArray JNICALL
 Java_network_hogman_mobile_core_HogmanNative_nativeListPens(
-    JNIEnv *env, jclass clazz, jstring dataDir) {
+    JNIEnv *env, jclass clazz, jbyteArray dataDirUtf8) {
     (void)clazz;
-    const char *c_dir = NULL;
-    int rel_dir = 0;
-    if (!acquire_utf(env, dataDir, &c_dir, &rel_dir)) {
+    char *c_dir = NULL;
+    size_t len_dir = 0;
+    if (!copy_utf8_cstr(env, dataDirUtf8, &c_dir, &len_dir)) {
         return make_utf8_bytes(env, "{\"ok\":false,\"error\":\"failed to decode data_dir\"}");
     }
-    char *res = hogman_list_pens((char *)c_dir);
-    release_utf(env, dataDir, c_dir, rel_dir);
+    char *res = hogman_list_pens(c_dir);
+    free_utf8_cstr(c_dir, len_dir, 0);
     return take_go_json_bytes(env, res);
 }
 
@@ -303,11 +361,11 @@ JNIEXPORT jbyteArray JNICALL
 Java_network_hogman_mobile_core_HogmanNative_nativeStartTunnel(
     JNIEnv *env,
     jclass clazz,
-    jstring dataDir,
+    jbyteArray dataDirUtf8,
     jbyteArray stateKey,
-    jstring zone,
+    jbyteArray zoneUtf8,
     jint mtu,
-    jstring upstreamDNSJSON,
+    jbyteArray upstreamDNSJSONUtf8,
     jobject callbackTarget) {
     (void)clazz;
     uint8_t key_buf[HOGMAN_STATE_KEY_LEN];
@@ -322,15 +380,15 @@ Java_network_hogman_mobile_core_HogmanNative_nativeStartTunnel(
             env, "{\"ok\":false,\"error\":\"tunnel callback target is required\"}");
     }
 
-    const char *c_dir = NULL, *c_zone = NULL, *c_dns = NULL;
-    int rel_dir = 0, rel_zone = 0, rel_dns = 0;
-    if (!acquire_utf(env, dataDir, &c_dir, &rel_dir) ||
-        !acquire_utf(env, zone, &c_zone, &rel_zone) ||
-        !acquire_utf(env, upstreamDNSJSON, &c_dns, &rel_dns)) {
+    char *c_dir = NULL, *c_zone = NULL, *c_dns = NULL;
+    size_t len_dir = 0, len_zone = 0, len_dns = 0;
+    if (!copy_utf8_cstr(env, dataDirUtf8, &c_dir, &len_dir) ||
+        !copy_utf8_cstr(env, zoneUtf8, &c_zone, &len_zone) ||
+        !copy_utf8_cstr(env, upstreamDNSJSONUtf8, &c_dns, &len_dns)) {
         secure_zero(key_buf, sizeof(key_buf));
-        release_utf(env, dataDir, c_dir, rel_dir);
-        release_utf(env, zone, c_zone, rel_zone);
-        release_utf(env, upstreamDNSJSON, c_dns, rel_dns);
+        free_utf8_cstr(c_dir, len_dir, 0);
+        free_utf8_cstr(c_zone, len_zone, 0);
+        free_utf8_cstr(c_dns, len_dns, 0);
         return make_utf8_bytes(env, "{\"ok\":false,\"error\":\"failed to decode tunnel arguments\"}");
     }
 
@@ -340,9 +398,9 @@ Java_network_hogman_mobile_core_HogmanNative_nativeStartTunnel(
             (*env)->ExceptionClear(env);
         }
         secure_zero(key_buf, sizeof(key_buf));
-        release_utf(env, dataDir, c_dir, rel_dir);
-        release_utf(env, zone, c_zone, rel_zone);
-        release_utf(env, upstreamDNSJSON, c_dns, rel_dns);
+        free_utf8_cstr(c_dir, len_dir, 0);
+        free_utf8_cstr(c_zone, len_zone, 0);
+        free_utf8_cstr(c_dns, len_dns, 0);
         return make_utf8_bytes(
             env, "{\"ok\":false,\"error\":\"could not resolve callback class\"}");
     }
@@ -355,17 +413,11 @@ Java_network_hogman_mobile_core_HogmanNative_nativeStartTunnel(
             (*env)->ExceptionClear(env);
         }
         secure_zero(key_buf, sizeof(key_buf));
-        release_utf(env, dataDir, c_dir, rel_dir);
-        release_utf(env, zone, c_zone, rel_zone);
-        release_utf(env, upstreamDNSJSON, c_dns, rel_dns);
+        free_utf8_cstr(c_dir, len_dir, 0);
+        free_utf8_cstr(c_zone, len_zone, 0);
+        free_utf8_cstr(c_dns, len_dns, 0);
         return make_utf8_bytes(
             env, "{\"ok\":false,\"error\":\"callback target missing required methods\"}");
-    }
-
-    // Stop any previous tunnel first so old Go goroutines finish before swapping callback refs.
-    char *stopped = hogman_stop_tunnel();
-    if (stopped != NULL) {
-        hogman_free(stopped);
     }
 
     jobject new_global = (*env)->NewGlobalRef(env, callbackTarget);
@@ -374,11 +426,19 @@ Java_network_hogman_mobile_core_HogmanNative_nativeStartTunnel(
             (*env)->ExceptionClear(env);
         }
         secure_zero(key_buf, sizeof(key_buf));
-        release_utf(env, dataDir, c_dir, rel_dir);
-        release_utf(env, zone, c_zone, rel_zone);
-        release_utf(env, upstreamDNSJSON, c_dns, rel_dns);
+        free_utf8_cstr(c_dir, len_dir, 0);
+        free_utf8_cstr(c_zone, len_zone, 0);
+        free_utf8_cstr(c_dns, len_dns, 0);
         return make_utf8_bytes(
             env, "{\"ok\":false,\"error\":\"failed to allocate callback global ref\"}");
+    }
+
+    pthread_mutex_lock(&g_lifecycle_mu);
+
+    // Stop any previous tunnel first so old Go goroutines finish before swapping callback refs.
+    char *stopped = hogman_stop_tunnel();
+    if (stopped != NULL) {
+        hogman_free(stopped);
     }
 
     pthread_mutex_lock(&g_cb_mu);
@@ -390,42 +450,44 @@ Java_network_hogman_mobile_core_HogmanNative_nativeStartTunnel(
     pthread_mutex_unlock(&g_cb_mu);
 
     char *res = hogman_start_tunnel(
-        (char *)c_dir,
+        c_dir,
         key_buf,
         HOGMAN_STATE_KEY_LEN,
-        (char *)c_zone,
+        c_zone,
         (int)mtu,
-        (char *)c_dns,
+        c_dns,
         jni_protect_cb,
         jni_reconfig_cb,
         NULL);
 
-    secure_zero(key_buf, sizeof(key_buf));
-    release_utf(env, dataDir, c_dir, rel_dir);
-    release_utf(env, zone, c_zone, rel_zone);
-    release_utf(env, upstreamDNSJSON, c_dns, rel_dns);
-
     // If start failed synchronously, release the callback GlobalRef right away.
-    if (res == NULL || strstr(res, "\"ok\":false") != NULL) {
+    if (res == NULL || strncmp(res, "{\"ok\":false", 11) == 0) {
         pthread_mutex_lock(&g_cb_mu);
         clear_callback_state_locked(env);
         pthread_mutex_unlock(&g_cb_mu);
     }
+
+    pthread_mutex_unlock(&g_lifecycle_mu);
+
+    secure_zero(key_buf, sizeof(key_buf));
+    free_utf8_cstr(c_dir, len_dir, 0);
+    free_utf8_cstr(c_zone, len_zone, 0);
+    free_utf8_cstr(c_dns, len_dns, 0);
 
     return take_go_json_bytes(env, res);
 }
 
 JNIEXPORT jbyteArray JNICALL
 Java_network_hogman_mobile_core_HogmanNative_nativeUpdateNetwork(
-    JNIEnv *env, jclass clazz, jstring upstreamDNSJSON, jboolean linkChanged) {
+    JNIEnv *env, jclass clazz, jbyteArray upstreamDNSJSONUtf8, jboolean linkChanged) {
     (void)clazz;
-    const char *c_dns = NULL;
-    int rel_dns = 0;
-    if (!acquire_utf(env, upstreamDNSJSON, &c_dns, &rel_dns)) {
+    char *c_dns = NULL;
+    size_t len_dns = 0;
+    if (!copy_utf8_cstr(env, upstreamDNSJSONUtf8, &c_dns, &len_dns)) {
         return make_utf8_bytes(env, "{\"ok\":false,\"error\":\"failed to decode upstream DNS\"}");
     }
-    char *res = hogman_update_network((char *)c_dns, linkChanged ? 1 : 0);
-    release_utf(env, upstreamDNSJSON, c_dns, rel_dns);
+    char *res = hogman_update_network(c_dns, linkChanged ? 1 : 0);
+    free_utf8_cstr(c_dns, len_dns, 0);
     return take_go_json_bytes(env, res);
 }
 
@@ -439,6 +501,8 @@ Java_network_hogman_mobile_core_HogmanNative_nativeStatus(JNIEnv *env, jclass cl
 JNIEXPORT jbyteArray JNICALL
 Java_network_hogman_mobile_core_HogmanNative_nativeStopTunnel(JNIEnv *env, jclass clazz) {
     (void)clazz;
+    pthread_mutex_lock(&g_lifecycle_mu);
+
     pthread_mutex_lock(&g_cb_mu);
     g_cb.active = 0;
     pthread_mutex_unlock(&g_cb_mu);
@@ -449,6 +513,7 @@ Java_network_hogman_mobile_core_HogmanNative_nativeStopTunnel(JNIEnv *env, jclas
     clear_callback_state_locked(env);
     pthread_mutex_unlock(&g_cb_mu);
 
+    pthread_mutex_unlock(&g_lifecycle_mu);
     return take_go_json_bytes(env, res);
 }
 
@@ -456,9 +521,9 @@ JNIEXPORT jbyteArray JNICALL
 Java_network_hogman_mobile_core_HogmanNative_nativeLeave(
     JNIEnv *env,
     jclass clazz,
-    jstring dataDir,
+    jbyteArray dataDirUtf8,
     jbyteArray stateKey,
-    jstring zone,
+    jbyteArray zoneUtf8,
     jboolean force) {
     (void)clazz;
     uint8_t key_buf[HOGMAN_STATE_KEY_LEN];
@@ -467,26 +532,26 @@ Java_network_hogman_mobile_core_HogmanNative_nativeLeave(
             env, "{\"ok\":false,\"error\":\"state_key must be exactly 32 bytes\"}");
     }
 
-    const char *c_dir = NULL, *c_zone = NULL;
-    int rel_dir = 0, rel_zone = 0;
-    if (!acquire_utf(env, dataDir, &c_dir, &rel_dir) ||
-        !acquire_utf(env, zone, &c_zone, &rel_zone)) {
+    char *c_dir = NULL, *c_zone = NULL;
+    size_t len_dir = 0, len_zone = 0;
+    if (!copy_utf8_cstr(env, dataDirUtf8, &c_dir, &len_dir) ||
+        !copy_utf8_cstr(env, zoneUtf8, &c_zone, &len_zone)) {
         secure_zero(key_buf, sizeof(key_buf));
-        release_utf(env, dataDir, c_dir, rel_dir);
-        release_utf(env, zone, c_zone, rel_zone);
+        free_utf8_cstr(c_dir, len_dir, 0);
+        free_utf8_cstr(c_zone, len_zone, 0);
         return make_utf8_bytes(env, "{\"ok\":false,\"error\":\"failed to decode leave arguments\"}");
     }
 
     char *res = hogman_leave(
-        (char *)c_dir,
+        c_dir,
         key_buf,
         HOGMAN_STATE_KEY_LEN,
-        (char *)c_zone,
+        c_zone,
         force ? 1 : 0);
 
     secure_zero(key_buf, sizeof(key_buf));
-    release_utf(env, dataDir, c_dir, rel_dir);
-    release_utf(env, zone, c_zone, rel_zone);
+    free_utf8_cstr(c_dir, len_dir, 0);
+    free_utf8_cstr(c_zone, len_zone, 0);
 
     return take_go_json_bytes(env, res);
 }
