@@ -26,6 +26,7 @@ type Options struct {
 	DryRun           bool
 	NoService        bool
 	BinaryName       string
+	CurrentVersion   string
 	RemoveDeletedPen func(zone string) error
 	// Optional probe override for unit tests; nil defaults to ProbePenServerStatus.
 	ProbeStatus func(loginServer, controlCA string, o Options) penapi.PenStatus

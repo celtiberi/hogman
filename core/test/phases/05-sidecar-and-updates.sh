@@ -139,12 +139,13 @@ check "... and new agent loads alice.$ZONE" retry 20 alice_via
 # skip the 60s online wait for it, and must still migrate the healthy pen.
 docker exec -d "$(dc ps -q dave-server)" sh -c '
   set -e
-  mkdir -p /tmp/rel/latest/download /tmp/rel/download/v2026.11.24
-  printf "2026.11.24\n" > /tmp/rel/latest/download/latest
-  cp /dl/SHA256SUMS /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS
-  cp /dl/SHA256SUMS.sig /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS.sig
-  cp /dl/SHA256SUMS.mldsa87.sig /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS.mldsa87.sig
-  cp /dl/hogman-* /tmp/rel/download/v2026.11.24/
+  mkdir -p /tmp/rel/latest/download /tmp/rel/download/v2099.01.01 /tmp/rel/download/v2020.01.01
+  printf "2099.01.01\n" > /tmp/rel/latest/download/latest
+  cp /dl/SHA256SUMS /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS
+  cp /dl/SHA256SUMS.sig /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS.sig
+  cp /dl/SHA256SUMS.mldsa87.sig /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS.mldsa87.sig
+  cp /dl/hogman-* /tmp/rel/download/v2099.01.01/
+  cp /dl/SHA256SUMS /tmp/rel/download/v2020.01.01/hogman-SHA256SUMS
   cat > /tmp/rel/Caddyfile <<EOF
 {
   auto_https disable_redirects
@@ -160,22 +161,28 @@ EOF
 retry 20 run dave-server test -s /data/caddy/pki/authorities/local/root.crt
 run dave-server cat /data/caddy/pki/authorities/local/root.crt | docker exec -i "$(dc ps -q dave-laptop)" sh -c 'cat > /usr/local/share/ca-certificates/rel-ca.crt && update-ca-certificates >/dev/null 2>&1'
 
-# I-29 / D-43 / D-70 Track 2 negative E2E guards: hogman update MUST fail closed
-# when either signature is missing, corrupted, or the manifest is tampered.
-run dave-server mv /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS.mldsa87.sig /tmp/rel/hogman-SHA256SUMS.mldsa87.sig.bak
+# Negative E2E guards: hogman update MUST fail closed when a newer release's
+# signature is missing, corrupted, or the manifest is tampered.
+run dave-server mv /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS.mldsa87.sig /tmp/rel/hogman-SHA256SUMS.mldsa87.sig.bak
 out="$(run dave-laptop sh -c 'HOGMAN_RELEASE_BASE="https://dave-server:8443" "/dl/hogman-$(uname -s)-$(uname -m)" --no-open update --dry-run' 2>&1)"; rc=$?
-run dave-server mv /tmp/rel/hogman-SHA256SUMS.mldsa87.sig.bak /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS.mldsa87.sig
-check "I-29: hogman update refuses missing ML-DSA-87 signature (exit $rc)" bash -c 'test "$1" != 0 && grep -q "refusing unsigned update" <<<"$2"' _ "$rc" "$out"
+run dave-server mv /tmp/rel/hogman-SHA256SUMS.mldsa87.sig.bak /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS.mldsa87.sig
+check "hogman update refuses missing ML-DSA-87 signature on newer release (exit $rc)" bash -c 'test "$1" != 0 && grep -q "refusing unsigned update" <<<"$2"' _ "$rc" "$out"
 
-run dave-server sh -c 'cp /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS.sig /tmp/rel/hogman-SHA256SUMS.sig.bak && dd if=/dev/zero of=/tmp/rel/download/v2026.11.24/hogman-SHA256SUMS.sig bs=64 count=1 2>/dev/null'
+run dave-server sh -c 'cp /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS.sig /tmp/rel/hogman-SHA256SUMS.sig.bak && dd if=/dev/zero of=/tmp/rel/download/v2099.01.01/hogman-SHA256SUMS.sig bs=64 count=1 2>/dev/null'
 out="$(run dave-laptop sh -c 'HOGMAN_RELEASE_BASE="https://dave-server:8443" "/dl/hogman-$(uname -s)-$(uname -m)" --no-open update --dry-run' 2>&1)"; rc=$?
-run dave-server mv /tmp/rel/hogman-SHA256SUMS.sig.bak /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS.sig
-check "I-29: hogman update refuses forged Ed25519 signature (exit $rc)" bash -c 'test "$1" != 0 && grep -q "signature verification failed" <<<"$2"' _ "$rc" "$out"
+run dave-server mv /tmp/rel/hogman-SHA256SUMS.sig.bak /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS.sig
+check "hogman update refuses forged Ed25519 signature on newer release (exit $rc)" bash -c 'test "$1" != 0 && grep -q "signature verification failed" <<<"$2"' _ "$rc" "$out"
 
-run dave-server sh -c 'cp /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS /tmp/rel/hogman-SHA256SUMS.bak && printf "# tampered\n" >> /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS'
+run dave-server sh -c 'cp /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS /tmp/rel/hogman-SHA256SUMS.bak && printf "# tampered\n" >> /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS'
 out="$(run dave-laptop sh -c 'HOGMAN_RELEASE_BASE="https://dave-server:8443" "/dl/hogman-$(uname -s)-$(uname -m)" --no-open update --dry-run' 2>&1)"; rc=$?
-run dave-server mv /tmp/rel/hogman-SHA256SUMS.bak /tmp/rel/download/v2026.11.24/hogman-SHA256SUMS
-check "I-29: hogman update refuses tampered hogman-SHA256SUMS (exit $rc)" bash -c 'test "$1" != 0 && grep -q "signature verification failed" <<<"$2"' _ "$rc" "$out"
+run dave-server mv /tmp/rel/hogman-SHA256SUMS.bak /tmp/rel/download/v2099.01.01/hogman-SHA256SUMS
+check "hogman update refuses tampered hogman-SHA256SUMS on newer release (exit $rc)" bash -c 'test "$1" != 0 && grep -q "signature verification failed" <<<"$2"' _ "$rc" "$out"
+
+# Older unsigned latest release: hogman update compares versions first and exits 0 ("already up to date").
+run dave-server sh -c 'printf "2020.01.01\n" > /tmp/rel/latest/download/latest'
+out="$(run dave-laptop sh -c 'HOGMAN_RELEASE_BASE="https://dave-server:8443" "/dl/hogman-$(uname -s)-$(uname -m)" --no-open update --dry-run' 2>&1)"; rc=$?
+run dave-server sh -c 'printf "2099.01.01\n" > /tmp/rel/latest/download/latest'
+check "hogman update exits 0 (up to date) against older unsigned latest release (exit $rc)" bash -c 'test "$1" = 0 && grep -q "already up to date" <<<"$2"' _ "$rc" "$out"
 BEFORE_MULTI_PID="$(run dave-laptop cat "/root/.config/hogman/$ZONE/agent.pid" 2>/dev/null | tr -d '\r')"
 run dave-laptop sh -c '
   mkdir -p /root/.config/hogman/aaa-dead.example.test
