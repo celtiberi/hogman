@@ -12,8 +12,8 @@ import (
 
 	"tailscale.com/types/key"
 
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // PeerIdentity is the cryptographic peer identity returned by the embedded

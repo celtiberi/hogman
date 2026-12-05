@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func TestMigrateProbesStoppedAndNoServiceDeletedPens(t *testing.T) {

@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/api"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/api"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 func healthCmd() error {

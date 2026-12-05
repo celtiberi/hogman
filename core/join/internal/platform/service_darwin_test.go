@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // TestDarwinLaunchPlistsPassPlutilLint renders both agent and share LaunchAgent

@@ -24,7 +24,7 @@ if [ -f "$SRC/prebuilt/join/hogman-$(uname -s)-$(uname -m)" ] && [ -f "$REPO/cor
   install -m 0755 "$SRC/prebuilt/join/hogman-$(uname -s)-$(uname -m)" "$WORK/sidecar-ctx/hogman-linux-$sidecar_arch"
   docker build -q -f "$REPO/core/join/Dockerfile.sidecar.prebuilt" -t "$SIDECAR_IMG" "$WORK/sidecar-ctx" >/dev/null
 else
-  docker build -q -f "$REPO/core/join/Dockerfile.sidecar" -t "$SIDECAR_IMG" "$REPO/core/join" >/dev/null
+  docker build -q -f "$REPO/core/join/Dockerfile.sidecar" -t "$SIDECAR_IMG" "$REPO/core" >/dev/null
 fi
 docker volume create "$SIDECAR_STATE" >/dev/null
 docker volume create "$SIDECAR_IN" >/dev/null
@@ -214,13 +214,13 @@ if [ -f "$SRC/prebuilt/test-bins/hogman-old" ] && [ -f "$SRC/prebuilt/test-bins/
   install -m 0755 "$SRC/prebuilt/test-bins/hogman-new" "$WORK/ver-bins/hogman-new"
 else
   JOIN_TS_TAGS="$(tr -d '\r\n' < "$REPO/core/join/build-tags.txt")"
-  docker run --rm -v "$REPO/core/join:/src:ro" -v "$WORK/ver-bins:/out" -w /src \
+  docker run --rm -v "$REPO/core:/src:ro" -v "$WORK/ver-bins:/out" -w /src \
     -v hogman-gomod:/go/pkg/mod -v hogman-gocache:/root/.cache/go-build \
     -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH="$DAVE_GOARCH" -e GOFLAGS="-buildvcs=false -tags=$JOIN_TS_TAGS" \
     golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 sh -c '
       set -e
-      go build -trimpath -ldflags="-s -w -X main.version=2025.01.01-aaaaaaa" -o /out/hogman-old .
-      go build -trimpath -ldflags="-s -w -X main.version=2099.01.01-bbbbbbb" -o /out/hogman-new .
+      go build -trimpath -ldflags="-s -w -X main.version=2025.01.01-aaaaaaa" -o /out/hogman-old ./join
+      go build -trimpath -ldflags="-s -w -X main.version=2099.01.01-bbbbbbb" -o /out/hogman-new ./join
     ' >/dev/null
 fi
 DAVE_CID="$(dc ps -q dave-laptop)"

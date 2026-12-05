@@ -11,11 +11,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hogman/join/internal/platform"
-	"hogman/join/internal/share"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 // extractPlistProgramArgs parses a generated macOS LaunchAgent plist and returns

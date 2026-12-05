@@ -9,14 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/share"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 // Options configures `hogman update`.
@@ -282,7 +282,7 @@ func RestartPenAgent(p *PenTarget, binPath string, hadService bool, o Options, u
 	defer sp.Stop()
 	if err := platform.StartExistingBinary(binPath, p.Dir, p.Cfg, noService, u.Note); err != nil {
 		sp.Stop()
-		return link.Errorf("updated %s, but its new agent could not start: %v.\n"+
+		return clierr.Errorf("updated %s, but its new agent could not start: %v.\n"+
 			"  Log: %s\n"+
 			"  To get back on: run 'hogman update' again, or re-run hogman with your link.",
 			p.Zone, err, logPath)
@@ -296,7 +296,7 @@ func RestartPenAgent(p *PenTarget, binPath string, hadService bool, o Options, u
 		}
 	}); err != nil {
 		sp.Stop()
-		return link.WrapErrorf(err, "updated %s, but its new agent did not come online: %v.\n"+
+		return clierr.WrapErrorf(err, "updated %s, but its new agent did not come online: %v.\n"+
 			"  Log: %s\n"+
 			"  To get back on: fix what the log shows and run 'hogman agent %s', or re-run hogman with your link.",
 			p.Zone, err, logPath, p.Dir)
@@ -440,17 +440,17 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 					if hadService && ops.RewriteService != nil {
 						_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
 					}
-					return status, link.Errorf("%s: unreachable right now — starting its new agent failed (%v).\n"+
+					return status, clierr.Errorf("%s: unreachable right now — starting its new agent failed (%v).\n"+
 						"  If this pen is gone, remove it with: %s leave --force %s", p.Zone, serr, o.binaryName(), p.Zone)
 				}
 			} else if hadService && ops.RewriteService != nil {
 				if rerr := ops.RewriteService(canonicalBin, p.Dir, p.Cfg); rerr != nil {
-					return status, link.Errorf("%s: unreachable right now — updating its login item failed (%v).\n"+
+					return status, clierr.Errorf("%s: unreachable right now — updating its login item failed (%v).\n"+
 						"  If this pen is gone, remove it with: %s leave --force %s", p.Zone, rerr, o.binaryName(), p.Zone)
 				}
 			}
 			removeLegacy()
-			return status, link.Errorf("%s: unreachable right now — skipped waiting so live pens can finish updating.\n"+
+			return status, clierr.Errorf("%s: unreachable right now — skipped waiting so live pens can finish updating.\n"+
 				"  If this pen is gone, remove it with: %s leave --force %s", p.Zone, o.binaryName(), p.Zone)
 		}
 		u.Step("Restarting %s agent", p.Zone)
@@ -466,7 +466,7 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 				if hadService && ops.RewriteService != nil {
 					_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
 				}
-				return status, link.WrapErrorf(err, "%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
+				return status, clierr.WrapErrorf(err, "%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
 			}
 			if stopForUpdate != nil {
 				stopForUpdate(p.Dir, p.Cfg)
@@ -484,7 +484,7 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 			if !rolledBack && hadService && ops.RewriteService != nil {
 				_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
 			}
-			return status, link.Errorf("%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
+			return status, clierr.Errorf("%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
 		}
 		state.ClearUpdatingMarker(p.Dir)
 	} else if hadService {
@@ -498,12 +498,12 @@ func MigratePenWithStatus(p *PenTarget, canonicalBin, legacyBin, selfPath string
 				if ops.RewriteService != nil {
 					_ = ops.RewriteService(canonicalBin, p.Dir, p.Cfg)
 				}
-				return status, link.WrapErrorf(err, "%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
+				return status, clierr.WrapErrorf(err, "%v\n  If this pen no longer exists, remove it with: %s leave --force %s", err, o.binaryName(), p.Zone)
 			}
 			state.ClearUpdatingMarker(p.Dir)
 		} else if ops.RewriteService != nil {
 			if err := ops.RewriteService(canonicalBin, p.Dir, p.Cfg); err != nil {
-				return status, link.Errorf("could not update login item for %s: %v", p.Zone, err)
+				return status, clierr.Errorf("could not update login item for %s: %v", p.Zone, err)
 			}
 			u.Note("%s: stopped — run '%s start %s' to start it", p.Zone, o.binaryName(), p.Zone)
 		}
@@ -749,7 +749,7 @@ func MigrateAndRestartShare(s *ShareTargetDir, canonicalBin, legacyBin, selfPath
 					}
 				}
 			}
-			return link.Errorf("updated share binary, but restarting %s failed (%v).\n"+
+			return clierr.Errorf("updated share binary, but restarting %s failed (%v).\n"+
 				"  To bring it back up: hogman share %s %s",
 				s.Cfg.FQDN(), err, s.Cfg.Name, s.Cfg.Target)
 		}
@@ -759,7 +759,7 @@ func MigrateAndRestartShare(s *ShareTargetDir, canonicalBin, legacyBin, selfPath
 		return nil
 	} else if managed && ops.RewriteService != nil {
 		if err := ops.RewriteService(canonicalBin, s.Dir, s.Cfg); err != nil {
-			return link.Errorf("could not update login item for share %s: %v", s.Cfg.FQDN(), err)
+			return clierr.Errorf("could not update login item for share %s: %v", s.Cfg.FQDN(), err)
 		}
 	}
 	if legacyBin != "" && !fsutil.SameFilePath(legacyBin, selfPath) && !fsutil.SameFilePath(legacyBin, canonicalBin) {

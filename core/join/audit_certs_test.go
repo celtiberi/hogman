@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/share"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {

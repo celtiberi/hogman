@@ -1,15 +1,4 @@
-# Allowlist build context for Dockerfile, Dockerfile.sidecar, Dockerfile.e2e,
-# and Dockerfile.sidecar.prebuilt (COPY hogman-linux-* ...) so stray local files
-# are never baked into image layers.
+# Allowlist build context for Dockerfile.sidecar.prebuilt (COPY hogman-linux-* ...)
+# when built directly from core/join/. Source Dockerfiles build with context core/.
 *
-!go.mod
-!go.sum
-!build-tags.txt
-!*.go
-!cmd/
-!cmd/**/*.go
-!internal/
-!internal/**/*.go
-!mobile/
-!mobile/**/*.go
 !hogman-linux-*

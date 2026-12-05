@@ -7,7 +7,7 @@ import (
 	"path"
 	"strings"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func xmlEscape(s string) (string, error) {

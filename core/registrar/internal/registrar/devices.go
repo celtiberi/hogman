@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // MaxFirstOwnerKeyTTL caps the extended lifetime allowed for a new pen owner's

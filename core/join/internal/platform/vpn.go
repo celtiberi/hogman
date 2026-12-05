@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // SystemProxyState describes detected OS-level proxy conflicts, VPN overrides,

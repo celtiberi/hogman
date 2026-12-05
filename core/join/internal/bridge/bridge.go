@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"hogman/join/internal/link"
+	"github.com/celtiberi/hogman/core/internal/clierr"
 )
 
 type closeWriter interface{ CloseWrite() error }
@@ -31,15 +31,15 @@ type Options struct {
 func ValidateLoopbackTCPTarget(addr string) (string, error) {
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
-		return "", link.Errorf("invalid --forward-tcp address %q (expected 127.0.0.1:<port> or [::1]:<port>)", addr)
+		return "", clierr.Errorf("invalid --forward-tcp address %q (expected 127.0.0.1:<port> or [::1]:<port>)", addr)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
-		return "", link.Errorf("invalid --forward-tcp port %q", portStr)
+		return "", clierr.Errorf("invalid --forward-tcp port %q", portStr)
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil || ip.Zone() != "" || !ip.Unmap().IsLoopback() {
-		return "", link.Errorf("--forward-tcp %q must be a loopback IP literal (127.0.0.1 or [::1])", addr)
+		return "", clierr.Errorf("--forward-tcp %q must be a loopback IP literal (127.0.0.1 or [::1])", addr)
 	}
 	return net.JoinHostPort(ip.Unmap().String(), portStr), nil
 }
@@ -58,7 +58,7 @@ func RunCommand(bo Options) error {
 		d := &net.Dialer{Timeout: 2 * time.Second}
 		conn, err := d.Dial("unix", sockPath)
 		if err != nil {
-			return link.Errorf("bridge socket %s is not accepting connections: %v", sockPath, err)
+			return clierr.Errorf("bridge socket %s is not accepting connections: %v", sockPath, err)
 		}
 		_ = conn.Close()
 		return nil
@@ -87,7 +87,7 @@ func RunCommand(bo Options) error {
 func Run(ctx context.Context, sockPath, targetAddr string, maxConns int, onReady func()) error {
 	parent := filepath.Dir(sockPath)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return link.Errorf("cannot create socket directory %s: %v", parent, err)
+		return clierr.Errorf("cannot create socket directory %s: %v", parent, err)
 	}
 	ln, err := ListenPrivateUnixSocket(sockPath)
 	if err != nil {

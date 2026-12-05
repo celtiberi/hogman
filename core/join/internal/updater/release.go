@@ -23,12 +23,13 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/releasesig"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/releasesig"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 const (
@@ -52,7 +53,7 @@ func EffectiveReleaseBase() (baseURL, host string, err error) {
 	raw = strings.TrimRight(raw, "/")
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return "", "", link.Errorf("invalid release base URL %q (must be https:// without credentials)", raw)
+		return "", "", clierr.Errorf("invalid release base URL %q (must be https:// without credentials)", raw)
 	}
 	return u.String(), strings.ToLower(u.Host), nil
 }
@@ -61,7 +62,7 @@ func ValidateReleaseVersion(raw string) (ver, tag string, err error) {
 	v := strings.TrimSpace(strings.TrimRight(raw, "\r\n"))
 	v = strings.TrimPrefix(v, "v")
 	if v == "" || !releaseVersionRE.MatchString(v) || strings.Contains(v, "..") {
-		return "", "", link.Errorf("unexpected release version %q", raw)
+		return "", "", clierr.Errorf("unexpected release version %q", raw)
 	}
 	return v, "v" + v, nil
 }
@@ -92,14 +93,14 @@ func PlatformBinaryName(goos, goarch string) (string, error) {
 	case "windows/arm64":
 		return "hogman-windows-arm64.exe", nil
 	default:
-		return "", link.Errorf("automatic updates are not built for %s/%s", goos, goarch)
+		return "", clierr.Errorf("automatic updates are not built for %s/%s", goos, goarch)
 	}
 }
 
 func ParseSourceURL(raw string) (baseURL, host string, err error) {
 	raw = link.TrimMatchingQuotes(raw)
 	if raw == "" {
-		return "", "", link.Errorf("empty update source")
+		return "", "", clierr.Errorf("empty update source")
 	}
 	if parsed, err := link.Parse(raw); err == nil {
 		return "https://" + parsed.Host, parsed.Host, nil
@@ -109,16 +110,16 @@ func ParseSourceURL(raw string) (baseURL, host string, err error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", "", link.Errorf("not a valid server address or link: %v", err)
+		return "", "", clierr.Errorf("not a valid server address or link: %v", err)
 	}
 	if u.User != nil {
-		return "", "", link.Errorf("the server address must not contain credentials")
+		return "", "", clierr.Errorf("the server address must not contain credentials")
 	}
 	if u.Scheme != "https" || u.Host == "" {
-		return "", "", link.Errorf("the server address must use https:// (got %q)", raw)
+		return "", "", clierr.Errorf("the server address must use https:// (got %q)", raw)
 	}
 	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return "", "", link.Errorf("expected https://<host> or a full /join link, got %q", raw)
+		return "", "", clierr.Errorf("expected https://<host> or a full /join link, got %q", raw)
 	}
 	host = strings.ToLower(u.Host)
 	return "https://" + host, host, nil
@@ -154,17 +155,17 @@ func ParseSHA256SUMS(data []byte, wantFile string) (string, error) {
 		}
 		if name == wantFile {
 			if found != "" {
-				return "", link.Errorf("SHA256SUMS lists %s more than once", wantFile)
+				return "", clierr.Errorf("SHA256SUMS lists %s more than once", wantFile)
 			}
 			found = strings.ToLower(hex.EncodeToString(b))
 		}
 	}
 	if found == "" {
 		if sawLegacyName && strings.HasPrefix(wantFile, "hogman-") {
-			return "", link.Errorf("this pen's server is on an older release (SHA256SUMS lists hogman-join-* instead of %s).\n"+
+			return "", clierr.Errorf("this pen's server is on an older release (SHA256SUMS lists hogman-join-* instead of %s).\n"+
 				"  Run 'hogman update' (without --pen) to update from GitHub Releases.", wantFile)
 		}
-		return "", link.Errorf("SHA256SUMS has no checksum entry for %s", wantFile)
+		return "", clierr.Errorf("SHA256SUMS has no checksum entry for %s", wantFile)
 	}
 	return found, nil
 }
@@ -183,7 +184,7 @@ func HTTPClient(caFile, caPEM, expectedHost string, timeout time.Duration) (*htt
 			pool = x509.NewCertPool()
 		}
 		if !pool.AppendCertsFromPEM([]byte(caPEM)) {
-			return nil, link.Errorf("saved control CA certificate is unreadable")
+			return nil, clierr.Errorf("saved control CA certificate is unreadable")
 		}
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
 	}
@@ -206,20 +207,20 @@ func FetchLatestReleaseTag(client *http.Client, releaseBase string) (ver, tag, d
 	urlStr := strings.TrimRight(releaseBase, "/") + "/latest/download/latest"
 	resp, err := client.Get(urlStr)
 	if err != nil {
-		return "", "", "", link.Errorf("cannot reach GitHub Releases at %s: %v\n"+
+		return "", "", "", clierr.Errorf("cannot reach GitHub Releases at %s: %v\n"+
 			"  To update from a pen's server instead: hogman update --pen <zone> or hogman update 'https://<pen-host>'", urlStr, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", "", link.Errorf("GitHub Releases returned HTTP %d for %s\n"+
+		return "", "", "", clierr.Errorf("GitHub Releases returned HTTP %d for %s\n"+
 			"  To update from a pen's server instead: hogman update --pen <zone> or hogman update 'https://<pen-host>'", resp.StatusCode, urlStr)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLatestTagBytes+1))
 	if err != nil {
-		return "", "", "", link.Errorf("failed reading latest release version: %v", err)
+		return "", "", "", clierr.Errorf("failed reading latest release version: %v", err)
 	}
 	if len(data) > maxLatestTagBytes {
-		return "", "", "", link.Errorf("latest release pointer exceeds size limit")
+		return "", "", "", clierr.Errorf("latest release pointer exceeds size limit")
 	}
 	ver, tag, err = ValidateReleaseVersion(string(data))
 	if err != nil {
@@ -231,21 +232,21 @@ func FetchLatestReleaseTag(client *http.Client, releaseBase string) (ver, tag, d
 func fetchBoundedReleaseFile(client *http.Client, urlStr, label string, maxBytes int64) ([]byte, error) {
 	resp, err := client.Get(urlStr)
 	if err != nil {
-		return nil, link.Errorf("cannot reach %s: %v", urlStr, err)
+		return nil, clierr.Errorf("cannot reach %s: %v", urlStr, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(label, "signature") {
-		return nil, link.Errorf("release manifest %s missing (%s returned HTTP 404); refusing unsigned update", label, urlStr)
+		return nil, clierr.Errorf("release manifest %s missing (%s returned HTTP 404); refusing unsigned update", label, urlStr)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, link.Errorf("server returned HTTP %d for %s", resp.StatusCode, urlStr)
+		return nil, clierr.Errorf("server returned HTTP %d for %s", resp.StatusCode, urlStr)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, link.Errorf("failed reading %s: %v", label, err)
+		return nil, clierr.Errorf("failed reading %s: %v", label, err)
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, link.Errorf("%s exceeds %d-byte size limit", label, maxBytes)
+		return nil, clierr.Errorf("%s exceeds %d-byte size limit", label, maxBytes)
 	}
 	return data, nil
 }
@@ -256,7 +257,7 @@ func fetchBoundedReleaseFile(client *http.Client, urlStr, label string, maxBytes
 // then parses the requested binary's SHA-256 digest.
 func FetchVerifiedSHA256URL(client *http.Client, urlStr, binName string, edKeys []ed25519.PublicKey, pqKeys []*mldsa.PublicKey, sigCtx string) (string, error) {
 	if strings.ContainsAny(urlStr, "?#") {
-		return "", link.Errorf("refusing SHA256SUMS URL with query or fragment: %q", urlStr)
+		return "", clierr.Errorf("refusing SHA256SUMS URL with query or fragment: %q", urlStr)
 	}
 	data, err := fetchBoundedReleaseFile(client, urlStr, "SHA256SUMS", maxSHA256SUMSBytes)
 	if err != nil {
@@ -271,7 +272,7 @@ func FetchVerifiedSHA256URL(client *http.Client, urlStr, binName string, edKeys 
 		return "", err
 	}
 	if err := VerifyDualManifestSignature(data, edSig, pqEnv, edKeys, pqKeys, sigCtx); err != nil {
-		return "", link.Errorf("release manifest signature verification failed: %v (refusing update)", err)
+		return "", clierr.Errorf("release manifest signature verification failed: %v (refusing update)", err)
 	}
 	return ParseSHA256SUMS(data, binName)
 }
@@ -282,7 +283,7 @@ func FetchVerifiedSHA256URL(client *http.Client, urlStr, binName string, edKeys 
 func FetchExpectedSHA256URL(client *http.Client, urlStr, binName string) (string, error) {
 	edKeys, pqKeys, err := ActiveReleaseKeyrings()
 	if err != nil {
-		return "", link.Errorf("pinned release keyrings unavailable: %v", err)
+		return "", clierr.Errorf("pinned release keyrings unavailable: %v", err)
 	}
 	return FetchVerifiedSHA256URL(client, urlStr, binName, edKeys, pqKeys, ReleaseSigContext)
 }
@@ -323,11 +324,11 @@ func (p *progressReader) Read(buf []byte) (int, error) {
 func DownloadVerifiedBinaryURLWithProgress(client *http.Client, urlStr, binName, wantHex, tmpDir string, onProgress func(done, total int64)) (string, error) {
 	resp, err := client.Get(urlStr)
 	if err != nil {
-		return "", link.Errorf("failed downloading %s: %v", urlStr, err)
+		return "", clierr.Errorf("failed downloading %s: %v", urlStr, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", link.Errorf("server returned HTTP %d for %s", resp.StatusCode, urlStr)
+		return "", clierr.Errorf("server returned HTTP %d for %s", resp.StatusCode, urlStr)
 	}
 	pattern := "download-*"
 	if runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(binName), ".exe") {
@@ -353,17 +354,17 @@ func DownloadVerifiedBinaryURLWithProgress(client *http.Client, urlStr, binName,
 	}
 	n, err := io.Copy(io.MultiWriter(f, h), body)
 	if err != nil {
-		return "", link.Errorf("failed downloading %s: %v", binName, err)
+		return "", clierr.Errorf("failed downloading %s: %v", binName, err)
 	}
 	if n == 0 {
-		return "", link.Errorf("downloaded %s was empty", binName)
+		return "", clierr.Errorf("downloaded %s was empty", binName)
 	}
 	if n > maxBinaryBytes {
-		return "", link.Errorf("downloaded %s exceeds %d MiB size limit", binName, maxBinaryBytes>>20)
+		return "", clierr.Errorf("downloaded %s exceeds %d MiB size limit", binName, maxBinaryBytes>>20)
 	}
 	gotHex := strings.ToLower(hex.EncodeToString(h.Sum(nil)))
 	if !DigestEqualHex(gotHex, wantHex) {
-		return "", link.Errorf("downloaded %s failed SHA-256 verification: expected %s, got %s", binName, wantHex, gotHex)
+		return "", clierr.Errorf("downloaded %s failed SHA-256 verification: expected %s, got %s", binName, wantHex, gotHex)
 	}
 	if err := f.Chmod(0o700); err != nil {
 		return "", err
@@ -405,11 +406,11 @@ func StageAndVerify(srcPath, dstPath, wantHex string) error {
 		return err
 	}
 	if n == 0 {
-		return link.Errorf("refusing to install empty binary at %s", dstPath)
+		return clierr.Errorf("refusing to install empty binary at %s", dstPath)
 	}
 	gotHex := strings.ToLower(hex.EncodeToString(h.Sum(nil)))
 	if !DigestEqualHex(gotHex, wantHex) {
-		return link.Errorf("staged binary for %s failed SHA-256 check (%s != %s)", dstPath, gotHex, wantHex)
+		return clierr.Errorf("staged binary for %s failed SHA-256 check (%s != %s)", dstPath, gotHex, wantHex)
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		return err

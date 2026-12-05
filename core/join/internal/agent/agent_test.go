@@ -19,8 +19,8 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/key"
 
-	"hogman/join/internal/mesh"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/mesh"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func TestPickLocalAddr(t *testing.T) {

@@ -11,9 +11,9 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // windowsRunRegPath is the per-user autostart registry key under HKCU

@@ -32,7 +32,8 @@ import (
 	"fmt"
 	"unsafe"
 
-	"hogman/join/mobile"
+	_ "github.com/celtiberi/hogman/core/internal/tsnetguard"
+	"github.com/celtiberi/hogman/core/join/mobile"
 )
 
 var defaultCtrl = mobile.NewController()

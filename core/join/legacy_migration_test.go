@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func TestLegacyPerPenLayoutMigratesToCanonicalAndAllUp(t *testing.T) {
@@ -205,7 +205,7 @@ func TestTimeoutPreservesBothCanonicalAndLegacyJobs(t *testing.T) {
 			if err := os.WriteFile(jobFile(p.Zone), []byte(bin), 0o644); err != nil {
 				return err
 			}
-			return link.WrapErrorf(agent.ErrWaitTimeout, "updated %s, but its new agent did not come online: timed out", p.Zone)
+			return clierr.WrapErrorf(agent.ErrWaitTimeout, "updated %s, but its new agent did not come online: timed out", p.Zone)
 		},
 		RestartOld: func(*updater.PenTarget, string, bool, updater.Options) error {
 			restartOldCalls++

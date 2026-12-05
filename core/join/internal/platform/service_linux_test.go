@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func TestLinuxTwoConfigBasesSameZoneIsolation(t *testing.T) {

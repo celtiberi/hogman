@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func LaunchPlistPath(zone string) string {

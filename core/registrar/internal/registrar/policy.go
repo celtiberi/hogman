@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // buildPolicy renders the default-deny Headscale ACL policy over the IPv4 mesh

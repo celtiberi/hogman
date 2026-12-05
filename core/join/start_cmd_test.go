@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func seedStartPen(t *testing.T, base, name string) (zone, dir string, cfg *state.AgentConfig) {

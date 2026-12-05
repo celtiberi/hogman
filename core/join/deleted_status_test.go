@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func TestDeletedRunningAgentSurfacesEverywhereAndKeepsFiles(t *testing.T) {

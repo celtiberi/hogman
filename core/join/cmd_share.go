@@ -7,10 +7,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hogman/join/internal/bridge"
-	"hogman/join/internal/link"
-	"hogman/join/internal/share"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/bridge"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func newShareCmd(h cliHandlers, u *ui.UI, o *options) *cobra.Command {

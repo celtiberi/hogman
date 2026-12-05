@@ -13,19 +13,21 @@ import (
 	"os"
 	"strings"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	_ "github.com/celtiberi/hogman/core/internal/tsnetguard"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 var version = "dev"
 
-func errorf(f string, a ...any) error      { return link.Errorf(f, a...) }
-func usageErrorf(f string, a ...any) error { return link.UsageErrorf(f, a...) }
+func errorf(f string, a ...any) error      { return clierr.Errorf(f, a...) }
+func usageErrorf(f string, a ...any) error { return clierr.UsageErrorf(f, a...) }
 
 type options struct {
 	handle, hostname, controlCA string

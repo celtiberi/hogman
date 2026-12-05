@@ -3,25 +3,24 @@ package registrar
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/internal/shortcode"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 const (
 	// PenCodeAlphabet is true 32-symbol lowercase Crockford base32
 	// (0-9, a-z excluding i, l, o, u), giving exactly 5 bits per character.
-	PenCodeAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
-	PenCodeLength   = 12 // 12 * 5 = 60 bits exact
+	PenCodeAlphabet = shortcode.Alphabet
+	PenCodeLength   = shortcode.Length // 12 * 5 = 60 bits exact
 
-	PenCodeTokenPrefix    = "hmp_"
+	PenCodeTokenPrefix    = shortcode.PenCodeTokenPrefix
 	PenCodeDefaultTTL     = 24 * time.Hour
 	PenCodeMaxTTL         = 7 * 24 * time.Hour
 	PenCodeDefaultMaxUses = 10
@@ -31,31 +30,10 @@ const (
 	hostedGateSuffix = ".gate.hogman.network"
 )
 
-var penCodeAlphaIndex [256]int8
-
-func init() {
-	for i := range penCodeAlphaIndex {
-		penCodeAlphaIndex[i] = -1
-	}
-	for i := 0; i < len(PenCodeAlphabet); i++ {
-		penCodeAlphaIndex[PenCodeAlphabet[i]] = int8(i)
-	}
-}
-
 // GeneratePenCode returns a fresh 12-character canonical Crockford base32 pen
 // code with 60 bits of unbiased entropy from crypto/rand.
 func GeneratePenCode() (string, error) {
-	var buf [8]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", fmt.Errorf("generate pen code: %w", err)
-	}
-	v := binary.BigEndian.Uint64(buf[:])
-	var out [PenCodeLength]byte
-	for i := 0; i < PenCodeLength; i++ {
-		shift := uint(5 * (PenCodeLength - 1 - i))
-		out[i] = PenCodeAlphabet[(v>>shift)&0x1f]
-	}
-	return string(out[:]), nil
+	return shortcode.Generate()
 }
 
 // CanonicalizePenCode normalizes a human-entered pen code (stripping whitespace
@@ -63,51 +41,12 @@ func GeneratePenCode() (string, error) {
 // decoding o->0, i/l->1) and checks that the result is exactly 12 valid
 // Crockford base32 characters.
 func CanonicalizePenCode(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", false
-	}
-	var out [PenCodeLength]byte
-	n := 0
-	for _, r := range s {
-		switch r {
-		case '-', '\u2013', '\u2014':
-			continue
-		}
-		if r > 0x7f {
-			return "", false
-		}
-		b := byte(r)
-		if b >= 'A' && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		switch b {
-		case 'o':
-			b = '0'
-		case 'i', 'l':
-			b = '1'
-		}
-		if penCodeAlphaIndex[b] < 0 {
-			return "", false
-		}
-		if n >= PenCodeLength {
-			return "", false
-		}
-		out[n] = b
-		n++
-	}
-	if n != PenCodeLength {
-		return "", false
-	}
-	return string(out[:]), true
+	return shortcode.Canonicalize(raw)
 }
 
 // FormatPenCode groups a canonical 12-char pen code as xxxx-xxxx-xxxx.
 func FormatPenCode(canonical string) string {
-	if len(canonical) != PenCodeLength {
-		return canonical
-	}
-	return canonical[0:4] + "-" + canonical[4:8] + "-" + canonical[8:12]
+	return shortcode.Format(canonical)
 }
 
 // HashPenCode computes the keyed HMAC-SHA256 hex digest stored in pen_codes.

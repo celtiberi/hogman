@@ -15,7 +15,7 @@ import (
 
 	"tailscale.com/ipn"
 
-	"hogman/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
 )
 
 const (

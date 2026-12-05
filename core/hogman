@@ -347,7 +347,7 @@ use_prebuilt_or_build() {
       info "Building the join tool for download"
       mkdir -p "$DATA/join-dl"
       rm -f "$DATA/join-dl"/hogman-join-*
-      docker build -q --output "type=local,dest=$DATA/join-dl" join >/dev/null
+      docker build -q -f join/Dockerfile --output "type=local,dest=$DATA/join-dl" . >/dev/null
     fi
     chmod 755 "$DATA/join-dl" 2>/dev/null || true
     chmod -R a+rX "$DATA/join-dl" 2>/dev/null || true
@@ -365,11 +365,13 @@ use_prebuilt_or_build() {
   if [ -n "$arch" ] && [ -f "prebuilt/registrar/registrar-linux-$arch" ]; then
     info "Using the prebuilt registrar from this release"
     install -m 0755 "prebuilt/registrar/registrar-linux-$arch" registrar/registrar.bin
+    export REGISTRAR_BUILD_CONTEXT=./registrar
     export REGISTRAR_DOCKERFILE=Dockerfile.prebuilt
   elif [ "$FRONT_DOOR" = true ]; then
     die "hosted pen has no REGISTRAR_IMAGE and no prebuilt/registrar (run via host upgrade)"
   else
-    export REGISTRAR_DOCKERFILE=Dockerfile
+    export REGISTRAR_BUILD_CONTEXT=.
+    export REGISTRAR_DOCKERFILE=registrar/Dockerfile
   fi
 }
 

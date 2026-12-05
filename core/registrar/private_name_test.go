@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/registrar/internal/api"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/api"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 var privateLabelFormatRE = regexp.MustCompile(`^[a-z][a-z0-9]{11}$`)

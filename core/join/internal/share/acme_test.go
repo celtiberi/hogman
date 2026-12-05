@@ -33,8 +33,8 @@ import (
 	"github.com/libdns/libdns"
 	"github.com/mholt/acmez/v3/acme"
 
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func newTLSServerForHost(t *testing.T, host string, handler http.Handler) *httptest.Server {

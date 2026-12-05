@@ -21,7 +21,7 @@ import (
 	"tailscale.com/types/key"
 	"tailscale.com/types/views"
 
-	"hogman/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
 )
 
 func TestParseLinkValidationAndCaps(t *testing.T) {

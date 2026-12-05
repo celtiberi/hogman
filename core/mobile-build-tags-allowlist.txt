@@ -11,7 +11,7 @@
 #   - Never remove `bakedroots` (embedded CA fallback roots).
 #
 # Regenerate checked-in mobile/build-tags.txt after editing:
-#   (cd core/join && go run ./cmd/gen-build-tags)
+#   (cd core && go run ./join/cmd/gen-build-tags)
 
 bakedroots       # Embedded Let's Encrypt CA x509 fallback roots (trust guard)
 cachenetmap      # Disk netmap cache for faster reconnects across restarts

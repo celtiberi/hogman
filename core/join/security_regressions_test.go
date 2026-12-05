@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/share"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func listenInHogmanRange(t *testing.T) (net.Listener, int) {

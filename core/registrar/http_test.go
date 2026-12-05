@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/api"
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/ratelimit"
-	"hogman/registrar/internal/registrar"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/api"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/ratelimit"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 func doMeshReq(h http.Handler, method, path, srcIP, body string, headers map[string]string) *httptest.ResponseRecorder {

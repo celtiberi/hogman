@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // verifyActiveServerDeviceLocked (s.mu held) confirms d is still a live server

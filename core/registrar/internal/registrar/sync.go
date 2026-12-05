@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // ErrSyncCircuitBreaker is returned (wrapped) when syncOnce trips the mass

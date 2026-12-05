@@ -114,30 +114,30 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: core/join/go.mod
+          go-version-file: core/go.mod
           cache: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/AppData/Local/go-build
-          key: go-win-v2-ts_omit-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/join/build-tags.txt') }}
+          key: go-win-v3-ts_omit-${{ runner.os }}-${{ hashFiles('core/go.mod', 'core/go.sum', 'core/join/build-tags.txt') }}
           restore-keys: |
-            go-win-v2-ts_omit-${{ runner.os }}-
+            go-win-v3-ts_omit-${{ runner.os }}-
       - name: Build and test hogman.exe on Windows
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Push-Location core/join
+          Push-Location core
           try {
-            $tsTags = (Get-Content -Raw build-tags.txt).Trim()
+            $tsTags = (Get-Content -Raw join/build-tags.txt).Trim()
             $env:GOFLAGS = "-tags=$tsTags"
             $env:HOGMAN_VERIFY_BUILD_TAGS = "1"
-            go run ./cmd/gen-build-tags --check
+            go run ./join/cmd/gen-build-tags --check
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            go test -count=1 ./...
+            go test -count=1 ./internal/... ./join/...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            go build -trimpath -ldflags="-s -w -X main.version=2026.11.27-wintest" -o "$env:RUNNER_TEMP\hogman.exe" .
+            go build -trimpath -ldflags="-s -w -X main.version=2026.11.27-wintest" -o "$env:RUNNER_TEMP\hogman.exe" ./join
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & "$env:RUNNER_TEMP\hogman.exe" --version
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -228,17 +228,17 @@ jobs:
           docker buildx build --progress=plain --load \
             --cache-from type=gha,scope=registrar \
             --cache-to type=gha,mode=max,scope=registrar \
-            -t hogman-registrar-check core/registrar >"$RUNNER_TEMP/img-logs/registrar.log" 2>&1 &
+            -f core/registrar/Dockerfile -t hogman-registrar-check core >"$RUNNER_TEMP/img-logs/registrar.log" 2>&1 &
           p_reg=$!
           docker buildx build --progress=plain --load --target test \
             --cache-from type=gha,scope=join-test \
             --cache-to type=gha,mode=max,scope=join-test \
-            -t hogman-join-test core/join >"$RUNNER_TEMP/img-logs/join.log" 2>&1 &
+            -f core/join/Dockerfile -t hogman-join-test core >"$RUNNER_TEMP/img-logs/join.log" 2>&1 &
           p_join=$!
           docker buildx build --progress=plain --load \
             --cache-from type=gha,scope=join-sidecar \
             --cache-to type=gha,mode=max,scope=join-sidecar \
-            -f core/join/Dockerfile.sidecar -t hogman-sidecar-src-check core/join >"$RUNNER_TEMP/img-logs/sidecar.log" 2>&1 &
+            -f core/join/Dockerfile.sidecar -t hogman-sidecar-src-check core >"$RUNNER_TEMP/img-logs/sidecar.log" 2>&1 &
           p_sidecar=$!
 
           rc=0
@@ -265,7 +265,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: core/join/go.mod
+          go-version-file: core/go.mod
           cache: false
       # Key includes build-tags.txt and go.mod so flag changes never get stuck
       # on a permanently poisoned setup-go cache.
@@ -274,13 +274,13 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-e2e-v3-ts_omit-${{ runner.os }}-${{ hashFiles('core/join/go.mod', 'core/join/go.sum', 'core/join/build-tags.txt', 'core/registrar/go.mod', 'core/registrar/go.sum', 'core/registrar/build-tags.txt', 'core/test/testdns/go.mod') }}
+          key: go-e2e-v4-ts_omit-${{ runner.os }}-${{ hashFiles('core/go.mod', 'core/go.sum', 'core/join/build-tags.txt', 'core/registrar/build-tags.txt', 'core/test/testdns/go.mod') }}
           restore-keys: |
-            go-e2e-v3-ts_omit-${{ runner.os }}-
+            go-e2e-v4-ts_omit-${{ runner.os }}-
       - name: Compile E2E binaries
         run: |
           set -euo pipefail
-          (cd core/join && go run ./cmd/gen-build-tags --check)
+          (cd core && go run ./join/cmd/gen-build-tags --check)
           TS_TAGS="$(tr -d '\r\n' < core/join/build-tags.txt)"
           out="$PWD/prebuilt"
           mkdir -p "$out/join" "$out/registrar" "$out/test-bins"
@@ -291,19 +291,19 @@ jobs:
           # builds in build.yml / build-bins.sh never use hogman_e2e_sigkeys).
           e2e_keys="$RUNNER_TEMP/e2e-sigkeys"
           rm -rf "$e2e_keys"
-          (cd core/join && CGO_ENABLED=0 go run ./cmd/release-sig keygen --out-dir "$e2e_keys")
+          (cd core && CGO_ENABLED=0 go run ./join/cmd/release-sig keygen --out-dir "$e2e_keys")
           ed_pub_b64="$(base64 < "$e2e_keys/ed25519.pub.pem" | tr -d '\r\n')"
           pq_pub_b64="$(base64 < "$e2e_keys/mldsa87.pub.pem" | tr -d '\r\n')"
           E2E_JOIN_TAGS="$TS_TAGS,hogman_e2e_sigkeys"
-          E2E_SIG_LDFLAGS="-X hogman/join/internal/releasesig.e2eEd25519PubKeyB64=$ed_pub_b64 -X hogman/join/internal/releasesig.e2eMLDSA87PubKeyB64=$pq_pub_b64"
+          E2E_SIG_LDFLAGS="-X github.com/celtiberi/hogman/core/join/internal/releasesig.e2eEd25519PubKeyB64=$ed_pub_b64 -X github.com/celtiberi/hogman/core/join/internal/releasesig.e2eMLDSA87PubKeyB64=$pq_pub_b64"
 
           # Phase 1: compile linux/amd64 join first (alongside small non-tailscale
           # binaries) so core/registrar reuses tailscale/gvisor/certmagic from
           # GOCACHE instead of compiling them twice on cold caches.
           (
-            cd core/join
+            cd core
             export GOFLAGS="-tags=$E2E_JOIN_TAGS -trimpath"
-            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Linux-x86_64" .
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Linux-x86_64" ./join
           ) &
           p_join_amd64=$!
           (
@@ -319,32 +319,31 @@ jobs:
           # Phase 2: cap concurrency to two lanes so the 4-vCPU runner isn't
           # oversubscribed on cold caches while still overlapping link steps.
           (
-            cd core/registrar
+            cd core
             export GOFLAGS="-tags=$TS_TAGS -trimpath"
-            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o "$out/registrar/registrar-linux-amd64" .
-            cd ../join
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o "$out/registrar/registrar-linux-amd64" ./registrar
             export GOFLAGS="-tags=$E2E_JOIN_TAGS -trimpath"
-            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=2025.01.01-aaaaaaa $E2E_SIG_LDFLAGS" -o "$out/test-bins/hogman-old" .
-            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=2099.01.01-bbbbbbb $E2E_SIG_LDFLAGS" -o "$out/test-bins/hogman-new" .
-            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Linux-aarch64" .
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=2025.01.01-aaaaaaa $E2E_SIG_LDFLAGS" -o "$out/test-bins/hogman-old" ./join
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=2099.01.01-bbbbbbb $E2E_SIG_LDFLAGS" -o "$out/test-bins/hogman-new" ./join
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Linux-aarch64" ./join
           ) &
           p_lane1=$!
           (
-            cd core/join
+            cd core
             export GOFLAGS="-tags=$E2E_JOIN_TAGS -trimpath"
-            CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Darwin-arm64" .
-            CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Darwin-x86_64" .
-            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-windows-amd64.exe" .
-            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-windows-arm64.exe" .
+            CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Darwin-arm64" ./join
+            CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-Darwin-x86_64" ./join
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-windows-amd64.exe" ./join
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags="-s -w -X main.version=$ver $E2E_SIG_LDFLAGS" -o "$out/join/hogman-windows-arm64.exe" ./join
           ) &
           p_lane2=$!
           wait "$p_cdns" "$p_lane1" "$p_lane2"
           (cd "$out/join" && sha256sum hogman-* > SHA256SUMS)
-          (cd core/join && CGO_ENABLED=0 go run ./cmd/release-sig sign \
+          (cd core && CGO_ENABLED=0 go run ./join/cmd/release-sig sign \
             --ed25519-key "$e2e_keys/ed25519.key.pem" \
             --mldsa87-key "$e2e_keys/mldsa87.seed.pem" \
             --in "$out/join/SHA256SUMS")
-          (cd core/join && CGO_ENABLED=0 go run ./cmd/release-sig verify \
+          (cd core && CGO_ENABLED=0 go run ./join/cmd/release-sig verify \
             --in "$out/join/SHA256SUMS" \
             --ed-pubkeys "$e2e_keys/ed25519.pub.pem" \
             --mldsa87-pubkeys "$e2e_keys/mldsa87.pub.pem")
@@ -414,7 +413,7 @@ jobs:
           docker buildx build --load \
             --cache-from type=gha,scope=join-e2e \
             --cache-to type=gha,mode=max,scope=join-e2e \
-            -f core/join/Dockerfile.e2e -t hogman/join-e2e:test core/join >"$RUNNER_TEMP/acme-build-logs/join-e2e.log" 2>&1 &
+            -f core/join/Dockerfile.e2e -t hogman/join-e2e:test core >"$RUNNER_TEMP/acme-build-logs/join-e2e.log" 2>&1 &
           p2=$!
           rc=0
           for item in "registrar:$p1" "join-e2e:$p2"; do

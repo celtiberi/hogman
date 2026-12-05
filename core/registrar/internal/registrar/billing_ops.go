@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/billing"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/billing"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // Zone returns the pen's DNS zone (e.g. demo.pens.hogman.network).

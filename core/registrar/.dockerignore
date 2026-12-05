@@ -1,10 +1,4 @@
-# Allowlist build context for Dockerfile (COPY . ./) and Dockerfile.prebuilt
-# (COPY registrar.bin ...) so stray local files are never baked into image layers.
+# Allowlist build context for Dockerfile.prebuilt (COPY registrar.bin ...)
+# when built directly from core/registrar/. Source Dockerfile builds with context core/.
 *
-!go.mod
-!go.sum
-!build-tags.txt
-!*.go
-!internal/
-!internal/**/*.go
 !registrar.bin

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/releasesig"
+	"github.com/celtiberi/hogman/core/join/internal/releasesig"
 )
 
 func genTestReleaseKeys(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, *mldsa.PublicKey, *mldsa.PrivateKey, []byte, []byte) {

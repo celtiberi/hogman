@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // Other tests in this package reason about pure rules; keep them off the

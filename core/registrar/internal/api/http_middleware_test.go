@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/registrar"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 func TestEnforceRoutePolicyMatrix(t *testing.T) {

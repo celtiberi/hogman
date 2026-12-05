@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 func captureStdout(t *testing.T, fn func() error) (string, error) {

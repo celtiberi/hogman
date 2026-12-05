@@ -45,7 +45,7 @@ jobs:
           ref: main
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: core/join/go.mod
+          go-version-file: core/go.mod
           cache: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -171,7 +171,7 @@ jobs:
           [ "$(sums_names "$work/hogman-SHA256SUMS")" = "$(printf '%s\n' "${cli_bins[@]}" | sort)" ] \
             || { echo "promote: hogman-SHA256SUMS does not list exact client binaries" >&2; exit 1; }
           ( cd "$work" && sha256sum -c --quiet SHA256SUMS && sha256sum -c --quiet hogman-SHA256SUMS )
-          ( cd core/join && GOPROXY=off CGO_ENABLED=0 go run ./cmd/release-sig verify \
+          ( cd core && GOPROXY=off CGO_ENABLED=0 go run ./join/cmd/release-sig verify \
               --in "$work/hogman-SHA256SUMS" \
               --ed-sig "$work/hogman-SHA256SUMS.sig" \
               --mldsa87-sig "$work/hogman-SHA256SUMS.mldsa87.sig" )

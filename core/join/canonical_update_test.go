@@ -13,12 +13,12 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func TestCanonicalBinaryConsolidationAndMigration(t *testing.T) {

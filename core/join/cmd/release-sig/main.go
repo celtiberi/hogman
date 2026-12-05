@@ -17,7 +17,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"hogman/join/internal/releasesig"
+	"github.com/celtiberi/hogman/core/join/internal/releasesig"
 )
 
 const (

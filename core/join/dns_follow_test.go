@@ -8,8 +8,8 @@ import (
 	"tailscale.com/types/key"
 	"tailscale.com/types/views"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/mesh"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/mesh"
 )
 
 func tagsPtr(tags ...string) *views.Slice[string] {

@@ -16,9 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/loopbackdns"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/loopbackdns"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 type HomeCertStatus struct {
@@ -105,12 +106,12 @@ func controlHTTPClient(caFile, caPEM string, timeout time.Duration) (*http.Clien
 		if caFile != "" {
 			b, err := os.ReadFile(caFile)
 			if err != nil || !pool.AppendCertsFromPEM(b) {
-				return nil, link.Errorf("--control-ca: cannot read a certificate from %s", caFile)
+				return nil, clierr.Errorf("--control-ca: cannot read a certificate from %s", caFile)
 			}
 		}
 		if caPEM != "" {
 			if !pool.AppendCertsFromPEM([]byte(caPEM)) {
-				return nil, link.Errorf("saved control CA certificate is unreadable")
+				return nil, clierr.Errorf("saved control CA certificate is unreadable")
 			}
 		}
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
@@ -259,32 +260,32 @@ func TestACMECAPool() (*x509.CertPool, error) {
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, link.Errorf("HOGMAN_ACME_CA_ROOT: %v", err)
+		return nil, clierr.Errorf("HOGMAN_ACME_CA_ROOT: %v", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(b) {
-		return nil, link.Errorf("HOGMAN_ACME_CA_ROOT: %s contains no valid certificate", path)
+		return nil, clierr.Errorf("HOGMAN_ACME_CA_ROOT: %s contains no valid certificate", path)
 	}
 	return pool, nil
 }
 
 func ValidateNetworkInfo(host string, n *NetworkInfo) error {
 	if n.CertMode != "" && n.CertMode != "public" {
-		return link.Errorf("%s returned unsupported certificate mode %q", host, n.CertMode)
+		return clierr.Errorf("%s returned unsupported certificate mode %q", host, n.CertMode)
 	}
 	if err := link.ValidatePublicZone(host, n.Zone); err != nil {
 		return err
 	}
 	if n.LoginServer != "https://"+host {
-		return link.Errorf("refusing: %s redirected login to %q instead of https://%s", host, n.LoginServer, host)
+		return clierr.Errorf("refusing: %s redirected login to %q instead of https://%s", host, n.LoginServer, host)
 	}
 	if n.Portal != "https://home."+n.Zone {
-		return link.Errorf("refusing: %s returned unexpected portal address %q", host, n.Portal)
+		return clierr.Errorf("refusing: %s returned unexpected portal address %q", host, n.Portal)
 	}
 	if n.DNSServer != "" {
 		addr, err := netip.ParseAddr(n.DNSServer)
 		if err != nil || !link.InMeshRanges(addr) {
-			return link.Errorf("refusing: %s returned non-mesh DNS address %q", host, n.DNSServer)
+			return clierr.Errorf("refusing: %s returned non-mesh DNS address %q", host, n.DNSServer)
 		}
 	}
 	return nil
@@ -293,15 +294,15 @@ func ValidateNetworkInfo(host string, n *NetworkInfo) error {
 func FetchNetwork(c *http.Client, host string) (*NetworkInfo, error) {
 	resp, err := c.Get("https://" + host + "/hogman/v1/network")
 	if err != nil {
-		return nil, link.Errorf("cannot reach the network at %s: %v", host, err)
+		return nil, clierr.Errorf("cannot reach the network at %s: %v", host, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, link.Errorf("%s did not answer as a Hogman network (HTTP %d)", host, resp.StatusCode)
+		return nil, clierr.Errorf("%s did not answer as a Hogman network (HTTP %d)", host, resp.StatusCode)
 	}
 	var n NetworkInfo
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&n); err != nil {
-		return nil, link.Errorf("%s sent an unreadable answer: %v", host, err)
+		return nil, clierr.Errorf("%s sent an unreadable answer: %v", host, err)
 	}
 	if err := ValidateNetworkInfo(host, &n); err != nil {
 		return nil, err
@@ -321,7 +322,7 @@ func RedeemWithPurpose(c *http.Client, host, token, handle, purpose string) (*En
 	body, _ := json.Marshal(payload)
 	resp, err := c.Post("https://"+host+"/hogman/v1/redeem", "application/json", bytes.NewReader(body))
 	if err != nil {
-		return nil, link.Errorf("cannot reach the network: %v", err)
+		return nil, clierr.Errorf("cannot reach the network: %v", err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -339,7 +340,7 @@ func RedeemWithPurpose(c *http.Client, host, token, handle, purpose string) (*En
 	}
 	var en Enrolment
 	if err := json.Unmarshal(data, &en); err != nil || en.AuthKey == "" {
-		return nil, link.Errorf("the network accepted the invite but sent an unreadable answer")
+		return nil, clierr.Errorf("the network accepted the invite but sent an unreadable answer")
 	}
 	return &en, nil
 }

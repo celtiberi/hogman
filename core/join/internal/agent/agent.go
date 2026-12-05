@@ -25,11 +25,12 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/mesh"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/mesh"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // Status is the JSON payload served by the local agent's /status endpoint.
@@ -1016,17 +1017,17 @@ func WaitUpWithProgress(ctx context.Context, c *state.AgentConfig, d time.Durati
 			lastStatusErr = st.Error
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, link.Errorf("cancelled before the pen connection came up (saved credentials were kept; re-run the same command to resume)")
+			return nil, clierr.Errorf("cancelled before the pen connection came up (saved credentials were kept; re-run the same command to resume)")
 		}
 		if time.Now().After(deadline) {
 			if lastStatusErr != "" {
-				return nil, link.WrapErrorf(ErrWaitTimeout, "enrolled on %s, but the pen connection did not come up within %s (last status: %s).\n  Saved credentials were kept so this device is not orphaned; re-run hogman to retry, or run 'hogman leave %s' to remove it.\n  Log: %s", c.Zone, d, lastStatusErr, c.Zone, filepath.Join(state.StateDir(c.Zone), "agent.log"))
+				return nil, clierr.WrapErrorf(ErrWaitTimeout, "enrolled on %s, but the pen connection did not come up within %s (last status: %s).\n  Saved credentials were kept so this device is not orphaned; re-run hogman to retry, or run 'hogman leave %s' to remove it.\n  Log: %s", c.Zone, d, lastStatusErr, c.Zone, filepath.Join(state.StateDir(c.Zone), "agent.log"))
 			}
-			return nil, link.WrapErrorf(ErrWaitTimeout, "the pen connection did not come up within %s. Log: %s", d, filepath.Join(state.StateDir(c.Zone), "agent.log"))
+			return nil, clierr.WrapErrorf(ErrWaitTimeout, "the pen connection did not come up within %s. Log: %s", d, filepath.Join(state.StateDir(c.Zone), "agent.log"))
 		}
 		select {
 		case <-ctx.Done():
-			return nil, link.Errorf("cancelled before the pen connection came up (saved credentials were kept; re-run the same command to resume)")
+			return nil, clierr.Errorf("cancelled before the pen connection came up (saved credentials were kept; re-run the same command to resume)")
 		case <-time.After(time.Second):
 		}
 	}

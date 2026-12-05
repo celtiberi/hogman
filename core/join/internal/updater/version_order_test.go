@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 // TestUpdateChecksVersionBeforeManifestVerify verifies that when GitHub

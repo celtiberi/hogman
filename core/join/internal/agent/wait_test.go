@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func newVerifiedStatusServer(t *testing.T, zone string, fn func(call int32) Status) *state.AgentConfig {

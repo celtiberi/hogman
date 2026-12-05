@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
 )
 
 func TestPresenceCacheTTLCoalescingAndErrorBackoff(t *testing.T) {

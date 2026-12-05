@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 func TestClientIPFromTrustedProxies(t *testing.T) {

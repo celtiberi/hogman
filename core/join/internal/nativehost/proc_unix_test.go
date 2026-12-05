@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func TestMatchesNativeHostProc(t *testing.T) {

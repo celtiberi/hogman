@@ -21,9 +21,9 @@ import (
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tsnet"
 
-	"hogman/join/internal/bridge"
-	"hogman/join/internal/link"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/bridge"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // noDotfilesFS wraps a folder share's fs.FS to deny hidden dotfiles/directories
@@ -232,7 +232,7 @@ func NewHandlerWithResolver(c *state.ShareConfig, resolve PeerResolver) (http.Ha
 		// hides .git/.env and similar dotfiles.
 		root, err := os.OpenRoot(c.Target)
 		if err != nil {
-			return nil, nil, link.Errorf("cannot open the folder %s: %v", c.Target, err)
+			return nil, nil, clierr.Errorf("cannot open the folder %s: %v", c.Target, err)
 		}
 		return http.FileServerFS(noDotfilesFS{inner: root.FS()}), func() { _ = root.Close() }, nil
 	}
@@ -262,13 +262,13 @@ func NewHandlerWithResolver(c *state.ShareConfig, resolve PeerResolver) (http.Ha
 			return nil, nil, Permanent(err)
 		}
 		if u.Scheme != "http" && u.Scheme != "https" {
-			return nil, nil, Permanent(link.Errorf("share target %q must use http://, https://, or unix://", c.Target))
+			return nil, nil, Permanent(clierr.Errorf("share target %q must use http://, https://, or unix://", c.Target))
 		}
 		if IsBlockedMetadataHost(u.Hostname()) {
-			return nil, nil, Permanent(link.Errorf("share target %q is a cloud metadata address and cannot be shared", c.Target))
+			return nil, nil, Permanent(clierr.Errorf("share target %q is a cloud metadata address and cannot be shared", c.Target))
 		}
 		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !IsAllowedIP(ip) {
-			return nil, nil, Permanent(link.Errorf("share target %q is not a local or private LAN address", c.Target))
+			return nil, nil, Permanent(clierr.Errorf("share target %q is not a local or private LAN address", c.Target))
 		}
 		if c.IdentityHeaders {
 			tr.DialContext = LoopbackOnlyDialContext(nil, nil)

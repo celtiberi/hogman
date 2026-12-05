@@ -14,7 +14,8 @@ import (
 	"log/slog"
 	"os"
 
-	"hogman/registrar/internal/registrar"
+	_ "github.com/celtiberi/hogman/core/internal/tsnetguard"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 func main() {

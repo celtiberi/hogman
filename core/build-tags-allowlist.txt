@@ -12,7 +12,7 @@
 #   - Never remove `bakedroots` (embedded Let's Encrypt CA fallback roots).
 #
 # Regenerate checked-in build-tags.txt files after editing:
-#   (cd core/join && go run ./cmd/gen-build-tags)
+#   (cd core && go run ./join/cmd/gen-build-tags)
 
 acme                # Required by tailscale.com/tsnet (GetCertificate / maybe_acme.go)
 bakedroots          # Embedded Let's Encrypt CA x509 fallback roots (trust guard)

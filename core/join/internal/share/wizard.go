@@ -6,8 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 const maxWizardNoteRunes = 140
@@ -61,7 +62,7 @@ func (d *WizardDeps) discoverPorts(exclude map[int]bool) []DiscoveredPort {
 // random name, and optional home-page description.
 func RunWizard(o StartOptions, u *ui.UI, deps *WizardDeps) (*WizardResult, error) {
 	if u == nil || !u.IsTerminal() {
-		return nil, link.UsageErrorf("usage: hogman share <name> <target> ['<server link>']\n  (run 'hogman share --help' for more)")
+		return nil, clierr.UsageErrorf("usage: hogman share <name> <target> ['<server link>']\n  (run 'hogman share --help' for more)")
 	}
 
 	res := &WizardResult{
@@ -139,7 +140,7 @@ func promptShareLink(u *ui.UI) (string, error) {
 	for {
 		raw := strings.TrimSpace(u.Ask("  Paste your one-time server setup link (Enter to cancel): "))
 		if raw == "" {
-			return "", link.Errorf("cancelled")
+			return "", clierr.Errorf("cancelled")
 		}
 		parsed, err := link.Parse(raw)
 		if err != nil {
@@ -167,7 +168,7 @@ func promptShareTarget(discovered []DiscoveredPort, u *ui.UI) (rawTarget, sugges
 		for {
 			ans := strings.TrimSpace(u.Ask(fmt.Sprintf("  Choose [1-%d] or type a target directly (Enter to cancel): ", otherIdx)))
 			if ans == "" {
-				return "", "", false, link.Errorf("cancelled")
+				return "", "", false, clierr.Errorf("cancelled")
 			}
 			if idx, err := strconv.Atoi(ans); err == nil && idx >= 1 && idx <= otherIdx {
 				if idx <= len(discovered) {
@@ -189,7 +190,7 @@ func promptShareTarget(discovered []DiscoveredPort, u *ui.UI) (rawTarget, sugges
 	for {
 		ans := strings.TrimSpace(u.Ask("  What to share (port like 8080, LAN URL, or folder like ~/Photos): "))
 		if ans == "" {
-			return "", "", false, link.Errorf("cancelled")
+			return "", "", false, clierr.Errorf("cancelled")
 		}
 		if _, isFolder, perr := ParseTarget(ans); perr == nil {
 			return ans, "", isFolder, nil
@@ -217,7 +218,7 @@ func promptShareName(penZone, suggestion string, u *ui.UI) (name string, private
 			if suggestion != "" {
 				ans = suggestion
 			} else {
-				return "", false, link.Errorf("cancelled")
+				return "", false, clierr.Errorf("cancelled")
 			}
 		}
 		if ans == "private" {

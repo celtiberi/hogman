@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 func TestOwnerFirstKeyTTLAndDefaultUnchanged(t *testing.T) {

@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/term"
 
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 const usage = `registrar: members, invites, devices and names for one Hogman network

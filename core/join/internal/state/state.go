@@ -15,8 +15,8 @@ import (
 	"strings"
 	"sync"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
 )
 
 const (

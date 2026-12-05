@@ -12,11 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/loopbackdns"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/loopbackdns"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 // PenConn describes a locally joined pen reachable through its loopback proxy.
@@ -54,7 +55,7 @@ func (p *PenConn) MemberClient() (*http.Client, error) {
 	if p.Proxy != "" {
 		pu, err := url.Parse(p.Proxy)
 		if err != nil || pu == nil || pu.Host == "" {
-			return nil, link.Errorf("invalid local proxy URL %q", p.Proxy)
+			return nil, clierr.Errorf("invalid local proxy URL %q", p.Proxy)
 		}
 		tr.Proxy = http.ProxyURL(pu)
 		tr.DialContext = loopbackdns.NewDialContext(&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second})
@@ -180,7 +181,7 @@ func ResolvePenConnWithHosted(pens []PenConn, hostedOnly []HostedOnlyPen, want s
 			}
 			if len(hostedMatches) == 1 {
 				z := hostedMatches[0].Zone
-				return nil, link.Errorf("this computer only hosts sites for %s (not joined as a personal device).\n"+
+				return nil, clierr.Errorf("this computer only hosts sites for %s (not joined as a personal device).\n"+
 					"  Each hosted site needs its own one-time command: open https://home.%s → Add a site → On another computer, and paste the command it gives you.",
 					z, z)
 			}
@@ -189,26 +190,26 @@ func ResolvePenConnWithHosted(pens []PenConn, hostedOnly []HostedOnlyPen, want s
 				for i, h := range hostedMatches {
 					zs[i] = h.Zone
 				}
-				return nil, link.Errorf("this computer only hosts sites for %s (not joined as a personal device).\n"+
+				return nil, clierr.Errorf("this computer only hosts sites for %s (not joined as a personal device).\n"+
 					"  Each hosted site needs its own one-time command: open that pen's home page → Add a site → On another computer, and paste the command it gives you.",
 					strings.Join(zs, ", "))
 			}
 			if len(sorted) == 0 {
-				return nil, link.Errorf("this computer isn't joined to %s (no joined pens).\n"+
+				return nil, clierr.Errorf("this computer isn't joined to %s (no joined pens).\n"+
 					"  To host a site on another pen without joining this computer, open that pen's home page → Add a site → On another computer.", query)
 			}
 			zs := make([]string, len(sorted))
 			for i, p := range sorted {
 				zs[i] = p.Zone
 			}
-			return nil, link.Errorf("this computer isn't joined to %s (joined pens: %s).\n"+
+			return nil, clierr.Errorf("this computer isn't joined to %s (joined pens: %s).\n"+
 				"  To host a site on another pen without joining this computer, open that pen's home page → Add a site → On another computer.", query, strings.Join(zs, ", "))
 		default:
 			zs := make([]string, len(matches))
 			for i, p := range matches {
 				zs[i] = p.Zone
 			}
-			return nil, link.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", query, strings.Join(zs, ", "))
+			return nil, clierr.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", query, strings.Join(zs, ", "))
 		}
 	}
 
@@ -223,7 +224,7 @@ func ResolvePenConnWithHosted(pens []PenConn, hostedOnly []HostedOnlyPen, want s
 			}
 			msg += "\n  Hosted-only pens here: " + strings.Join(parts, "; ") + " — each new site needs its own command from that pen's home page."
 		}
-		return nil, link.Errorf("%s", msg)
+		return nil, clierr.Errorf("%s", msg)
 	case 1:
 		return &sorted[0], nil
 	}
@@ -244,11 +245,11 @@ func ResolvePenConnWithHosted(pens []PenConn, hostedOnly []HostedOnlyPen, want s
 		u.Say("Want this site on another pen? Open that pen's home page → Add a site → On another computer, and paste the command it gives you.")
 		ans := strings.TrimSpace(u.Ask(fmt.Sprintf("  Choose a pen [1-%d] (Enter to cancel): ", len(sorted))))
 		if ans == "" {
-			return nil, link.Errorf("cancelled")
+			return nil, clierr.Errorf("cancelled")
 		}
 		idx, err := strconv.Atoi(ans)
 		if err != nil || idx < 1 || idx > len(sorted) {
-			return nil, link.Errorf("cancelled: choose a number between 1 and %d (or pass --pen <name>)", len(sorted))
+			return nil, clierr.Errorf("cancelled: choose a number between 1 and %d (or pass --pen <name>)", len(sorted))
 		}
 		return &sorted[idx-1], nil
 	}
@@ -257,7 +258,7 @@ func ResolvePenConnWithHosted(pens []PenConn, hostedOnly []HostedOnlyPen, want s
 	for i, p := range sorted {
 		zs[i] = p.Zone
 	}
-	return nil, link.Errorf("this computer is on several pens (%s); pick one with --pen <name> or set HOGMAN_PEN", strings.Join(zs, ", "))
+	return nil, clierr.Errorf("this computer is on several pens (%s); pick one with --pen <name> or set HOGMAN_PEN", strings.Join(zs, ", "))
 }
 
 // ResolveZoneFilter resolves an optional --pen / HOGMAN_PEN query against
@@ -305,6 +306,6 @@ func ResolveZoneFilterIn(configBase string, dirs []string, want string, u *ui.UI
 		// Fall back to validated lowercased DNS query so callers print "shares nothing on <q>".
 		return query, nil
 	default:
-		return "", link.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", query, strings.Join(matches, ", "))
+		return "", clierr.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", query, strings.Join(matches, ", "))
 	}
 }

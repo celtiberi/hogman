@@ -105,7 +105,7 @@ Hogman Mobile avoids gVisor entirely:
 1. **Direct kernel TUN:** Wire `tailscale.com/wgengine.NewUserspaceEngine` + `tailscale.com/ipn/ipnlocal.NewLocalBackend` directly onto the OS TUN file descriptor:
    - Android: `tun.CreateUnmonitoredTUNFromFD(tunFD)` from `VpnService.Builder.establish().detachFd()`
    - iOS: sandbox-safe unmonitored `utun` wrapper (`darwinUnmonitoredTUN`, no `AF_ROUTE` raw socket or `SIOCSIFMTU` ioctl) over `NEPacketTunnelProvider`'s utun descriptor
-2. **Compile-time feature stripping (`ts_omit_*`):** Build mobile artifacts with `-tags` sourced from the allowlist-generated `core/join/mobile/build-tags.txt` (derived from `core/mobile-build-tags-allowlist.txt` by `core/join/cmd/gen-build-tags` and verified in CI), omitting gVisor netstack (`ts_omit_netstack`) and unused desktop/server subsystems, enforced with compile-time guards in `core/join/mobile/cabi/` (`peerapi_guard.go`, `bakedroots_guard.go`).
+2. **Compile-time feature stripping (`ts_omit_*`):** Build mobile artifacts with `-tags` sourced from the allowlist-generated `core/join/mobile/build-tags.txt` (derived from `core/mobile-build-tags-allowlist.txt` by `core/join/cmd/gen-build-tags` and verified in CI), omitting gVisor netstack (`ts_omit_netstack`) and unused desktop/server subsystems, enforced via the shared compile-time guards in `core/internal/tsnetguard/` (`peerapi_guard.go`, `bakedroots_guard.go`).
 3. **Go GC tuning:** Inside the mobile tunnel entrypoint, set `debug.SetMemoryLimit(28 << 20)` (28 MiB soft cap) and `debug.SetGCPercent(25)` on iOS so garbage collection stays ahead of Jetsam.
 4. **Verification gate:** Measure steady-state and active HTTPS transfer RSS on Android Emulator and macOS/iOS harnesses during Stage 2 before moving to App Store packaging, targeting **≤ 25 MB steady-state RSS**.
 
@@ -124,7 +124,7 @@ mobile/
 docs/mobile.md                            # This specification
 ```
 
-Placing the Go mobile package at `core/join/mobile/` lets it import `hogman/join/internal/{link,penapi,peerstatus}` directly with a single `go.mod` and a single pinned `tailscale.com` version — zero duplicate link parsing, invite redemption, or peer-status logic.
+Placing the Go mobile package at `core/join/mobile/` inside the unified `github.com/celtiberi/hogman/core` module lets it import `github.com/celtiberi/hogman/core/join/internal/{link,penapi,peerstatus}` and `github.com/celtiberi/hogman/core/internal/*` directly with a single `core/go.mod` and a single pinned `tailscale.com` version — zero duplicate link parsing, invite redemption, or peer-status logic.
 
 ### Why C-ABI (`c-shared` / `c-archive`) Instead of `gomobile`
 The boundary between Swift/Kotlin and Go is small (10 coarse-grained JSON/callback calls). Using Go's built-in `-buildmode=c-shared` (Android) and `-buildmode=c-archive` (iOS):
@@ -176,7 +176,7 @@ A cloned WireGuard/Tailscale node private key gives two phones the same device i
 ### 2. Fragments, Logging, and Crash Reports
 - **Fragments never leave the device:** Invite, device, and pen-code secrets (`#i=`, `#d=`, `#c=`, `#t=`, `#k=`) stay strictly in the URL fragment, never in query parameters, server logs, crash reports, or OS logs.
 - **No custom URL scheme for secrets:** Custom URL schemes (`hogman://...`) are unverified and can be claimed by any installed app on iOS or Android. Secrets are **never** carried over a custom URL scheme — only via verified Universal Links / App Links, QR scan, or explicit Paste. If a custom scheme is ever added later (e.g. `hogman://open`), it must never accept or carry join secrets.
-- **No telemetry or stray logs:** `core/join/mobile` calls `envknob.SetNoLogsNoSupport()` at init (matching desktop `nologs.go`), suppresses `Logf`/`UserLogf` by default, and ships **zero** third-party crash or analytics SDKs. Join links and tokens are kept out of error strings and stack frames so OS crash logs never capture them.
+- **No telemetry or stray logs:** `core/join/mobile` imports `core/internal/tsnetguard` (which calls `envknob.SetNoLogsNoSupport()` at init alongside desktop and registrar), suppresses `Logf`/`UserLogf` by default, and ships **zero** third-party crash or analytics SDKs. Join links and tokens are kept out of error strings and stack frames so OS crash logs never capture them.
 - **One-time `authkey` cleanup:** Just like desktop, the encrypted pending `authkey` is deleted immediately once Headscale enrollment succeeds (`Up` completes).
 - **No background clipboard snooping:** The app never reads the system clipboard automatically; pasting a link requires an explicit user tap on **Paste**.
 - **Removal / revocation handling:** If Headscale returns `NeedsLogin` after enrollment, the tunnel stops cleanly and marks the pen as removed so the user sees a clear "This device was removed from `<pen>`" state rather than retrying forever.

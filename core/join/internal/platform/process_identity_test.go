@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
 )
 
 func TestPIDIdentityHelper(t *testing.T) {

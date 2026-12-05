@@ -38,10 +38,11 @@ import (
 	"tailscale.com/wgengine"
 	"tailscale.com/wgengine/router"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/peerstatus"
-	"hogman/join/internal/penapi"
+	_ "github.com/celtiberi/hogman/core/internal/tsnetguard"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/peerstatus"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
 )
 
 const (

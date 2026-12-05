@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/ratelimit"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/ratelimit"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 const (

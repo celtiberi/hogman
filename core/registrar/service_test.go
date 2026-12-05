@@ -23,11 +23,11 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"hogman/registrar/internal/api"
-	"hogman/registrar/internal/dns"
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/registrar"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/api"
+	"github.com/celtiberi/hogman/core/registrar/internal/dns"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 type fakeHeadscale struct {
