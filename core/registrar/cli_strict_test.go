@@ -37,7 +37,7 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	return out, runErr
 }
 
-// TestCLIStrictFlagsAndArgsI75 ensures every registrar CLI subcommand rejects
+// TestCLIStrictFlagsAndArgs ensures every registrar CLI subcommand rejects
 // unknown flags, missing flag values, and unexpected extra positional arguments
 // with KindInvalid (non-zero exit) instead of silently ignoring them.
 func TestCLIStrictFlagsAndArgs(t *testing.T) {
@@ -129,7 +129,7 @@ func TestCLIStrictFlagsAndArgs(t *testing.T) {
 	}
 }
 
-// TestCLIDeviceKeysJSONI75 verifies `registrar device keys --json` reports only
+// TestCLIDeviceKeysJSON verifies `registrar device keys --json` reports only
 // metadata (no key secrets) and reflects `--replace-open` revoking older open keys.
 func TestCLIDeviceKeysJSON(t *testing.T) {
 	e := newTestEnv(t)

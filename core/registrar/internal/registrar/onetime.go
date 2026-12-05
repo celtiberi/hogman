@@ -271,7 +271,7 @@ func (s *Service) redeemShortCode(ctx context.Context, rawToken, handle, purpose
 		if strings.TrimSpace(handle) == "" {
 			return nil, badCode("handle_required", "choose a handle to join this pen")
 		}
-		return s.redeemPenCode(ctx, PenCodeTokenPrefix+canonical, handle)
+		return s.redeemPenCodeByHash(ctx, pcHash, handle)
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}

@@ -79,15 +79,6 @@ func (s *Service) allocatePrivateLabelLocked() (string, error) {
 	if gen == nil {
 		gen = generatePrivateLabel
 	}
-	all, err := s.st.Names()
-	if err != nil {
-		return "", err
-	}
-	used := make(map[string]struct{}, len(all))
-	for _, x := range all {
-		used[x.Name] = struct{}{}
-		used[topLabel(x.Name)] = struct{}{}
-	}
 	for attempt := 0; attempt < maxPrivateLabelAttempts; attempt++ {
 		cand, err := gen()
 		if err != nil {
@@ -97,7 +88,11 @@ func (s *Service) allocatePrivateLabelLocked() (string, error) {
 		if err != nil || topLabel(name) != name {
 			continue
 		}
-		if _, exists := used[name]; exists {
+		existing, err := s.st.NamesUnder(name)
+		if err != nil {
+			return "", err
+		}
+		if len(existing) > 0 {
 			continue
 		}
 		return name, nil
@@ -144,13 +139,13 @@ func (s *Service) ServerClaimPrivate(a Actor, d *store.Device, note *string) (st
 	if d == nil || d.Kind != "server" {
 		return "", forbidden("server devices only")
 	}
-	all, err := s.st.Names()
+	devNames, err := s.st.NamesByDevice(d.ID)
 	if err != nil {
 		return "", err
 	}
 	var owned []*store.Name
-	for _, n := range all {
-		if n.RetiredAt == nil && n.MemberID == d.MemberID && n.DeviceID != nil && *n.DeviceID == d.ID {
+	for _, n := range devNames {
+		if n.RetiredAt == nil && n.MemberID == d.MemberID {
 			owned = append(owned, n)
 		}
 	}
@@ -239,12 +234,12 @@ func (s *Service) claimLocked(a Actor, handle, rawName string, deviceID int64, r
 		// If claiming an unclaimed top-level name, refuse if another member (or a
 		// retired record) already owns a subdomain under it.
 		if existing == nil && topLabel(name) == name {
-			all, err := s.st.Names()
+			under, err := s.st.NamesUnder(name)
 			if err != nil {
 				return "", err
 			}
-			for _, x := range all {
-				if !strings.HasSuffix(x.Name, "."+name) {
+			for _, x := range under {
+				if x.Name == name {
 					continue
 				}
 				if x.RetiredAt != nil {
@@ -348,15 +343,12 @@ func (s *Service) serverOwnsName(d *store.Device, rawName string) error {
 	if err != nil {
 		return err
 	}
-	all, err := s.st.Names()
+	under, err := s.st.NamesUnder(name)
 	if err != nil {
 		return err
 	}
 	found := false
-	for _, x := range all {
-		if x.Name != name && !strings.HasSuffix(x.Name, "."+name) {
-			continue
-		}
+	for _, x := range under {
 		if x.MemberID != d.MemberID || x.RetiredAt != nil || x.DeviceID == nil || *x.DeviceID != d.ID {
 			return forbidden("%s does not point at this server", x.Name)
 		}
@@ -480,21 +472,19 @@ func (s *Service) releaseLocked(a Actor, rawName string) error {
 	if err := canReleaseRow(n); err != nil {
 		return err
 	}
-	all, err := s.st.Names()
+	under, err := s.st.NamesUnder(name)
 	if err != nil {
 		return err
 	}
 	var toRelease []*store.Name
-	for _, x := range all {
+	for _, x := range under {
 		if x.RetiredAt != nil {
 			continue
 		}
-		if x.Name == name || strings.HasSuffix(x.Name, "."+name) {
-			if err := canReleaseRow(x); err != nil {
-				return err
-			}
-			toRelease = append(toRelease, x)
+		if err := canReleaseRow(x); err != nil {
+			return err
 		}
+		toRelease = append(toRelease, x)
 	}
 	return s.st.ReleaseNamesAudited(toRelease, &store.AuditRecord{
 		Actor:  a.String(),
