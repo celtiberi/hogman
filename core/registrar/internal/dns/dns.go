@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -32,13 +33,15 @@ type NameLookup interface {
 // Server answers authoritative DNS queries for a pen's zone directly from
 // NameLookup and config, refusing queries for any name outside the zone.
 type Server struct {
-	lookup    NameLookup
-	zoneFQDN  string
-	zoneName  dnsmessage.Name
-	nsName    dnsmessage.Name
-	ownerName dnsmessage.Name
-	coreV4    netip.Addr
-	serial    uint32
+	lookup         NameLookup
+	zoneFQDN       string
+	zoneName       dnsmessage.Name
+	nsName         dnsmessage.Name
+	ownerName      dnsmessage.Name
+	coreV4         netip.Addr
+	serial         uint32
+	stopped        atomic.Bool
+	listenerFailed atomic.Bool
 }
 
 // NewServer builds an authoritative IPv4-only DNS handler for zone using coreV4
@@ -96,8 +99,11 @@ func (d *Server) Start(ctx context.Context, addr string) error {
 // Serve handles DNS over already-bound UDP PacketConns (IPv4 and optional IPv6)
 // and a TCP Listener until ctx cancels.
 func (d *Server) Serve(ctx context.Context, udpConns []net.PacketConn, tcpLn net.Listener) {
+	d.stopped.Store(false)
+	d.listenerFailed.Store(false)
 	go func() {
 		<-ctx.Done()
+		d.stopped.Store(true)
 		for _, c := range udpConns {
 			_ = c.Close()
 		}
@@ -113,9 +119,12 @@ func (d *Server) Serve(ctx context.Context, udpConns []net.PacketConn, tcpLn net
 	}
 }
 
-// SelfCheck builds a wire-format A query for home.<zone> and verifies HandlePacket
-// answers with coreV4.
+// SelfCheck verifies DNS listeners have not exited unexpectedly, builds a
+// wire-format A query for home.<zone>, and verifies HandlePacket answers coreV4.
 func (d *Server) SelfCheck() error {
+	if d.listenerFailed.Load() {
+		return errors.New("dns listener exited unexpectedly")
+	}
 	qname, err := dnsmessage.NewName("home." + d.zoneFQDN)
 	if err != nil {
 		return err
@@ -164,6 +173,9 @@ func (d *Server) serveUDP(conn net.PacketConn) {
 	for {
 		n, peer, err := conn.ReadFrom(buf)
 		if err != nil {
+			if !d.stopped.Load() {
+				d.listenerFailed.Store(true)
+			}
 			return
 		}
 		if resp, ok := d.HandlePacket(buf[:n], false); ok {
@@ -177,6 +189,9 @@ func (d *Server) serveTCP(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
+			if !d.stopped.Load() {
+				d.listenerFailed.Store(true)
+			}
 			return
 		}
 		select {

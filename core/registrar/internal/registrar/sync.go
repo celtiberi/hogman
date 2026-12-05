@@ -671,6 +671,11 @@ func (s *Service) enrollNewNode(
 		IPv4:       v4,
 		IPv6:       v6,
 	}
+	if !nodeMatchesBinding(m, d, &n) {
+		s.deleteStray(ctx, n, nil, "node tags or user do not match device key binding")
+		_ = s.st.RevokeDeviceKey(k.ID)
+		return nil
+	}
 	maxDevices := s.cfg.MaxDevices
 	ownerFloor := 0
 	if k.BypassCap {

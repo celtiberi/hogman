@@ -282,20 +282,8 @@ func (s *Service) claimLocked(a Actor, handle, rawName string, deviceID int64, r
 		if d.Kind != "server" {
 			return "", bad("device %d is a personal device; names point at servers (personal devices accept no connections)", deviceID)
 		}
-		if existing != nil && existing.MemberID != m.ID && topLabel(name) == name {
-			all, err := s.st.Names()
-			if err != nil {
-				return "", err
-			}
-			for _, x := range all {
-				if strings.HasSuffix(x.Name, "."+name) && x.MemberID != m.ID && x.RetiredAt == nil {
-					if err := s.st.DeleteName(x.Name); err != nil {
-						return "", err
-					}
-				}
-			}
-		}
 	}
+	deleteOtherSubdomains := !allocatePrivate && existing != nil && existing.MemberID != m.ID && topLabel(name) == name
 	note := ""
 	if rawNote != nil {
 		note = validatedNote
@@ -308,7 +296,7 @@ func (s *Service) claimLocked(a Actor, handle, rawName string, deviceID int64, r
 		detail += " private=true"
 	}
 	fqdn := name + "." + s.cfg.Zone
-	if err := s.st.UpsertNameWithPrivateAudited(name, m.ID, &d.ID, note, isPrivate, &store.AuditRecord{
+	if err := s.st.TakeoverAndUpsertNameAudited(name, m.ID, &d.ID, note, isPrivate, deleteOtherSubdomains, &store.AuditRecord{
 		Actor:  a.String(),
 		Action: "name.claim",
 		Target: fqdn,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -74,8 +75,10 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 		trustedProxies = DefaultTrustedProxyCIDRs()
 	}
 
-	totalLim := ratelimit.NewWindow[string](opts.RedeemTotalLimit, opts.RedeemTotalWindow, ratelimit.DefaultMaxKeys)
-	failLim := ratelimit.NewWindow[string](opts.PenCodeFailLimit, opts.PenCodeFailWindow, ratelimit.DefaultMaxKeys)
+	totalLim := ratelimit.NewWindow[string](opts.RedeemTotalLimit, opts.RedeemTotalWindow, 4096)
+	totalLim48 := ratelimit.NewWindow[string](max(opts.RedeemTotalLimit*2, 60), opts.RedeemTotalWindow, 4096)
+	failLim := ratelimit.NewWindow[string](opts.PenCodeFailLimit, opts.PenCodeFailWindow, 8192)
+	failLim48 := ratelimit.NewWindow[string](max(opts.PenCodeFailLimit*3, 15), opts.PenCodeFailWindow, 8192)
 	penWideAlertLim := ratelimit.NewWindow[string](opts.PenWideAlertLimit, opts.PenWideAlertWindow, 1)
 
 	mux := http.NewServeMux()
@@ -85,7 +88,9 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 			return
 		}
 		now := s.Clock()
-		ipKey := ratelimit.Key(clientIPFromTrustedProxies(r, trustedProxies))
+		rawIP := clientIPFromTrustedProxies(r, trustedProxies)
+		ipKey := ratelimit.Key(rawIP)
+		ipKey48 := ratelimit.CoarseIPv6Key(rawIP)
 		if ok, retry := totalLim.Allow(ipKey, now); !ok {
 			writeError(logger, w, &apiError{
 				status:     http.StatusTooManyRequests,
@@ -93,6 +98,16 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 				retryAfter: retry,
 			})
 			return
+		}
+		if ipKey48 != "" {
+			if ok, retry := totalLim48.Allow(ipKey48, now); !ok {
+				writeError(logger, w, &apiError{
+					status:     http.StatusTooManyRequests,
+					msg:        "too many requests; try again shortly",
+					retryAfter: retry,
+				})
+				return
+			}
 		}
 		var in struct {
 			Token   string `json:"token"`
@@ -110,11 +125,24 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 			})
 			return
 		}
+		if ipKey48 != "" {
+			if ok, retry := failLim48.Check(ipKey48, now); !ok {
+				writeError(logger, w, &apiError{
+					status:     http.StatusTooManyRequests,
+					msg:        "too many failed attempts; try again shortly",
+					retryAfter: retry,
+				})
+				return
+			}
+		}
 		enr, err := s.RedeemWithPurpose(r.Context(), in.Token, strings.ToLower(strings.TrimSpace(in.Handle)), in.Purpose)
 		if err != nil {
 			var de *registrar.Error
 			if errors.As(err, &de) && de.InvalidToken {
 				failLim.Record(ipKey, now)
+				if ipKey48 != "" {
+					failLim48.Record(ipKey48, now)
+				}
 				if ok, _ := penWideAlertLim.Allow("pen", now); !ok {
 					s.RecordPenCodeBruteForceAlert(fmt.Sprintf("%d/%s", opts.PenWideAlertLimit, opts.PenWideAlertWindow))
 				}
@@ -625,6 +653,10 @@ func (a *meshAPI) handleCreateInvite(w http.ResponseWriter, r *http.Request, c c
 		TTLHours float64 `json:"ttl_hours"`
 	}
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if math.IsNaN(in.TTLHours) || math.IsInf(in.TTLHours, 0) || in.TTLHours < 0 || in.TTLHours > 24*365 {
+		writeError(a.logger, w, httpBad("ttl_hours must be between 0 and 8760"))
 		return
 	}
 	inv, err := a.svc.MintInvite(c.actor(), in.Role, in.Note, time.Duration(in.TTLHours*float64(time.Hour)))

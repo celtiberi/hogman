@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"hogman/registrar/internal/headscale"
@@ -32,11 +34,11 @@ func (s *Service) AddMember(ctx context.Context, a Actor, handle, role string) (
 	if a.CLI {
 		maxMembers = 0 // operator CLI override (D-16)
 	}
-	if unlock, lockErr := s.st.LockMemberFile(); lockErr == nil {
-		defer unlock()
-	} else {
-		s.loggerOrDefault().Warn("member advisory lock failed", "err", lockErr)
+	unlock, lockErr := s.st.LockMemberFile()
+	if lockErr != nil {
+		return nil, fmt.Errorf("lock member file: %w", lockErr)
 	}
+	defer unlock()
 	audit := &store.AuditRecord{
 		Actor:  a.String(),
 		Action: "member.add",
@@ -182,8 +184,10 @@ func (s *Service) revokeOpenKeys(ctx context.Context, memberID int64, action str
 	}
 	count := 0
 	for _, k := range keys {
-		if err := s.hs.ExpireKey(ctx, k.HSKeyID); err != nil {
-			logger.Warn("expire headscale device key failed", "action", action, "hs_key_id", k.HSKeyID, "err", err)
+		if !strings.HasPrefix(k.HSKeyID, pendingCodeHSKeyPrefix) {
+			if err := s.hs.ExpireKey(ctx, k.HSKeyID); err != nil && !headscale.IsNotFound(err) && !headscale.IsAlreadyExpired(err) {
+				logger.Warn("expire headscale device key failed", "action", action, "hs_key_id", k.HSKeyID, "err", err)
+			}
 		}
 		if err := s.st.RevokeDeviceKey(k.ID); err != nil {
 			logger.Warn("revoke device key failed", "action", action, "key_id", k.ID, "err", err)
@@ -194,10 +198,23 @@ func (s *Service) revokeOpenKeys(ctx context.Context, memberID int64, action str
 	return count
 }
 
+const maxReasonRunes = 256
+
+func validateReason(raw string) (string, error) {
+	clean := sanitizeNameNoteText(raw)
+	if len([]rune(clean)) > maxReasonRunes {
+		return "", bad("reason must be %d characters or fewer", maxReasonRunes)
+	}
+	return clean, nil
+}
+
 func (s *Service) Suspend(ctx context.Context, a Actor, handle, reason string) error {
+	cleanReason, err := validateReason(reason)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var err error
 	if a, err = s.refreshActorLocked(a); err != nil {
 		return err
 	}
@@ -215,7 +232,7 @@ func (s *Service) Suspend(ctx context.Context, a Actor, handle, reason string) e
 		Actor:  a.String(),
 		Action: "member.suspend",
 		Target: handle,
-		Detail: reason,
+		Detail: cleanReason,
 	}); err != nil {
 		if errors.Is(err, store.ErrMemberAlreadyRemoved) {
 			return conflict("member has already been removed")
@@ -267,9 +284,12 @@ type KickReport struct {
 // Kick ends a membership. Order matters: mark removed and drop from policy
 // first (instant cut-off), then delete their devices from the mesh.
 func (s *Service) Kick(ctx context.Context, a Actor, handle, reason string) (*KickReport, error) {
+	cleanReason, err := validateReason(reason)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var err error
 	if a, err = s.refreshActorLocked(a); err != nil {
 		return nil, err
 	}
@@ -283,14 +303,11 @@ func (s *Service) Kick(ctx context.Context, a Actor, handle, reason string) (*Ki
 	if m.Status == "removed" {
 		return nil, conflict("%s has already been removed", handle)
 	}
-	return s.kickMemberLocked(ctx, a, m, reason)
+	return s.kickMemberLocked(ctx, a, m, cleanReason)
 }
 
 func (s *Service) kickMemberLocked(ctx context.Context, a Actor, m *store.Member, reason string) (*KickReport, error) {
-	handle := m.Handle
 	logger := s.loggerOrDefault()
-	rep := &KickReport{}
-
 	// 1. From now on the registrar refuses them everything (and auto-closes any open pen code).
 	if err := s.st.SetMemberStatus(m.ID, "removed"); err != nil {
 		if errors.Is(err, store.ErrMemberAlreadyRemoved) {
@@ -301,8 +318,56 @@ func (s *Service) kickMemberLocked(ctx context.Context, a Actor, m *store.Member
 	s.clearActivePenCode()
 	// 2. Cut them out of the access policy straight away.
 	if err := s.applyPolicy(ctx); err != nil {
-		logger.Warn("kick policy push failed", "handle", handle, "err", err)
+		logger.Warn("kick policy push failed", "handle", m.Handle, "err", err)
 	}
+	return s.finishKickCleanupLocked(ctx, a, m, reason), nil
+}
+
+// kickMembersBatchLocked marks all target members removed in SQLite, pushes
+// ONE Headscale ACL policy update to immediately cut off every target at once,
+// and then performs per-member key/node/user/name cleanup and audit logging.
+func (s *Service) kickMembersBatchLocked(ctx context.Context, a Actor, targets []*store.Member, reason string) ([]string, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	logger := s.loggerOrDefault()
+	marked := make([]*store.Member, 0, len(targets))
+	for _, m := range targets {
+		if err := s.st.SetMemberStatus(m.ID, "removed"); err != nil {
+			if errors.Is(err, store.ErrMemberAlreadyRemoved) {
+				continue
+			}
+			// Push policy for anyone already marked removed before returning error.
+			if len(marked) > 0 {
+				s.clearActivePenCode()
+				if perr := s.applyPolicy(ctx); perr != nil {
+					logger.Warn("batch kick partial policy push failed", "err", perr)
+				}
+			}
+			return nil, err
+		}
+		marked = append(marked, m)
+	}
+	if len(marked) == 0 {
+		return nil, nil
+	}
+	s.clearActivePenCode()
+	if err := s.applyPolicy(ctx); err != nil {
+		logger.Warn("batch kick policy push failed", "count", len(marked), "err", err)
+	}
+	removed := make([]string, 0, len(marked))
+	for _, m := range marked {
+		s.finishKickCleanupLocked(ctx, a, m, reason)
+		removed = append(removed, m.Handle)
+	}
+	return removed, nil
+}
+
+func (s *Service) finishKickCleanupLocked(ctx context.Context, a Actor, m *store.Member, reason string) *KickReport {
+	handle := m.Handle
+	logger := s.loggerOrDefault()
+	rep := &KickReport{}
+
 	// 3. Unused device keys and invites they minted.
 	rep.Keys = s.revokeOpenKeys(ctx, m.ID, "kick "+handle)
 	n, err := s.st.RevokeOpenInvitesBy(m.ID)
@@ -348,5 +413,5 @@ func (s *Service) kickMemberLocked(ctx context.Context, a Actor, m *store.Member
 		detail = append(detail, []byte(" reason: "+reason)...)
 	}
 	s.st.Audit(a.String(), "member.kick", handle, string(detail))
-	return rep, nil
+	return rep
 }

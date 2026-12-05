@@ -432,7 +432,19 @@ func writeError(logger *slog.Logger, w http.ResponseWriter, err error) {
 		if ce.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(ce.RetryAfter))
 		}
-		writeJSON(w, ce.Status, map[string]string{"error": ce.Msg})
+		status := ce.Status
+		msg := ce.Msg
+		if status < 400 || status >= 500 {
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Error("challenge DNS error", "status", status, "err", ce.Msg)
+			if status < 500 || status > 599 {
+				status = http.StatusServiceUnavailable
+			}
+			msg = "challenge DNS unavailable"
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	if logger == nil {

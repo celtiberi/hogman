@@ -153,20 +153,30 @@ func (s *Service) issueDeviceKeyInternal(ctx context.Context, a Actor, handle, k
 		if err != nil {
 			return nil, err
 		}
-		var personalOpen []*store.DeviceKey
+		var pendingOpen, hsOpen []*store.DeviceKey
 		for _, k := range openKeys {
-			if k.Kind == "personal" {
-				personalOpen = append(personalOpen, k)
-			}
-		}
-		// Expire every open personal key in Headscale BEFORE marking revoked_at
-		// in SQLite, then run one more Sync() so a device that enrolled in the
-		// tiny window right before ExpireKey is properly enrolled and triggers
-		// HasJoined instead of being deleted as a stray.
-		for _, k := range personalOpen {
-			if strings.HasPrefix(k.HSKeyID, pendingCodeHSKeyPrefix) {
+			if k.Kind != "personal" {
 				continue
 			}
+			if strings.HasPrefix(k.HSKeyID, pendingCodeHSKeyPrefix) {
+				pendingOpen = append(pendingOpen, k)
+			} else {
+				hsOpen = append(hsOpen, k)
+			}
+		}
+		// Revoke unredeemed pending short-code rows BEFORE unlocking s.mu so a
+		// concurrent POST /hogman/v1/redeem cannot redeem them during Sync.
+		for _, k := range pendingOpen {
+			if err := s.st.RevokeDeviceKey(k.ID); err != nil {
+				return nil, fmt.Errorf("revoke open pending device key %d: %w", k.ID, err)
+			}
+			revokedCount++
+		}
+		// Expire every live Headscale pre-auth key BEFORE marking revoked_at in
+		// SQLite, then run one more Sync() so a device that enrolled in the tiny
+		// window right before ExpireKey is properly enrolled and triggers
+		// HasJoined instead of being deleted as a stray.
+		for _, k := range hsOpen {
 			if err := s.hs.ExpireKey(ctx, k.HSKeyID); err != nil && !headscale.IsNotFound(err) && !headscale.IsAlreadyExpired(err) {
 				s.mu.Unlock()
 				locked = false
@@ -177,7 +187,7 @@ func (s *Service) issueDeviceKeyInternal(ctx context.Context, a Actor, handle, k
 				return nil, fmt.Errorf("expire open device key %s: %w", k.HSKeyID, err)
 			}
 		}
-		if len(personalOpen) > 0 {
+		if len(hsOpen) > 0 {
 			s.mu.Unlock()
 			locked = false
 			if err := s.Sync(ctx); err != nil {
@@ -202,7 +212,7 @@ func (s *Service) issueDeviceKeyInternal(ctx context.Context, a Actor, handle, k
 			if joined {
 				return nil, forbidden("%s has already joined a device, and there is no account recovery: invite them again as a new member", handle)
 			}
-			for _, k := range personalOpen {
+			for _, k := range hsOpen {
 				if err := s.st.RevokeDeviceKey(k.ID); err != nil {
 					return nil, fmt.Errorf("revoke open device key %d: %w", k.ID, err)
 				}
@@ -323,12 +333,10 @@ func (s *Service) issueKeyCapped(ctx context.Context, m *store.Member, kind stri
 }
 
 // ListOpenDeviceKeys returns metadata-only views of the calling member's own
-// unused, unrevoked, unexpired device keys.
+// unused, unrevoked, unexpired device keys without blocking on Headscale RPCs.
 func (s *Service) ListOpenDeviceKeys(a Actor) ([]PendingDeviceKey, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var err error
-	if a, err = s.refreshActorLocked(a); err != nil {
+	if a, err = s.refreshActorReadOnly(a); err != nil {
 		return nil, err
 	}
 	if a.CLI || a.Member == nil {
@@ -355,10 +363,8 @@ func (s *Service) ListOpenDeviceKeys(a Actor) ([]PendingDeviceKey, error) {
 // Owners see all open keys across the pen; non-owner admins see their own keys
 // and plain members' keys (matching CancelDeviceKey authorization).
 func (s *Service) ListAdminOpenDeviceKeys(a Actor) ([]PendingDeviceKey, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var err error
-	if a, err = s.refreshActorLocked(a); err != nil {
+	if a, err = s.refreshActorReadOnly(a); err != nil {
 		return nil, err
 	}
 	if !a.IsAdmin() {

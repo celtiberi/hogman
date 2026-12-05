@@ -372,13 +372,12 @@ func (s *Service) ExpirePenCodes() {
 	}
 }
 
-// PenCodeStatus returns the current pen code state for an admin/owner.
+// PenCodeStatus returns the current pen code state for an admin/owner without
+// blocking behind in-flight Headscale RPCs.
 func (s *Service) PenCodeStatus(a Actor) (*PenCodeView, error) {
 	s.ExpirePenCodes()
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var err error
-	if a, err = s.refreshActorLocked(a); err != nil {
+	if a, err = s.refreshActorReadOnly(a); err != nil {
 		return nil, err
 	}
 	if !a.IsAdmin() {
@@ -536,19 +535,19 @@ func (s *Service) RevokePenCodeMembers(ctx context.Context, a Actor, penCodeID i
 		Skipped:   []string{},
 	}
 	reason := fmt.Sprintf("pen_code#%d leak containment", penCodeID)
+	targets := make([]*store.Member, 0, len(members))
 	for _, m := range members {
 		if m.Role == "admin" || m.Role == "owner" || a.Is(m) {
 			rep.Skipped = append(rep.Skipped, m.Handle)
 			continue
 		}
-		if _, kerr := s.kickMemberLocked(ctx, a, m, reason); kerr != nil {
-			if errors.Is(kerr, store.ErrMemberAlreadyRemoved) {
-				continue
-			}
-			return rep, kerr
-		}
-		rep.Removed = append(rep.Removed, m.Handle)
+		targets = append(targets, m)
 	}
+	removed, kerr := s.kickMembersBatchLocked(ctx, a, targets, reason)
+	if kerr != nil {
+		return rep, kerr
+	}
+	rep.Removed = append(rep.Removed, removed...)
 	if rep.Closed || len(rep.Removed) > 0 {
 		s.st.Audit(a.String(), "pen_code.revoke_members", fmt.Sprintf("pen_code#%d", penCodeID),
 			fmt.Sprintf("removed=%d skipped=%d", len(rep.Removed), len(rep.Skipped)))
@@ -636,11 +635,11 @@ func (s *Service) redeemPenCode(ctx context.Context, rawToken, handle string) (*
 	}
 
 	logger := s.loggerOrDefault()
-	if unlock, lockErr := s.st.LockMemberFile(); lockErr == nil {
-		defer unlock()
-	} else {
-		logger.Warn("member advisory lock failed", "err", lockErr)
+	unlock, lockErr := s.st.LockMemberFile()
+	if lockErr != nil {
+		return nil, fmt.Errorf("lock member file: %w", lockErr)
 	}
+	defer unlock()
 
 	m, err := s.createMemberWithPenCode(ctx, handle, "member", pc.CreatedBy, &pc.ID, s.cfg.MaxMembers, nil)
 	if err != nil {

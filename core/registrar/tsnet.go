@@ -74,6 +74,7 @@ func (e *embeddedMesh) StartPortal(ctx context.Context) error {
 	go func() {
 		logger.Info("tsnet: portal + API listening", "url", "https://home."+e.zone+":443", "dir", e.portalDir)
 		if err := e.portal.Serve(tlsLn); err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+			e.ready.Store(false)
 			logger.Error("tsnet portal serve error", "err", err)
 		}
 	}()

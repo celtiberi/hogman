@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -25,6 +28,11 @@ type startScriptHandler struct {
 	bundleDir        string
 	expectedOwnerUID uint32
 	logger           *slog.Logger
+	now              func() time.Time
+
+	mu           sync.Mutex
+	lastState    string
+	lastErrLogAt time.Time
 }
 
 func newStartScriptHandler(publicHost, joinPageDir, bundleDir string, expectedOwnerUID uint32, logger *slog.Logger) *startScriptHandler {
@@ -37,16 +45,63 @@ func newStartScriptHandler(publicHost, joinPageDir, bundleDir string, expectedOw
 		bundleDir:        strings.TrimSpace(bundleDir),
 		expectedOwnerUID: expectedOwnerUID,
 		logger:           logger,
+		now:              time.Now,
+	}
+}
+
+func (h *startScriptHandler) noteHealthy(ver string) {
+	state := "ok:" + ver
+	h.mu.Lock()
+	changed := h.lastState != state
+	h.lastState = state
+	h.lastErrLogAt = time.Time{}
+	h.mu.Unlock()
+	if changed {
+		h.logger.Info("start-script: serving web bundle", "version", ver, "bundle_dir", h.bundleDir)
+	}
+}
+
+func (h *startScriptHandler) noteFallback(filename string, err error) {
+	if errors.Is(err, errPortalBundleDeactivated) {
+		h.mu.Lock()
+		changed := h.lastState != "deactivated"
+		h.lastState = "deactivated"
+		h.lastErrLogAt = time.Time{}
+		h.mu.Unlock()
+		if changed {
+			h.logger.Info("start-script: web bundle deactivated; serving rootfs join-page",
+				"bundle_dir", h.bundleDir, "fallback_dir", h.joinPageDir)
+		}
+		return
+	}
+	now := h.now()
+	state := "err:" + filename + ":" + err.Error()
+	h.mu.Lock()
+	shouldLog := h.lastState != state || h.lastErrLogAt.IsZero() || now.Sub(h.lastErrLogAt) >= bundleFallbackLogRepeat
+	h.lastState = state
+	if shouldLog {
+		h.lastErrLogAt = now
+	}
+	h.mu.Unlock()
+	if shouldLog {
+		h.logger.Error("start-script: ALERT web bundle unavailable or invalid; falling back to rootfs join-page",
+			"file", filename, "bundle_dir", h.bundleDir, "fallback_dir", h.joinPageDir, "err", err)
 	}
 }
 
 func (h *startScriptHandler) readScript(filename string) ([]byte, error) {
 	if h.bundleDir != "" {
-		if _, root, err := openPortalBundleRoot(h.bundleDir, h.expectedOwnerUID); err == nil {
+		ver, root, err := openPortalBundleRoot(h.bundleDir, h.expectedOwnerUID)
+		if err == nil {
 			defer root.Close()
-			if data, rerr := readRootRegularFile(root, filename, h.expectedOwnerUID, true); rerr == nil {
+			data, rerr := readRootRegularFile(root, filename, h.expectedOwnerUID, true)
+			if rerr == nil {
+				h.noteHealthy(ver)
 				return data, nil
 			}
+			h.noteFallback(filename, rerr)
+		} else {
+			h.noteFallback(filename, err)
 		}
 	}
 	if h.joinPageDir == "" {
@@ -84,6 +139,21 @@ func readRootRegularFile(root *os.Root, filename string, expectedOwnerUID uint32
 		return nil, err
 	}
 	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !stat.Mode().IsRegular() || !os.SameFile(fi, stat) {
+		return nil, fmt.Errorf("script %q changed during open", filename)
+	}
+	if stat.Size() > maxStartBytes {
+		return nil, fmt.Errorf("script %q exceeds %d bytes", filename, maxStartBytes)
+	}
+	if checkOwner {
+		if err := checkPortalBundleOwnerAndMode(stat, filename, expectedOwnerUID); err != nil {
+			return nil, err
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStartBytes+1))
 	if err != nil {
 		return nil, err

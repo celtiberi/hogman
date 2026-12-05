@@ -74,6 +74,13 @@ func (s *Store) UpsertNameWithPrivate(name string, memberID int64, deviceID *int
 }
 
 func (s *Store) UpsertNameWithPrivateAudited(name string, memberID int64, deviceID *int64, note string, private bool, audit *AuditRecord) error {
+	return s.TakeoverAndUpsertNameAudited(name, memberID, deviceID, note, private, false, audit)
+}
+
+// TakeoverAndUpsertNameAudited atomically inserts or updates name (optionally
+// deleting active non-retired subdomains owned by other members during an owner
+// top-level takeover) and writes the audit record in one BEGIN IMMEDIATE tx.
+func (s *Store) TakeoverAndUpsertNameAudited(name string, memberID int64, deviceID *int64, note string, private, deleteOtherSubdomains bool, audit *AuditRecord) error {
 	priv := 0
 	if private {
 		priv = 1
@@ -81,6 +88,12 @@ func (s *Store) UpsertNameWithPrivateAudited(name string, memberID int64, device
 	return withImmediateTx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()
 		ts := s.unixNow()
+		if deleteOtherSubdomains {
+			escaped := "%." + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(name)
+			if _, err := c.ExecContext(ctx, `DELETE FROM names WHERE name LIKE ? ESCAPE '\' AND member_id != ? AND held_until IS NULL`, escaped, memberID); err != nil {
+				return err
+			}
+		}
 		res, err := c.ExecContext(ctx, `INSERT INTO names (name, member_id, device_id, note, private, created_at) VALUES (?,?,?,?,?,?)
 			ON CONFLICT(name) DO UPDATE SET
 				member_id = excluded.member_id,

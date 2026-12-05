@@ -759,7 +759,8 @@ func (m *HomeCertManager) precheckDNS(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := pb.CheckTXT(ctx, "_acme-challenge."+m.host); err != nil {
+	challengeHost := strings.TrimPrefix(m.host, "*.")
+	if err := pb.CheckTXT(ctx, "_acme-challenge."+challengeHost); err != nil {
 		return precheckRefusalError{err: err}
 	}
 	return nil

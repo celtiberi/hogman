@@ -189,8 +189,12 @@ func (h *Client) UserByName(ctx context.Context, name string) (*User, error) {
 
 // EnsureUser returns the Headscale user with this name, creating it if needed.
 func (h *Client) EnsureUser(ctx context.Context, name string) (*User, error) {
-	if u, err := h.UserByName(ctx, name); err == nil {
+	u, err := h.UserByName(ctx, name)
+	if err == nil {
 		return u, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, err
 	}
 	var r struct{ User User }
 	if err := h.do(ctx, http.MethodPost, "/user", map[string]string{"name": name}, &r); err != nil {

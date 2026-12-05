@@ -95,11 +95,11 @@ func (s *Service) applyPolicyTracked(ctx context.Context) (bool, error) {
 	// Serialize policy builds + Headscale pushes across registrar serve and
 	// separate CLI processes so an older in-flight SetPolicy cannot overwrite
 	// a newer revocation (e.g. CLI Suspend/Kick).
-	if unlock, lockErr := s.st.LockPolicyFile(); lockErr == nil {
-		defer unlock()
-	} else {
-		logger.Warn("policy advisory lock failed (proceeding with generation re-check)", "err", lockErr)
+	unlock, lockErr := s.st.LockPolicyFile()
+	if lockErr != nil {
+		return false, fmt.Errorf("lock policy file: %w", lockErr)
 	}
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

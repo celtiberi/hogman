@@ -94,6 +94,43 @@ func (w *Window[K]) Allow(key K, now time.Time) (ok bool, retryAfter int) {
 	return true, 0
 }
 
+// Reserve atomically checks limit and records a tentative hit at now so
+// concurrent callers cannot burst past limit while a downstream operation is in
+// flight. Call the returned release function if the downstream operation fails
+// and should not consume quota; release is safe to call at most once.
+func (w *Window[K]) Reserve(key K, limit int, now time.Time) (ok bool, retryAfter int, release func()) {
+	if limit <= 0 || w.window <= 0 {
+		return true, 0, func() {}
+	}
+	w.mu.Lock()
+	if ok, retryAfter = w.checkLocked(key, limit, now); !ok {
+		w.mu.Unlock()
+		return false, retryAfter, nil
+	}
+	w.recordLocked(key, now)
+	w.mu.Unlock()
+	var once sync.Once
+	return true, 0, func() {
+		once.Do(func() {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			b, exists := w.entries[key]
+			if !exists {
+				return
+			}
+			for i := len(b.hits) - 1; i >= 0; i-- {
+				if b.hits[i].Equal(now) {
+					b.hits = append(b.hits[:i], b.hits[i+1:]...)
+					break
+				}
+			}
+			if len(b.hits) == 0 {
+				delete(w.entries, key)
+			}
+		})
+	}
+}
+
 // Len returns the number of keys currently tracked in the limiter.
 func (w *Window[K]) Len() int {
 	w.mu.Lock()
@@ -179,14 +216,19 @@ func (w *Window[K]) recordLocked(key K, now time.Time) {
 		if !w.evictOnFull {
 			return
 		}
+		// Prefer evicting the least-recently-used non-saturated key so a spray
+		// of 1-hit spoofed keys cannot evict an actively rate-limited attacker.
 		var oldestKey K
 		var oldestAt time.Time
+		oldestSat := true
 		first := true
 		for k, b := range w.entries {
-			if first || b.last.Before(oldestAt) {
+			sat := w.limit > 0 && len(b.hits) >= w.limit
+			if first || (!sat && oldestSat) || (sat == oldestSat && b.last.Before(oldestAt)) {
 				first = false
 				oldestKey = k
 				oldestAt = b.last
+				oldestSat = sat
 			}
 		}
 		if !first {
@@ -210,4 +252,19 @@ func Key(raw string) string {
 		return netip.PrefixFrom(a, 64).Masked().String()
 	}
 	return a.String()
+}
+
+// CoarseIPv6Key returns the /48 prefix for an IPv6 address, or "" for IPv4 or
+// unparseable inputs, so attackers rotating across /64 subnets within one /48
+// allocation still share a coarse bucket.
+func CoarseIPv6Key(raw string) string {
+	a, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	a = a.Unmap()
+	if a.Is6() {
+		return netip.PrefixFrom(a, 48).Masked().String()
+	}
+	return ""
 }

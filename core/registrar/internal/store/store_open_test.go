@@ -121,3 +121,141 @@ func TestOpenReadOnlyRejectsWritesAndReadsUnderWriteLock(t *testing.T) {
 		t.Fatal("OpenReadOnly unexpectedly allowed a write")
 	}
 }
+
+func TestWithImmediateTxRollsBackOnPanic(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "registrar.db")
+	st, err := Open(p)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic")
+			}
+		}()
+		_ = withImmediateTx(st.DB(), func(c *sql.Conn) error {
+			if _, err := c.ExecContext(context.Background(), `INSERT INTO audit (at, actor, action, target, detail) VALUES (1, 'cli', 'panic.test', 'x', '')`); err != nil {
+				return err
+			}
+			panic("boom inside immediate tx")
+		})
+	}()
+
+	// Connection must not be left inside an uncommitted transaction, and the aborted insert must be gone.
+	if err := st.InsertMember(&Member{Handle: "alice", Role: "owner", Status: "active", HSUserID: "u-alice"}); err != nil {
+		t.Fatalf("InsertMember after panic rollback failed: %v", err)
+	}
+	logs, err := st.AuditLog(10)
+	if err != nil {
+		t.Fatalf("AuditLog: %v", err)
+	}
+	for _, l := range logs {
+		if l.Action == "panic.test" {
+			t.Fatalf("panicked tx was not rolled back: %+v", l)
+		}
+	}
+}
+
+func TestExtendActivePenCodeCommitsExpiredAuditBeforeErrNotFound(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "registrar.db")
+	now := int64(1_700_000_000)
+	st, err := Open(p)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	st.SetClock(func() time.Time { return time.Unix(now, 0) })
+
+	pc, _, err := st.OpenPenCode("hash-1", "key-1", nil, now+60, 5, "owner")
+	if err != nil {
+		t.Fatalf("OpenPenCode: %v", err)
+	}
+
+	// Advance past expiry; ExtendActivePenCode must commit the auto-close + audit and return ErrNotFound.
+	now += 120
+	if _, err := st.ExtendActivePenCode(now+3600, "owner"); err != ErrNotFound {
+		t.Fatalf("ExtendActivePenCode on expired code = %v, want ErrNotFound", err)
+	}
+
+	got, err := st.PenCodeByID(pc.ID)
+	if err != nil {
+		t.Fatalf("PenCodeByID: %v", err)
+	}
+	if got.ClosedAt == nil || got.CloseReason != "expired" {
+		t.Fatalf("expired pen code was not closed durably: %+v", got)
+	}
+	logs, err := st.AuditLog(20)
+	if err != nil {
+		t.Fatalf("AuditLog: %v", err)
+	}
+	var sawAutoClose bool
+	for _, l := range logs {
+		if l.Action == "pen_code.auto_close" {
+			sawAutoClose = true
+		}
+	}
+	if !sawAutoClose {
+		t.Fatalf("expected committed pen_code.auto_close audit row, got %+v", logs)
+	}
+}
+
+func TestTakeoverAndUpsertNameAuditedAtomic(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "registrar.db")
+	st, err := Open(p)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	owner := &Member{Handle: "owner", Role: "owner", Status: "active", HSUserID: "u-owner"}
+	bob := &Member{Handle: "bob", Role: "member", Status: "active", HSUserID: "u-bob"}
+	if err := st.InsertMember(owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertMember(bob); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.UpsertName("app", bob.ID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertName("sub.app", bob.ID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Retired parent name must roll back the subdomain deletion too.
+	if err := st.UpsertName("locked", bob.ID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertName("child.locked", bob.ID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RetireName("locked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TakeoverAndUpsertNameAudited("locked", owner.ID, nil, "", false, true, &AuditRecord{
+		Actor: "owner", Action: "name.claim", Target: "locked",
+	}); err == nil {
+		t.Fatal("expected ErrNameRetired on retired parent takeover")
+	}
+	if _, err := st.NameByName("child.locked"); err != nil {
+		t.Fatalf("child.locked was deleted despite rolled-back retired parent takeover: %v", err)
+	}
+
+	// Valid takeover atomically removes bob's sub.app, reassigns app to owner, and records audit.
+	if err := st.TakeoverAndUpsertNameAudited("app", owner.ID, nil, "taken", false, true, &AuditRecord{
+		Actor: "owner", Action: "name.claim", Target: "app", Detail: "takeover",
+	}); err != nil {
+		t.Fatalf("TakeoverAndUpsertNameAudited: %v", err)
+	}
+	if _, err := st.NameByName("sub.app"); err != ErrNotFound {
+		t.Fatalf("sub.app after takeover = %v, want ErrNotFound", err)
+	}
+	got, err := st.NameByName("app")
+	if err != nil || got.MemberID != owner.ID || got.Note != "taken" {
+		t.Fatalf("app after takeover = (%+v, %v)", got, err)
+	}
+}
