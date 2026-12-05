@@ -2,6 +2,8 @@ package updater
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -24,6 +26,7 @@ import (
 	"hogman/join/internal/link"
 	"hogman/join/internal/nativehost"
 	"hogman/join/internal/penapi"
+	"hogman/join/internal/releasesig"
 	"hogman/join/internal/state"
 )
 
@@ -224,23 +227,63 @@ func FetchLatestReleaseTag(client *http.Client, releaseBase string) (ver, tag, d
 	return ver, tag, strings.TrimRight(releaseBase, "/") + "/download/" + tag, nil
 }
 
-func FetchExpectedSHA256URL(client *http.Client, urlStr, binName string) (string, error) {
+func fetchBoundedReleaseFile(client *http.Client, urlStr, label string, maxBytes int64) ([]byte, error) {
 	resp, err := client.Get(urlStr)
 	if err != nil {
-		return "", link.Errorf("cannot reach %s: %v", urlStr, err)
+		return nil, link.Errorf("cannot reach %s: %v", urlStr, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(label, "signature") {
+		return nil, link.Errorf("release manifest %s missing (%s returned HTTP 404); refusing unsigned update", label, urlStr)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return "", link.Errorf("server returned HTTP %d for %s", resp.StatusCode, urlStr)
+		return nil, link.Errorf("server returned HTTP %d for %s", resp.StatusCode, urlStr)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSHA256SUMSBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return "", link.Errorf("failed reading SHA256SUMS: %v", err)
+		return nil, link.Errorf("failed reading %s: %v", label, err)
 	}
-	if len(data) > maxSHA256SUMSBytes {
-		return "", link.Errorf("SHA256SUMS exceeds size limit")
+	if int64(len(data)) > maxBytes {
+		return nil, link.Errorf("%s exceeds %d-byte size limit", label, maxBytes)
+	}
+	return data, nil
+}
+
+// FetchVerifiedSHA256URL downloads a SHA256SUMS manifest together with its
+// companion Ed25519 (.sig) and ML-DSA-87 (.mldsa87.sig) signatures, enforces
+// strict AND verification against the supplied keyrings and context (D-43,
+// D-70 Track 2), and only then parses the requested binary's SHA-256 digest.
+func FetchVerifiedSHA256URL(client *http.Client, urlStr, binName string, edKeys []ed25519.PublicKey, pqKeys []*mldsa.PublicKey, sigCtx string) (string, error) {
+	if strings.ContainsAny(urlStr, "?#") {
+		return "", link.Errorf("refusing SHA256SUMS URL with query or fragment: %q", urlStr)
+	}
+	data, err := fetchBoundedReleaseFile(client, urlStr, "SHA256SUMS", maxSHA256SUMSBytes)
+	if err != nil {
+		return "", err
+	}
+	edSig, err := fetchBoundedReleaseFile(client, urlStr+".sig", "Ed25519 signature", releasesig.MaxEd25519SigBytes)
+	if err != nil {
+		return "", err
+	}
+	pqEnv, err := fetchBoundedReleaseFile(client, urlStr+".mldsa87.sig", "ML-DSA-87 signature", releasesig.MaxMLDSA87SigEnvelopeBytes)
+	if err != nil {
+		return "", err
+	}
+	if err := VerifyDualManifestSignature(data, edSig, pqEnv, edKeys, pqKeys, sigCtx); err != nil {
+		return "", link.Errorf("release manifest signature verification failed: %v (refusing update)", err)
 	}
 	return ParseSHA256SUMS(data, binName)
+}
+
+// FetchExpectedSHA256URL downloads and cryptographically verifies SHA256SUMS
+// against the compiled-in pinned dual Ed25519 + ML-DSA-87 release keyrings
+// before returning the expected SHA-256 hex digest for binName.
+func FetchExpectedSHA256URL(client *http.Client, urlStr, binName string) (string, error) {
+	edKeys, pqKeys, err := ActiveReleaseKeyrings()
+	if err != nil {
+		return "", link.Errorf("pinned release keyrings unavailable: %v", err)
+	}
+	return FetchVerifiedSHA256URL(client, urlStr, binName, edKeys, pqKeys, ReleaseSigContext)
 }
 
 func DigestEqualHex(a, b string) bool {

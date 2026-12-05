@@ -41,6 +41,14 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG_INPUT: ${{ inputs.tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/join/go.mod
+          cache: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Validate prerelease metadata, digests, and SLSA provenance
@@ -88,6 +96,8 @@ jobs:
               f"hogman-bin-{want_ver}.tar.gz",
               "SHA256SUMS",
               "hogman-SHA256SUMS",
+              "hogman-SHA256SUMS.sig",
+              "hogman-SHA256SUMS.mldsa87.sig",
               "latest",
               "hogman-Darwin-arm64",
               "hogman-Darwin-x86_64",
@@ -163,9 +173,14 @@ jobs:
           [ "$(sums_names "$work/hogman-SHA256SUMS")" = "$(printf '%s\n' "${cli_bins[@]}" | sort)" ] \
             || { echo "promote: hogman-SHA256SUMS does not list exact client binaries" >&2; exit 1; }
           ( cd "$work" && sha256sum -c --quiet SHA256SUMS && sha256sum -c --quiet hogman-SHA256SUMS )
+          ( cd core/join && GOPROXY=off CGO_ENABLED=0 go run ./cmd/release-sig verify \
+              --in "$work/hogman-SHA256SUMS" \
+              --ed-sig "$work/hogman-SHA256SUMS.sig" \
+              --mldsa87-sig "$work/hogman-SHA256SUMS.mldsa87.sig" )
+          echo "verified dual Ed25519 + ML-DSA-87 signature on hogman-SHA256SUMS against pinned keys"
 
           # Re-verify SLSA provenance for every attested hogman-* release asset (D-65).
-          for f in "$tarball" "$bins" "hogman-SHA256SUMS" "${cli_bins[@]}"; do
+          for f in "$tarball" "$bins" "hogman-SHA256SUMS" "hogman-SHA256SUMS.sig" "hogman-SHA256SUMS.mldsa87.sig" "${cli_bins[@]}"; do
             gh attestation verify "$work/$f" \
               --repo "$GITHUB_REPOSITORY" \
               --deny-self-hosted-runners \

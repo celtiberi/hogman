@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Client (`hogman update`, `I-29`, `D-43`, `D-70` Track 2): enforce strict-AND dual `Ed25519` + FIPS 204 `ML-DSA-87` manifest signature verification (`hogman-SHA256SUMS{,.sig,.mldsa87.sig}` and `/join/dl/SHA256SUMS{,.sig,.mldsa87.sig}`) against pinned multi-key release public keyrings using Go 1.27 stdlib with domain-separation context `hogman-client-release-v1`, sign and self-verify client manifests in `deploy/release.sh` / `.github/workflows/release.yml`, and re-verify signatures + provenance in `.github/workflows/promote.yml`.
+
 ### Changed
 - Portal (`core/portal`): give invites a dedicated `Invite` sidebar tab (`#view-invite`, 6 views total) with always-visible **Invite one person** and **Invite a group (pen code)** panels, keep **The herd** strictly for existing members, replace unexplained sidebar yellow dots with explicit `ACTIVE` (group code active) and `RENEW` (billing grace/renew-only) pills, use plain-English group-code actions (`Turn on group code`, `Extend time`, `Replace code`, `Turn off code`), and simplify all link cards (`Single-use invite`, `Group pen code`, `Add another device`) to QR + URL + a single `Copy link` button.
 - TLS (`core/registrar/internal/acme`, `core/join/internal/share`): switch ACME TLS leaf key generation from ECDSA P-256 to ECDSA P-384 (`certmagic.P384`) for `home.<zone>`, `gate-cert`, and shared site certificates.

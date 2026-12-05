@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
@@ -119,11 +122,28 @@ func TestDownloadVerifiedBinary(t *testing.T) {
 	payload := []byte("verified-hogman-binary-bytes")
 	wantHex := hexSHA256(payload)
 	binName := "hogman-Linux-x86_64"
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(wantHex + "  " + binName + "\n")
+	edSig, pqEnv, err := updater.SignDualManifest(manifest, edPriv, pqPriv, updater.ReleaseSigContext)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/join/dl/SHA256SUMS":
-			_, _ = w.Write([]byte(wantHex + "  " + binName + "\n"))
+			_, _ = w.Write(manifest)
+		case "/join/dl/SHA256SUMS.sig":
+			_, _ = w.Write(edSig)
+		case "/join/dl/SHA256SUMS.mldsa87.sig":
+			_, _ = w.Write(pqEnv)
 		case "/join/dl/" + binName:
 			_, _ = w.Write(payload)
 		case "/join/dl/bad-" + binName:
@@ -142,9 +162,20 @@ func TestDownloadVerifiedBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gotHex, err := updater.FetchExpectedSHA256URL(client, srv.URL+"/join/dl/SHA256SUMS", binName)
+	gotHex, err := updater.FetchVerifiedSHA256URL(
+		client,
+		srv.URL+"/join/dl/SHA256SUMS",
+		binName,
+		[]ed25519.PublicKey{edPub},
+		[]*mldsa.PublicKey{pqPriv.PublicKey()},
+		updater.ReleaseSigContext,
+	)
 	if err != nil || gotHex != wantHex {
-		t.Fatalf("FetchExpectedSHA256URL: (%q, %v), want %q", gotHex, err, wantHex)
+		t.Fatalf("FetchVerifiedSHA256URL: (%q, %v), want %q", gotHex, err, wantHex)
+	}
+	// Production FetchExpectedSHA256URL must refuse test-key-signed manifest (D-43).
+	if _, err := updater.FetchExpectedSHA256URL(client, srv.URL+"/join/dl/SHA256SUMS", binName); err == nil {
+		t.Fatal("FetchExpectedSHA256URL unexpectedly accepted manifest signed by untrusted key")
 	}
 
 	tmpDir := t.TempDir()
@@ -322,12 +353,29 @@ func TestGitHubReleaseFlowAndRedirects(t *testing.T) {
 	binName := "hogman-Darwin-arm64"
 	payload := []byte("release-binary-payload-v1")
 	wantHex := hexSHA256(payload)
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(wantHex + "  " + binName + "\n")
+	edSig, pqEnv, err := updater.SignDualManifest(manifest, edPriv, pqPriv, updater.ReleaseSigContext)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/releases/latest/download/latest":
 			_, _ = w.Write([]byte("2026.11.23-abc1234\n"))
 		case "/releases/download/v2026.11.23-abc1234/hogman-SHA256SUMS":
-			_, _ = w.Write([]byte(wantHex + "  " + binName + "\n"))
+			_, _ = w.Write(manifest)
+		case "/releases/download/v2026.11.23-abc1234/hogman-SHA256SUMS.sig":
+			_, _ = w.Write(edSig)
+		case "/releases/download/v2026.11.23-abc1234/hogman-SHA256SUMS.mldsa87.sig":
+			_, _ = w.Write(pqEnv)
 		case "/releases/download/v2026.11.23-abc1234/" + binName:
 			_, _ = w.Write(payload)
 		default:
@@ -346,9 +394,16 @@ func TestGitHubReleaseFlowAndRedirects(t *testing.T) {
 	if err != nil || gotVer != "2026.11.23-abc1234" || gotTag != "v2026.11.23-abc1234" {
 		t.Fatalf("FetchLatestReleaseTag = (%q, %q, %q, %v)", gotVer, gotTag, dlBase, err)
 	}
-	gotHex, err := updater.FetchExpectedSHA256URL(client, dlBase+"/hogman-SHA256SUMS", binName)
+	gotHex, err := updater.FetchVerifiedSHA256URL(
+		client,
+		dlBase+"/hogman-SHA256SUMS",
+		binName,
+		[]ed25519.PublicKey{edPub},
+		[]*mldsa.PublicKey{pqPriv.PublicKey()},
+		updater.ReleaseSigContext,
+	)
 	if err != nil || gotHex != wantHex {
-		t.Fatalf("FetchExpectedSHA256URL = (%q, %v), want %q", gotHex, err, wantHex)
+		t.Fatalf("FetchVerifiedSHA256URL = (%q, %v), want %q", gotHex, err, wantHex)
 	}
 	path, err := updater.DownloadVerifiedBinaryURL(client, dlBase+"/"+binName, binName, wantHex, t.TempDir())
 	if err != nil {
