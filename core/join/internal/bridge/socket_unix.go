@@ -14,11 +14,13 @@ import (
 	"hogman/join/internal/link"
 )
 
-// verifyNoUntrustedAncestorSymlinks walks every ancestor directory strictly
-// above dir and rejects any symlink that is not a root-owned OS compatibility
-// symlink inside a root-owned non-group/world-writable parent (such as macOS
-// /tmp -> private/tmp, /var -> private/var, or Linux /var/run -> /run).
-func verifyNoUntrustedAncestorSymlinks(dir string) error {
+// verifySafeAncestorDirs walks every ancestor directory strictly above dir and:
+//   - rejects any symlink that is not a root-owned OS compatibility symlink
+//     inside a root-owned non-group/world-writable parent (such as macOS
+//     /tmp -> private/tmp, /var -> private/var, or Linux /var/run -> /run); and
+//   - rejects any group- or world-writable ordinary ancestor directory unless
+//     it is sticky and owned by root (such as /tmp or /private/tmp).
+func verifySafeAncestorDirs(dir string) error {
 	clean := filepath.Clean(dir)
 	if clean == "/" || clean == "." {
 		return nil
@@ -36,29 +38,44 @@ func verifyNoUntrustedAncestorSymlinks(dir string) error {
 		if err != nil {
 			return err
 		}
-		if fi.Mode()&os.ModeSymlink == 0 {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if fi.Mode()&os.ModeSymlink != 0 {
+			pfi, perr := os.Lstat(parentDir)
+			var pst *syscall.Stat_t
+			var pok bool
+			if perr == nil {
+				pst, pok = pfi.Sys().(*syscall.Stat_t)
+			}
+			if !ok || st.Uid != 0 || perr != nil || !pok || pst.Uid != 0 || pfi.Mode().Perm()&0o022 != 0 {
+				return link.Errorf("refusing Unix socket path under untrusted symlink %q", cur)
+			}
+			rfi, rerr := os.Stat(cur)
+			if rerr != nil {
+				return rerr
+			}
+			rst, rok := rfi.Sys().(*syscall.Stat_t)
+			if rfi.Mode().Perm()&0o022 != 0 && (!rok || rst.Uid != 0 || rfi.Mode()&os.ModeSticky == 0) {
+				return link.Errorf("refusing Unix socket path under writable ancestor directory %q (mode %04o)", cur, rfi.Mode().Perm())
+			}
 			continue
 		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		pfi, perr := os.Lstat(parentDir)
-		var pst *syscall.Stat_t
-		var pok bool
-		if perr == nil {
-			pst, pok = pfi.Sys().(*syscall.Stat_t)
-		}
-		if !ok || st.Uid != 0 || perr != nil || !pok || pst.Uid != 0 || pfi.Mode().Perm()&0o022 != 0 {
-			return link.Errorf("refusing Unix socket path under untrusted symlink %q", cur)
+		if fi.Mode().Perm()&0o022 != 0 {
+			if !ok || st.Uid != 0 || fi.Mode()&os.ModeSticky == 0 {
+				return link.Errorf("refusing Unix socket path under writable ancestor directory %q (mode %04o)", cur, fi.Mode().Perm())
+			}
 		}
 	}
 	return nil
 }
 
 // VerifyUnixSocketParent verifies that parent is a real directory (not a
-// symlink, with no untrusted ancestor symlinks), is owned by the current
-// effective UID, and is neither group-writable nor world-writable.
+// symlink, with safe ancestors), is owned by the current effective UID, and is
+// neither group-writable nor world-writable. (On platforms such as Kubernetes
+// emptyDir volumes mounted 0777/root-owned, create a 0700 user-owned
+// subdirectory inside the volume for the socket.)
 func VerifyUnixSocketParent(parent string) error {
 	clean := filepath.Clean(parent)
-	if err := verifyNoUntrustedAncestorSymlinks(clean); err != nil {
+	if err := verifySafeAncestorDirs(clean); err != nil {
 		return err
 	}
 	pfi, err := os.Lstat(clean)
@@ -143,11 +160,11 @@ func ValidateUnixSocketPath(raw string) (string, error) {
 }
 
 // VerifyUnixSocketNoSymlink ensures neither sockPath, its parent directory,
-// nor any untrusted ancestor directory is a symlink and that sockPath is an
-// actual Unix domain socket.
+// nor any untrusted ancestor directory is a symlink or unsafe writable
+// directory, and that sockPath is an actual Unix domain socket.
 func VerifyUnixSocketNoSymlink(sockPath string) error {
 	parent := filepath.Dir(sockPath)
-	if err := verifyNoUntrustedAncestorSymlinks(parent); err != nil {
+	if err := verifySafeAncestorDirs(parent); err != nil {
 		return err
 	}
 	pfi, err := os.Lstat(parent)

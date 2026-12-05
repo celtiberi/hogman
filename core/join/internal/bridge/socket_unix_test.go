@@ -101,4 +101,17 @@ func TestListenPrivateUnixSocketAndParentChecks(t *testing.T) {
 	if err := VerifyUnixSocketParent(wideDir); err == nil {
 		t.Fatal("VerifyUnixSocketParent accepted 0777 parent directory")
 	}
+
+	// 5. Reject a private 0700 parent nested beneath a group- or world-writable
+	// non-root/non-sticky ancestor directory.
+	nestedUnderWide := filepath.Join(wideDir, "private")
+	if err := os.Mkdir(nestedUnderWide, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUnixSocketParent(nestedUnderWide); err == nil {
+		t.Fatal("VerifyUnixSocketParent accepted private dir under 0777 ancestor")
+	}
+	if err := VerifyUnixSocketNoSymlink(filepath.Join(nestedUnderWide, "app.sock")); err == nil {
+		t.Fatal("VerifyUnixSocketNoSymlink accepted socket under 0777 ancestor")
+	}
 }

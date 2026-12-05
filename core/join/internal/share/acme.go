@@ -660,6 +660,8 @@ func (m *CertManager) recordIssuedSerial(ctx context.Context, ident, storageCert
 	defer cancel()
 	const serialsLockKey = "hogman_issued_serials"
 	if err := m.storage.Lock(lockCtx, serialsLockKey); err != nil {
+		m.log().Warn("acme: failed to acquire issued-serials lock; serial not recorded",
+			"host", fqdn, "serial", serial, "err", err)
 		return
 	}
 	defer func() { _ = m.storage.Unlock(context.Background(), serialsLockKey) }()

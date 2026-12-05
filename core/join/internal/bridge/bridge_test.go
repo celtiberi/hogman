@@ -110,3 +110,60 @@ func TestBridgeForwardsAndRefusesNonSocket(t *testing.T) {
 		t.Fatalf("bridge shutdown error: %v", err)
 	}
 }
+
+func TestBridgeShutdownDoesNotUnlinkReplacedSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix domain sockets tested on Unix")
+	}
+	t.Parallel()
+
+	dir, err := os.MkdirTemp("/tmp", "hb-replace-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	sockPath := filepath.Join(dir, "app.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, sockPath, "127.0.0.1:1", 4, func() { close(ready) })
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("bridge exited early: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("bridge did not become ready")
+	}
+
+	// Simulate a newer bridge instance atomically replacing sockPath with a fresh socket inode.
+	ln2, err := ListenPrivateUnixSocket(sockPath)
+	if err != nil {
+		cancel()
+		<-done
+		t.Fatalf("replacement ListenPrivateUnixSocket: %v", err)
+	}
+	defer func() {
+		_ = ln2.Close()
+		_ = os.Remove(sockPath)
+	}()
+	fi2, err := os.Lstat(sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Shutting down the older bridge must NOT delete the newer socket inode.
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("older bridge shutdown error: %v", err)
+	}
+	afterFI, err := os.Lstat(sockPath)
+	if err != nil {
+		t.Fatalf("newer socket was deleted by older bridge shutdown: %v", err)
+	}
+	if !os.SameFile(fi2, afterFI) {
+		t.Fatalf("socket inode changed unexpectedly on older bridge shutdown")
+	}
+}

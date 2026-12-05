@@ -97,6 +97,28 @@ func TestCheckSharedBinaryDowngrade(t *testing.T) {
 	if err := checkSharedBinaryDowngrade(plan, stSame, configBase, canonicalBin, newerBin, "hogman"); err != nil {
 		t.Fatalf("expected newer version to pass downgrade check, got: %v", err)
 	}
+
+	// 4. Even when plan.FromRelease is true, verifiedSrc == selfPath must never
+	// downgrade a newer canonical binary.
+	releasePlan := &Plan{FromRelease: true, Host: "github.com"}
+	stFromSelf := &updateAssessment{
+		selfPath:             olderBin,
+		selfNeedsUpdate:      false,
+		canonicalBin:         canonicalBin,
+		canonicalNeedsUpdate: true,
+	}
+	if err := checkSharedBinaryDowngrade(releasePlan, stFromSelf, configBase, olderBin, olderBin, "hogman"); err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
+		t.Fatalf("expected downgrade refusal when FromRelease && verifiedSrc==selfPath, got: %v", err)
+	}
+
+	// 5. When the existing canonical binary cannot be queried (corrupt/non-executable)
+	// and other pens share it, fail closed instead of silently replacing it.
+	if err := os.WriteFile(canonicalBin, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSharedBinaryDowngrade(plan, stSame, configBase, canonicalBin, newerBin, "hogman"); err == nil || !strings.Contains(err.Error(), "could not verify the existing binary version") {
+		t.Fatalf("expected fail-closed refusal when existing canonical binary version is unreadable, got: %v", err)
+	}
 }
 
 func TestDownloadVerifiedBinaryExecutableAndExeSuffix(t *testing.T) {

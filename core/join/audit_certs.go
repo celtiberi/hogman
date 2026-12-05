@@ -521,7 +521,12 @@ func (r *auditCertsRunner) queryCTLog(ctx context.Context, zone string) ([]ctLog
 
 	hc := r.ctClient
 	if hc == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
+		var tr *http.Transport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = dt.Clone()
+		} else {
+			tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+		}
 		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		hc = &http.Client{
 			Timeout:       ctQueryTimeout,

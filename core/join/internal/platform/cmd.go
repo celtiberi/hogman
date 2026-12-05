@@ -87,6 +87,7 @@ func Run(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), runCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()

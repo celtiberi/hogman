@@ -93,9 +93,14 @@ func Run(ctx context.Context, sockPath, targetAddr string, maxConns int, onReady
 	if err != nil {
 		return err
 	}
+	boundFI, boundErr := os.Lstat(sockPath)
 	defer func() {
 		_ = ln.Close()
-		_ = os.Remove(sockPath)
+		if boundErr == nil {
+			if curFI, err := os.Lstat(sockPath); err == nil && os.SameFile(boundFI, curFI) {
+				_ = os.Remove(sockPath)
+			}
+		}
 	}()
 
 	go func() {

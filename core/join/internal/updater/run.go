@@ -338,31 +338,51 @@ func printDryRun(plan *Plan, st *updateAssessment, statuses map[string]penapi.Pe
 }
 
 func checkSharedBinaryDowngrade(plan *Plan, st *updateAssessment, configBase, selfPath, verifiedSrc, binName string) error {
-	if plan == nil || plan.FromRelease {
+	if plan == nil {
 		return nil
 	}
 	willUpdateCanonical := st.canonicalNeedsUpdate || (st.selfNeedsUpdate && fsutil.SameFilePath(selfPath, st.canonicalBin))
 	if !willUpdateCanonical {
 		return nil
 	}
-	otherPens := PensOutsidePlan(configBase, plan.Pens)
-	if len(otherPens) == 0 {
+	if _, err := os.Stat(st.canonicalBin); err != nil {
 		return nil
 	}
-	curVer := QueryBinaryVersion(st.canonicalBin)
-	if curVer == "" {
-		return nil
+
+	if !plan.FromRelease {
+		if otherPens := PensOutsidePlan(configBase, plan.Pens); len(otherPens) > 0 {
+			curVer := QueryBinaryVersion(st.canonicalBin)
+			if curVer == "" {
+				return link.Errorf("refusing to replace shared binary %s from %s while other pens (%s) share it: could not verify the existing binary version.\n"+
+					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
+					st.canonicalBin, plan.Host, strings.Join(otherPens, ", "))
+			}
+			newVer := QueryBinaryVersion(verifiedSrc)
+			if newVer == "" {
+				return link.Errorf("refusing to replace shared binary %s (%s) from %s while other pens (%s) share it: could not verify the downloaded %s version.\n"+
+					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
+					st.canonicalBin, curVer, plan.Host, strings.Join(otherPens, ", "), binName)
+			}
+			if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
+				return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) from %s while other pens (%s) share it.\n"+
+					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
+					st.canonicalBin, curVer, newVer, plan.Host, strings.Join(otherPens, ", "))
+			}
+		}
 	}
-	newVer := QueryBinaryVersion(verifiedSrc)
-	if newVer == "" {
-		return link.Errorf("refusing to replace shared binary %s (%s) from %s while other pens (%s) share it: could not verify the downloaded %s version.\n"+
-			"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
-			st.canonicalBin, curVer, plan.Host, strings.Join(otherPens, ", "), binName)
-	}
-	if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
-		return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) from %s while other pens (%s) share it.\n"+
-			"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
-			st.canonicalBin, curVer, newVer, plan.Host, strings.Join(otherPens, ", "))
+
+	// Whenever verifiedSrc is the running CLI binary (regardless of plan.FromRelease),
+	// refuse to let an older running binary downgrade a newer canonical binary,
+	// matching EnsureCanonicalBinary's invariant.
+	if fsutil.SameFilePath(verifiedSrc, selfPath) {
+		curVer := QueryBinaryVersion(st.canonicalBin)
+		newVer := QueryBinaryVersion(verifiedSrc)
+		if curVer != "" && newVer != "" {
+			if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
+				return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) with older running %s",
+					st.canonicalBin, curVer, newVer, binName)
+			}
+		}
 	}
 	return nil
 }

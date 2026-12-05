@@ -44,6 +44,7 @@ type AgentConfig struct {
 var (
 	controlCAMu     sync.Mutex
 	controlCAInited bool
+	controlCAPEM    string
 )
 
 // TrustControlCA makes this process trust the test network's control
@@ -56,13 +57,17 @@ func (c *AgentConfig) TrustControlCA() {
 	if c == nil || c.ControlCA == "" {
 		return
 	}
+	pemText := strings.TrimSpace(c.ControlCA)
 	controlCAMu.Lock()
 	defer controlCAMu.Unlock()
 	if controlCAInited {
+		if pemText != controlCAPEM {
+			fsutil.DaemonLogger().Warn("ignoring different control_ca PEM; process fallback TLS roots already initialized", "zone", c.Zone)
+		}
 		return
 	}
 	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM([]byte(c.ControlCA)) {
+	if !pool.AppendCertsFromPEM([]byte(pemText)) {
 		return
 	}
 	gd := os.Getenv("GODEBUG")
@@ -73,6 +78,7 @@ func (c *AgentConfig) TrustControlCA() {
 		_ = os.Setenv("GODEBUG", gd+"x509usefallbackroots=1")
 	}
 	x509.SetFallbackRoots(pool)
+	controlCAPEM = pemText
 	controlCAInited = true
 }
 
