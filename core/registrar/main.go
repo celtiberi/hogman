@@ -63,9 +63,16 @@ func run(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: unexpected argument %q (usage: registrar serve)\n", args[1])
 			return 1
 		}
-		s, closeStore := setupWithMode(setupModeServe)
+		s, closeStore, err := setupWithModeE(setupModeServe)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
 		defer closeStore()
-		serve(s, logger)
+		if err := serve(s, logger); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
 		return 0
 	}
 

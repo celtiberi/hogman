@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -121,10 +121,12 @@ func runSyncLoop(ctx context.Context, s *registrar.Service, logger *slog.Logger)
 	}
 }
 
-func watchHomeCertRenewal(ctx context.Context, homeMgr *acme.HomeCertManager, logger *slog.Logger) func() {
+func watchHomeCertRenewal(ctx context.Context, wg *sync.WaitGroup, homeMgr *acme.HomeCertManager, logger *slog.Logger) func() {
 	hupCh := make(chan os.Signal, 1)
 	signal.Notify(hupCh, syscall.SIGHUP)
+	wg.Add(2)
 	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -139,16 +141,19 @@ func watchHomeCertRenewal(ctx context.Context, homeMgr *acme.HomeCertManager, lo
 			}
 		}
 	}()
-	go homeMgr.Run(ctx)
+	go func() {
+		defer wg.Done()
+		homeMgr.Run(ctx)
+	}()
 	return func() { signal.Stop(hupCh) }
 }
 
-func serve(s *registrar.Service, logger *slog.Logger) {
+func serve(s *registrar.Service, logger *slog.Logger) error {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	if rec, err := s.ReconcileCodeHMACKey(); err != nil {
-		log.Fatalf("reconcile code_hmac key: %v", err)
+		return fmt.Errorf("reconcile code_hmac key: %w", err)
 	} else if rec.Total() > 0 {
 		logger.Info("expired unredeemable open short codes after HMAC key change",
 			"invites", rec.InvitesExpired,
@@ -157,15 +162,18 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	var loopsWG sync.WaitGroup
 	// Keep detached background workers (especially already-accepted 202
 	// SelfRemoveDevice jobs) alive during graceful HTTP shutdown so SIGTERM
 	// does not abort committed self-removals mid-flight.
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers()
 	s.SetBaseContext(workerCtx)
-	// Always stop accepting new background workers and drain in-flight ones
-	// before main() closes SQLite, including on early exit during initial sync.
+	// Always stop accepting new background workers, join background loops, and
+	// drain in-flight workers before main() closes SQLite, including on early exit.
 	defer func() {
+		stop()
+		loopsWG.Wait()
 		s.BeginShutdown()
 		cancelWorkers()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -175,14 +183,14 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 
 	tsnetStateDir, err := requireTsnetStateDir(os.Getenv("TSNET_STATE_DIR"))
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	var homeMgr *acme.HomeCertManager
 	if homeTLSDir := strings.TrimSpace(os.Getenv("HOME_TLS_DIR")); homeTLSDir != "" {
 		mgr, err := acme.NewHomeCertManager(loadHomeCertConfig(s, homeTLSDir, logger))
 		if err != nil {
-			log.Fatalf("acme home manager: %v", err)
+			return fmt.Errorf("acme home manager: %w", err)
 		}
 		homeMgr = mgr
 		s.SetHomeCertStatusFn(homeMgr.Status)
@@ -199,7 +207,7 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 	portalDir := env("PORTAL_DIR", "/srv/portal")
 	em, err := startEmbeddedMesh(ctx, s, homeMgr, tsnetStateDir, controlURL, hostname, authKeyFile, portalDir, logger)
 	if err != nil {
-		log.Fatalf("embedded mesh: %v", err)
+		return fmt.Errorf("embedded mesh: %w", err)
 	}
 	defer func() {
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -210,25 +218,29 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 	// Wait for Headscale, backfill node_key/machine_key on existing rows, and
 	// take control of policy before serving HTTP (capped backoff: 1s -> 5s).
 	if !waitForInitialSync(ctx, s, logger) {
-		return
+		return nil
 	}
 
 	// Phase 2: now that initial Sync() succeeded, open https://home.<zone>:443
 	// and flip /healthz to ready.
 	if err := em.StartPortal(ctx); err != nil {
-		log.Fatalf("embedded mesh portal: %v", err)
+		return fmt.Errorf("embedded mesh portal: %w", err)
 	}
 
-	go runSyncLoop(ctx, s, logger)
+	loopsWG.Add(1)
+	go func() {
+		defer loopsWG.Done()
+		runSyncLoop(ctx, s, logger)
+	}()
 
 	if homeMgr != nil {
-		stopHUP := watchHomeCertRenewal(ctx, homeMgr, logger)
+		stopHUP := watchHomeCertRenewal(ctx, &loopsWG, homeMgr, logger)
 		defer stopHUP()
 	}
 
 	trustedProxies, err := api.ParseTrustedProxyCIDRs(os.Getenv("TRUSTED_PROXY_CIDRS"))
 	if err != nil {
-		log.Fatalf("TRUSTED_PROXY_CIDRS: %v", err)
+		return fmt.Errorf("TRUSTED_PROXY_CIDRS: %w", err)
 	}
 	joinPageDir := env("JOIN_PAGE_DIR", "/srv/join-page")
 	joinPageBundleDir := strings.TrimSpace(os.Getenv("JOIN_PAGE_BUNDLE_DIR"))
@@ -237,20 +249,30 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 		JoinPageDir:       joinPageDir,
 		JoinPageBundleDir: joinPageBundleDir,
 	}))
+	pubErrCh := make(chan error, 1)
 	go func() {
 		logger.Info("public API listening", "addr", pub.Addr)
 		if err := pub.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+			pubErrCh <- fmt.Errorf("public API serve: %w", err)
 		}
 	}()
 
-	<-ctx.Done()
+	var serveErr error
+	select {
+	case <-ctx.Done():
+	case serveErr = <-pubErrCh:
+		stop()
+	}
+
 	// Phase 1: stop accepting new HTTP requests and drain active handlers while
 	// workerCtx is still alive.
 	httpShut, httpCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = pub.Shutdown(httpShut)
 	em.Shutdown(httpShut)
 	httpCancel()
+
+	// Wait for periodic sync and renewal loops to exit before closing SQLite.
+	loopsWG.Wait()
 
 	// Phase 2: freeze new background spawns, then give already-accepted workers
 	// (such as queued 202 self-deletes) a dedicated drain window to finish
@@ -260,4 +282,5 @@ func serve(s *registrar.Service, logger *slog.Logger) {
 	s.WaitBackground(drainShut)
 	drainCancel()
 	cancelWorkers()
+	return serveErr
 }

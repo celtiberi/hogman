@@ -1,10 +1,13 @@
 package dns
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -123,5 +126,64 @@ func TestServerIsolatedWithStubLookup(t *testing.T) {
 	hdr, err = p.Start(resp)
 	if err != nil || hdr.RCode != dnsmessage.RCodeServerFailure {
 		t.Fatalf("lookup error rcode = %v, want SERVFAIL", hdr.RCode)
+	}
+}
+
+func TestServerSelfCheckFailsClosedOnUnexpectedListenerExit(t *testing.T) {
+	lookup := &stubLookup{names: map[string]string{"blog": "100.64.0.10"}}
+	srv, err := NewServer("demo.pens.example", netip.MustParseAddr("100.64.0.1"), lookup)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = udpConn.Close()
+		t.Fatalf("Listen tcp: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv.Serve(ctx, []net.PacketConn{udpConn}, tcpLn)
+
+	if err := srv.SelfCheck(); err != nil {
+		t.Fatalf("initial SelfCheck: %v", err)
+	}
+
+	// Unexpectedly close UDP socket while ctx is still live; SelfCheck must fail closed.
+	_ = udpConn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := srv.SelfCheck(); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := srv.SelfCheck(); err == nil || !strings.Contains(err.Error(), "listener") {
+		t.Fatalf("SelfCheck after unexpected UDP close = %v, want listener error", err)
+	}
+
+	// Clean context cancellation must NOT mark listenerFailed.
+	srv2, err := NewServer("demo.pens.example", netip.MustParseAddr("100.64.0.1"), lookup)
+	if err != nil {
+		t.Fatalf("NewServer 2: %v", err)
+	}
+	udp2, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = udp2.Close()
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	srv2.Serve(ctx2, []net.PacketConn{udp2}, tcp2)
+	cancel2()
+	time.Sleep(50 * time.Millisecond)
+	if srv2.listenerFailed.Load() {
+		t.Fatal("clean ctx cancellation falsely set listenerFailed")
 	}
 }

@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -99,5 +101,92 @@ func TestStrictSlidingWindowFailsClosedInsteadOfEvictingActiveKeys(t *testing.T)
 	}
 	if ok, _ := lim.Allow(30, t0.Add(61*time.Second)); !ok {
 		t.Fatal("key 30 should pass after expired key 10 is swept")
+	}
+}
+
+func TestReserveConcurrentCapAndIdempotentRefund(t *testing.T) {
+	lim := NewWindow[int64](3, time.Minute, 16)
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	const goroutines = 32
+	var allowed atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if ok, _, _ := lim.Reserve(42, 3, t0); ok {
+				allowed.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := allowed.Load(); got != 3 {
+		t.Fatalf("concurrent Reserve allowed = %d, want 3", got)
+	}
+
+	// Refunding on error restores quota, and calling release twice only refunds once.
+	lim2 := NewWindow[int64](2, time.Minute, 16)
+	ok1, _, rel1 := lim2.Reserve(1, 2, t0)
+	ok2, _, rel2 := lim2.Reserve(1, 2, t0.Add(time.Second))
+	if !ok1 || !ok2 {
+		t.Fatal("initial two reservations should succeed")
+	}
+	if ok, _, _ := lim2.Reserve(1, 2, t0.Add(2*time.Second)); ok {
+		t.Fatal("third reservation should be denied")
+	}
+	rel1()
+	rel1() // idempotent second call must not remove rel2's hit
+	if ok, _, _ := lim2.Reserve(1, 2, t0.Add(3*time.Second)); !ok {
+		t.Fatal("reservation after single refund should succeed")
+	}
+	if ok, _, _ := lim2.Reserve(1, 2, t0.Add(4*time.Second)); ok {
+		t.Fatal("duplicate release refunded a second hit")
+	}
+	rel2()
+}
+
+func TestCoarseIPv6Key(t *testing.T) {
+	a := CoarseIPv6Key("2001:db8:abcd:0001::1")
+	b := CoarseIPv6Key("2001:db8:abcd:ffff::99")
+	c := CoarseIPv6Key("2001:db8:abce::1")
+	if a == "" || a != b {
+		t.Fatalf("same /48 keys should match and be non-empty: a=%q b=%q", a, b)
+	}
+	if a == c {
+		t.Fatalf("different /48 keys should differ: a=%q c=%q", a, c)
+	}
+	if got := CoarseIPv6Key("198.51.100.7"); got != "" {
+		t.Fatalf("IPv4 CoarseIPv6Key = %q, want empty", got)
+	}
+	if got := CoarseIPv6Key("::ffff:198.51.100.7"); got != "" {
+		t.Fatalf("IPv4-mapped CoarseIPv6Key = %q, want empty", got)
+	}
+}
+
+func TestSlidingWindowLRUPrefersUnsaturatedKeysOverSaturated(t *testing.T) {
+	lim := NewWindow[string](2, time.Minute, 2)
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	// Fill "attacker" to saturation (2/2) first (older lastHit).
+	if ok, _ := lim.Allow("attacker", t0); !ok {
+		t.Fatal("attacker hit 1")
+	}
+	if ok, _ := lim.Allow("attacker", t0.Add(time.Second)); !ok {
+		t.Fatal("attacker hit 2")
+	}
+	// Insert an unsaturated key "probe-1" (1/2) with a newer timestamp.
+	if ok, _ := lim.Allow("probe-1", t0.Add(2*time.Second)); !ok {
+		t.Fatal("probe-1 hit 1")
+	}
+	// A third key arrives; eviction must drop unsaturated "probe-1" rather than saturated "attacker".
+	if ok, _ := lim.Allow("probe-2", t0.Add(3*time.Second)); !ok {
+		t.Fatal("probe-2 hit 1")
+	}
+	if ok, _ := lim.Check("attacker", t0.Add(4*time.Second)); ok {
+		t.Fatal("saturated key 'attacker' was evicted by unsaturated noise keys")
 	}
 }

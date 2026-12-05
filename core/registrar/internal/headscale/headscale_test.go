@@ -207,3 +207,54 @@ func TestIsAlreadyUsedPinnedToHeadscale0297(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureUserDoesNotCreateOnTransientError(t *testing.T) {
+	var postCount int
+	var failGet bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+			if failGet {
+				http.Error(w, "upstream unavailable", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"users": []User{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/user":
+			postCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{"user": User{ID: "7", Name: "alice"}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "secret")
+	failGet = true
+	if _, err := c.EnsureUser(context.Background(), "alice"); err == nil {
+		t.Fatal("expected EnsureUser to fail when GET /api/v1/user returns 500")
+	}
+	if postCount != 0 {
+		t.Fatalf("EnsureUser issued %d POST /api/v1/user calls on transient error, want 0", postCount)
+	}
+
+	failGet = false
+	u, err := c.EnsureUser(context.Background(), "alice")
+	if err != nil || u.ID != "7" || postCount != 1 {
+		t.Fatalf("EnsureUser after ErrNotFound = (%+v, %v), postCount=%d", u, err, postCount)
+	}
+
+	// HTTP 404 from GET /api/v1/user is also treated as ErrNotFound.
+	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+			http.Error(w, "not found", http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/user":
+			_ = json.NewEncoder(w).Encode(map[string]any{"user": User{ID: "8", Name: "bob"}})
+		}
+	}))
+	defer srv404.Close()
+	c404 := New(srv404.URL, "secret")
+	if u2, err := c404.EnsureUser(context.Background(), "bob"); err != nil || u2.ID != "8" {
+		t.Fatalf("EnsureUser on 404 GET = (%+v, %v), want user 8", u2, err)
+	}
+}

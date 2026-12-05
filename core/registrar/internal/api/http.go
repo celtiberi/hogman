@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -74,8 +75,16 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 		trustedProxies = DefaultTrustedProxyCIDRs()
 	}
 
-	totalLim := ratelimit.NewWindow[string](opts.RedeemTotalLimit, opts.RedeemTotalWindow, ratelimit.DefaultMaxKeys)
-	failLim := ratelimit.NewWindow[string](opts.PenCodeFailLimit, opts.PenCodeFailWindow, ratelimit.DefaultMaxKeys)
+	totalLimit48 := max(opts.RedeemTotalLimit*2, 60)
+	failLimit48 := max(opts.PenCodeFailLimit*3, 15)
+	totalLim := ratelimit.NewWindow[string](opts.RedeemTotalLimit, opts.RedeemTotalWindow, 4096)
+	// Coarse IPv6 /48 buckets limit attackers rotating through /64 subnets on the
+	// same allocation. Trade-off: large mobile carriers can share a /48 across
+	// subscribers, so the /48 limits are set higher (2x total, 3x fail) while the
+	// pen-wide burst monitor remains alert-only.
+	totalLim48 := ratelimit.NewWindow[string](totalLimit48, opts.RedeemTotalWindow, 4096)
+	failLim := ratelimit.NewWindow[string](opts.PenCodeFailLimit, opts.PenCodeFailWindow, 8192)
+	failLim48 := ratelimit.NewWindow[string](failLimit48, opts.PenCodeFailWindow, 8192)
 	penWideAlertLim := ratelimit.NewWindow[string](opts.PenWideAlertLimit, opts.PenWideAlertWindow, 1)
 
 	mux := http.NewServeMux()
@@ -85,7 +94,9 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 			return
 		}
 		now := s.Clock()
-		ipKey := ratelimit.Key(clientIPFromTrustedProxies(r, trustedProxies))
+		rawIP := clientIPFromTrustedProxies(r, trustedProxies)
+		ipKey := ratelimit.Key(rawIP)
+		ipKey48 := ratelimit.CoarseIPv6Key(rawIP)
 		if ok, retry := totalLim.Allow(ipKey, now); !ok {
 			writeError(logger, w, &apiError{
 				status:     http.StatusTooManyRequests,
@@ -93,6 +104,16 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 				retryAfter: retry,
 			})
 			return
+		}
+		if ipKey48 != "" {
+			if ok, retry := totalLim48.Allow(ipKey48, now); !ok {
+				writeError(logger, w, &apiError{
+					status:     http.StatusTooManyRequests,
+					msg:        "too many requests; try again shortly",
+					retryAfter: retry,
+				})
+				return
+			}
 		}
 		var in struct {
 			Token   string `json:"token"`
@@ -102,7 +123,8 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 		if !readJSON(w, r, &in) {
 			return
 		}
-		if ok, retry := failLim.Check(ipKey, now); !ok {
+		ok, retry, releaseFail := failLim.Reserve(ipKey, opts.PenCodeFailLimit, now)
+		if !ok {
 			writeError(logger, w, &apiError{
 				status:     http.StatusTooManyRequests,
 				msg:        "too many failed attempts; try again shortly",
@@ -110,11 +132,35 @@ func PublicHandlerWithOptions(s *registrar.Service, opts PublicHandlerOptions) h
 			})
 			return
 		}
+		var releaseFail48 func()
+		if ipKey48 != "" {
+			var ok48 bool
+			var retry48 int
+			ok48, retry48, releaseFail48 = failLim48.Reserve(ipKey48, failLimit48, now)
+			if !ok48 {
+				releaseFail()
+				writeError(logger, w, &apiError{
+					status:     http.StatusTooManyRequests,
+					msg:        "too many failed attempts; try again shortly",
+					retryAfter: retry48,
+				})
+				return
+			}
+		}
+		keepFail := false
+		defer func() {
+			if !keepFail {
+				releaseFail()
+				if releaseFail48 != nil {
+					releaseFail48()
+				}
+			}
+		}()
 		enr, err := s.RedeemWithPurpose(r.Context(), in.Token, strings.ToLower(strings.TrimSpace(in.Handle)), in.Purpose)
 		if err != nil {
 			var de *registrar.Error
 			if errors.As(err, &de) && de.InvalidToken {
-				failLim.Record(ipKey, now)
+				keepFail = true
 				if ok, _ := penWideAlertLim.Allow("pen", now); !ok {
 					s.RecordPenCodeBruteForceAlert(fmt.Sprintf("%d/%s", opts.PenWideAlertLimit, opts.PenWideAlertWindow))
 				}
@@ -625,6 +671,10 @@ func (a *meshAPI) handleCreateInvite(w http.ResponseWriter, r *http.Request, c c
 		TTLHours float64 `json:"ttl_hours"`
 	}
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if math.IsNaN(in.TTLHours) || math.IsInf(in.TTLHours, 0) || in.TTLHours < 0 || in.TTLHours > 24*365 {
+		writeError(a.logger, w, httpBad("ttl_hours must be between 0 and 8760"))
 		return
 	}
 	inv, err := a.svc.MintInvite(c.actor(), in.Role, in.Note, time.Duration(in.TTLHours*float64(time.Hour)))

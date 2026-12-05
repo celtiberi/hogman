@@ -203,6 +203,7 @@ func (s *Store) PenCodeByHash(hash string) (*PenCode, error) {
 // ExtendActivePenCode updates expires_at on the currently open, unexpired pen code.
 func (s *Store) ExtendActivePenCode(newExpiresAt int64, actor string) (*PenCode, error) {
 	var out *PenCode
+	expired := false
 	err := withImmediateTx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()
 		ts := s.unixNow()
@@ -216,13 +217,17 @@ func (s *Store) ExtendActivePenCode(newExpiresAt int64, actor string) (*PenCode,
 			if _, cerr := c.ExecContext(ctx, `UPDATE pen_codes SET closed_at = ?, close_reason = 'expired' WHERE id = ? AND closed_at IS NULL`, p.ExpiresAt, p.ID); cerr != nil {
 				return cerr
 			}
-			_ = insertAuditTx(ctx, c, ts, AuditRecord{
+			if aerr := insertAuditTx(ctx, c, ts, AuditRecord{
 				Actor:  "system",
 				Action: "pen_code.auto_close",
 				Target: fmt.Sprintf("pen_code#%d", p.ID),
 				Detail: "expired",
-			})
-			return ErrNotFound
+			}); aerr != nil {
+				return aerr
+			}
+			// Commit the expired auto-close + audit row, then return ErrNotFound below.
+			expired = true
+			return nil
 		}
 		if _, err := c.ExecContext(ctx, `UPDATE pen_codes SET expires_at = ? WHERE id = ? AND closed_at IS NULL`, newExpiresAt, p.ID); err != nil {
 			return err
@@ -239,7 +244,13 @@ func (s *Store) ExtendActivePenCode(newExpiresAt int64, actor string) (*PenCode,
 		out = p
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	if expired {
+		return nil, ErrNotFound
+	}
+	return out, nil
 }
 
 // CloseActivePenCode closes the currently open pen code (if any) and returns

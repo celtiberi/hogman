@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,7 +98,8 @@ func TestWriteErrorTranslation(t *testing.T) {
 		{"conflict", &registrar.Error{Kind: registrar.KindConflict, Msg: "handle taken"}, 409, "handle taken", ""},
 		{"rate limited", &registrar.Error{Kind: registrar.KindRateLimited, Msg: "slow down", RetryAfter: 42}, 429, "slow down", "42"},
 		{"unavailable", &registrar.Error{Kind: registrar.KindUnavailable, Msg: "not configured"}, 503, "not configured", ""},
-		{"challenge error", &acme.ChallengeError{Status: 429, Msg: "acme throttle", RetryAfter: 17}, 429, "acme throttle", "17"},
+		{"challenge error 429 safe", &acme.ChallengeError{Status: 429, Msg: "acme throttle", RetryAfter: 17}, 429, "acme throttle", "17"},
+		{"challenge error 429 html sanitized", &acme.ChallengeError{Status: 429, Msg: "<html>upstream proxy throttle</html>", RetryAfter: 17}, 429, "challenge DNS rate limited", "17"},
 		{"opaque internal", errors.New("sqlite secret table detail"), 500, "internal error", ""},
 	}
 
@@ -170,5 +173,80 @@ func TestRecoverAndLogHandlesPanicsAnd5xx(t *testing.T) {
 	}
 	if got := strings.Count(buf.String(), "http server error"); got != 1 {
 		t.Fatalf("nested recoverAndLog logged %d times, want 1 (%q)", got, buf.String())
+	}
+}
+
+func TestWriteErrorSanitizes5xxChallengeError(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	rec := httptest.NewRecorder()
+	writeError(logger, rec, &acme.ChallengeError{
+		Status: http.StatusBadGateway,
+		Msg:    "dial unix /run/hogman-challenge-dns/api.sock: connect: connection refused",
+	})
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("502 ChallengeError status = %d, want 502", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "api.sock") || strings.Contains(rec.Body.String(), "/run/") {
+		t.Fatalf("5xx ChallengeError leaked socket path in body: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "challenge DNS unavailable") {
+		t.Fatalf("5xx ChallengeError body = %q, want generic message", rec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "api.sock") {
+		t.Fatalf("expected full 5xx ChallengeError logged internally, got %q", logBuf.String())
+	}
+
+	// 4xx ChallengeError must also return fixed text instead of raw upstream HTML/proxy body.
+	rec4 := httptest.NewRecorder()
+	writeError(logger, rec4, &acme.ChallengeError{
+		Status: http.StatusBadRequest,
+		Msg:    "<html><body>internal proxy details</body></html>",
+	})
+	if rec4.Code != http.StatusBadRequest || strings.Contains(rec4.Body.String(), "<html>") {
+		t.Fatalf("4xx ChallengeError leaked raw body: code=%d body=%s", rec4.Code, rec4.Body.String())
+	}
+}
+
+func TestStartScriptHandlerLogsAlertOnInvalidBundleFallback(t *testing.T) {
+	joinDir := t.TempDir()
+	bundleDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(joinDir, "start.sh"), []byte("#!/bin/sh\nHOGMAN_BAKED_HOST=\"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Point current symlink to a non-existent version to trigger invalid-bundle fallback.
+	if err := os.Symlink("v999", filepath.Join(bundleDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	h := newStartScriptHandler("bobo.gate.example", joinDir, bundleDir, uint32(os.Getuid()), logger)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/hogman/start.sh", nil)
+	h.serve(rec, req, "start.sh")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fallback serveStartSh status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `HOGMAN_BAKED_HOST='bobo.gate.example'`) {
+		t.Fatalf("fallback start.sh did not bake host: %s", rec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "ALERT") {
+		t.Fatalf("expected ALERT log on invalid bundle fallback, got %q", logBuf.String())
+	}
+
+	// Deactivated bundle (absent current symlink) should log INFO without ALERT.
+	_ = os.Remove(filepath.Join(bundleDir, "current"))
+	logBuf.Reset()
+	rec = httptest.NewRecorder()
+	h.serve(rec, req, "start.sh")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deactivated serveStartSh status = %d, want 200", rec.Code)
+	}
+	if strings.Contains(logBuf.String(), "ALERT") {
+		t.Fatalf("deactivated bundle unexpectedly logged ALERT: %q", logBuf.String())
 	}
 }

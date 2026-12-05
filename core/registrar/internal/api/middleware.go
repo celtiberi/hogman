@@ -432,7 +432,42 @@ func writeError(logger *slog.Logger, w http.ResponseWriter, err error) {
 		if ce.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(ce.RetryAfter))
 		}
-		writeJSON(w, ce.Status, map[string]string{"error": ce.Msg})
+		if logger == nil {
+			logger = slog.Default()
+		}
+		status := ce.Status
+		var msg string
+		switch {
+		case status == http.StatusBadRequest:
+			logger.Warn("challenge DNS rejected request", "status", status, "err", ce.Msg)
+			msg = "invalid challenge DNS request"
+		case status == http.StatusForbidden:
+			logger.Warn("challenge DNS rejected request", "status", status, "err", ce.Msg)
+			msg = "challenge DNS forbidden"
+		case status == http.StatusNotFound:
+			logger.Warn("challenge DNS rejected request", "status", status, "err", ce.Msg)
+			msg = "challenge DNS record not found"
+		case status == http.StatusConflict:
+			logger.Warn("challenge DNS rejected request", "status", status, "err", ce.Msg)
+			msg = "challenge DNS conflict"
+		case status == http.StatusTooManyRequests:
+			logger.Warn("challenge DNS rate limited", "status", status, "err", ce.Msg)
+			if isSafeRateLimitMsg(ce.Msg) {
+				msg = strings.TrimSpace(ce.Msg)
+			} else {
+				msg = "challenge DNS rate limited; try again shortly"
+			}
+		case status >= 400 && status < 500:
+			logger.Warn("challenge DNS rejected request", "status", status, "err", ce.Msg)
+			msg = "challenge DNS rejected request"
+		default:
+			logger.Error("challenge DNS error", "status", status, "err", ce.Msg)
+			if status < 500 || status > 599 {
+				status = http.StatusServiceUnavailable
+			}
+			msg = "challenge DNS unavailable"
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	if logger == nil {
@@ -440,4 +475,20 @@ func writeError(logger *slog.Logger, w http.ResponseWriter, err error) {
 	}
 	logger.Error("internal error", "err", err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+}
+
+func isSafeRateLimitMsg(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 200 {
+		return false
+	}
+	if strings.ContainsAny(s, "<>\r\n\x00") || strings.Contains(s, "://") || strings.Contains(s, "/run/") || strings.Contains(s, ".sock") {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"golang.org/x/term"
 
@@ -161,11 +162,7 @@ func parseBoolFlag(flags map[string]string, name string) (bool, error) {
 }
 
 func table(rows [][]string) {
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	for _, r := range rows {
-		fmt.Fprintln(tw, strings.Join(r, "\t"))
-	}
-	tw.Flush()
+	tableTo(os.Stdout, rows)
 }
 
 func ts(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") }
@@ -618,7 +615,7 @@ func sanitizeCLICell(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			b.WriteByte('?')
 			continue
 		}
@@ -630,7 +627,11 @@ func sanitizeCLICell(s string) string {
 func tableTo(w io.Writer, rows [][]string) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, r := range rows {
-		fmt.Fprintln(tw, strings.Join(r, "\t"))
+		clean := make([]string, len(r))
+		for i, cell := range r {
+			clean[i] = sanitizeCLICell(cell)
+		}
+		fmt.Fprintln(tw, strings.Join(clean, "\t"))
 	}
 	tw.Flush()
 }

@@ -428,9 +428,9 @@ func (s *Service) normaliseName(raw string) (string, error) {
 	return n, nil
 }
 
-// refreshActorLocked reloads a non-CLI actor from SQLite under s.mu so racing
-// kicks, suspensions, or role demotions take effect before authorizing mutations.
-func (s *Service) refreshActorLocked(a Actor) (Actor, error) {
+// refreshActorReadOnly reloads a non-CLI actor directly from SQLite without
+// acquiring s.mu so read-only endpoints never stall behind Headscale RPCs.
+func (s *Service) refreshActorReadOnly(a Actor) (Actor, error) {
 	if a.CLI {
 		return a, nil
 	}
@@ -447,13 +447,17 @@ func (s *Service) refreshActorLocked(a Actor) (Actor, error) {
 	return Actor{Member: m}, nil
 }
 
-// RefreshActor reloads a non-CLI actor from SQLite under s.mu so endpoints
-// that authorize privileged actions outside Service methods (e.g. token minting)
-// never act on stale role or status snapshots.
+// refreshActorLocked reloads a non-CLI actor from SQLite under s.mu so racing
+// kicks, suspensions, or role demotions take effect before authorizing mutations.
+func (s *Service) refreshActorLocked(a Actor) (Actor, error) {
+	return s.refreshActorReadOnly(a)
+}
+
+// RefreshActor reloads a non-CLI actor from SQLite so endpoints that authorize
+// privileged actions outside Service methods (e.g. token minting) never act on
+// stale role or status snapshots, without blocking behind Headscale RPCs.
 func (s *Service) RefreshActor(a Actor) (Actor, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refreshActorLocked(a)
+	return s.refreshActorReadOnly(a)
 }
 
 // requireSelfOrManageable enforces the role hierarchy for actions that a member
