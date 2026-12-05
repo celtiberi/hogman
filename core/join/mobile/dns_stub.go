@@ -382,21 +382,13 @@ func validDNSReply(req, resp *dns.Msg) bool {
 	if req == nil || resp == nil || !resp.Response || resp.Id != req.Id {
 		return false
 	}
-	if len(req.Question) != 1 {
+	if len(req.Question) != 1 || len(resp.Question) != 1 {
 		return false
 	}
-	if len(resp.Question) > 0 {
-		if len(resp.Question) != 1 {
-			return false
-		}
-		rq := req.Question[0]
-		aq := resp.Question[0]
-		if !strings.EqualFold(dns.Fqdn(aq.Name), dns.Fqdn(rq.Name)) ||
-			aq.Qtype != rq.Qtype || aq.Qclass != rq.Qclass {
-			return false
-		}
-	}
-	return true
+	rq := req.Question[0]
+	aq := resp.Question[0]
+	return strings.EqualFold(dns.Fqdn(aq.Name), dns.Fqdn(rq.Name)) &&
+		aq.Qtype == rq.Qtype && aq.Qclass == rq.Qclass
 }
 
 func clientMaxUDPSize(req *dns.Msg, maxUDP int) int {
@@ -632,13 +624,9 @@ func (s *SplitDNSStub) defaultForwardUpstream(ctx context.Context, raw []byte, s
 }
 
 func exchangeDNS(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, req *dns.Msg, raw []byte, maxRespBytes int) ([]byte, error) {
-	reply, err := exchangeUDP(ctx, dialer, target, raw)
+	reply, parsed, err := exchangeUDP(ctx, dialer, target, req, raw)
 	if err != nil {
 		return nil, err
-	}
-	var parsed dns.Msg
-	if err := parsed.Unpack(reply); err != nil || !validDNSReply(req, &parsed) {
-		return nil, errors.New("invalid upstream UDP DNS reply")
 	}
 	// If the UDP response is truncated (TC=1), retry over TCP only when the
 	// TCP response can fit within the TUN's UDP payload budget; otherwise keep
@@ -654,24 +642,42 @@ func exchangeDNS(ctx context.Context, dialer *net.Dialer, target netip.AddrPort,
 	return reply, nil
 }
 
-func exchangeUDP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, raw []byte) ([]byte, error) {
+func exchangeUDP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, req *dns.Msg, raw []byte) ([]byte, *dns.Msg, error) {
 	conn, err := dialer.DialContext(ctx, "udp", target.String())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer conn.Close()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
 	if _, err := conn.Write(raw); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	buf := make([]byte, maxDNSWireBytes)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return nil, err
+	// Keep reading until a valid reply matching TXID + QR=1 + Question arrives
+	// or the deadline/context expires, so a single stray/spoofed datagram
+	// cannot abort the lookup with SERVFAIL.
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			return nil, nil, err
+		}
+		var parsed dns.Msg
+		if parsed.Unpack(buf[:n]) == nil && validDNSReply(req, &parsed) {
+			out := make([]byte, n)
+			copy(out, buf[:n])
+			return out, &parsed, nil
+		}
 	}
-	return buf[:n], nil
 }
 
 func exchangeTCP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, raw []byte) ([]byte, error) {
@@ -686,6 +692,10 @@ func exchangeTCP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort,
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
 	framed := make([]byte, 2+len(raw))
 	binary.BigEndian.PutUint16(framed[:2], uint16(len(raw)))
 	copy(framed[2:], raw)

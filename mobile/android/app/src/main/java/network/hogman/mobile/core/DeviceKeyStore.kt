@@ -56,16 +56,27 @@ object DeviceKeyStore {
         }
     }
 
+    internal data class UnwrappedDek(val dek: ByteArray, val isLegacy: Boolean)
+
     private fun loadOrCreateDek(context: Context): ByteArray = synchronized(lock) {
         val kek = getOrCreateKek()
         val file = File(context.noBackupFilesDir, DEK_FILENAME)
         if (file.exists()) {
-            return unwrapDek(kek, file.readBytes())
+            val unwrapped = unwrapDekWithKey(kek, file.readBytes())
+            if (unwrapped.isLegacy) {
+                // Upgrade pre-v1 unversioned blobs to v1 AAD on first successful unwrap
+                // so the no-AAD path does not stay live on disk.
+                try {
+                    writeAtomic(file, wrapDekWithKey(kek, unwrapped.dek))
+                } catch (_: Throwable) {
+                }
+            }
+            return unwrapped.dek
         }
         val dek = ByteArray(DEK_BYTES)
         SecureRandom().nextBytes(dek)
         try {
-            val wrapped = wrapDek(kek, dek)
+            val wrapped = wrapDekWithKey(kek, dek)
             writeAtomic(file, wrapped)
             return dek.copyOf()
         } finally {
@@ -110,7 +121,7 @@ object DeviceKeyStore {
         return gen.generateKey()
     }
 
-    private fun wrapDek(kek: SecretKey, dek: ByteArray): ByteArray {
+    internal fun wrapDekWithKey(kek: SecretKey, dek: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, kek)
         cipher.updateAAD(DEK_AAD_V1)
@@ -124,36 +135,36 @@ object DeviceKeyStore {
         return out
     }
 
-    private fun unwrapDek(kek: SecretKey, blob: ByteArray): ByteArray {
+    internal fun unwrapDekWithKey(kek: SecretKey, blob: ByteArray): UnwrappedDek {
         val v1Size = 1 + GCM_IV_BYTES + DEK_BYTES + GCM_TAG_BYTES
         val legacySize = GCM_IV_BYTES + DEK_BYTES + GCM_TAG_BYTES
         val iv: ByteArray
         val ciphertext: ByteArray
-        val useAad: Boolean
+        val isLegacy: Boolean
         when {
             blob.size == v1Size && blob[0] == BLOB_VERSION_V1 -> {
                 iv = blob.copyOfRange(1, 1 + GCM_IV_BYTES)
                 ciphertext = blob.copyOfRange(1 + GCM_IV_BYTES, blob.size)
-                useAad = true
+                isLegacy = false
             }
 
             blob.size == legacySize -> {
                 // Backward-compatible unwrap for pre-v1 blobs without version prefix/AAD.
                 iv = blob.copyOfRange(0, GCM_IV_BYTES)
                 ciphertext = blob.copyOfRange(GCM_IV_BYTES, blob.size)
-                useAad = false
+                isLegacy = true
             }
 
             else -> throw IllegalArgumentException("corrupted wrapped device key blob")
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
-        if (useAad) {
+        if (!isLegacy) {
             cipher.updateAAD(DEK_AAD_V1)
         }
         val dek = cipher.doFinal(ciphertext)
         require(dek.size == DEK_BYTES) { "unexpected device key length ${dek.size}" }
-        return dek
+        return UnwrappedDek(dek = dek, isLegacy = isLegacy)
     }
 
     private fun writeAtomic(dest: File, bytes: ByteArray) {

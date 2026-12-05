@@ -148,6 +148,7 @@ final class HogmanModelsTests: XCTestCase {
 
         let pens = try HogmanCoreBridge.listPens(dataDir: tmpDir.path)
         XCTAssertTrue(pens.isEmpty)
+        XCTAssertFalse(HogmanCoreBridge.isDebugCoreBuild())
     }
 
     func testApiEnvelopeDecodesHandleRequiredErrorCode() throws {

@@ -106,3 +106,9 @@ func TestCopyStateKeyRejectsInvalid(t *testing.T) {
 		t.Fatal("expected error for 16-byte key")
 	}
 }
+
+func TestCABIBuildModeRelease(t *testing.T) {
+	if got := callIsDebugBuild(); got != 0 {
+		t.Fatalf("hogman_is_debug_build() = %d in release build, want 0", got)
+	}
+}

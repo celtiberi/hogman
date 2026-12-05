@@ -39,6 +39,18 @@ public enum HogmanCoreBridge {
         return activeReconfigBox
     }
 
+    /// Returns true if the linked HogmanCore archive was compiled with `-tags hogman_mobile_debug`.
+    public static func isDebugCoreBuild() -> Bool {
+        hogman_is_debug_build() != 0
+    }
+
+    /// Fails closed at runtime if a debug HogmanCore archive is ever linked into a Release build.
+    public static func assertReleaseCoreBuild() {
+        #if !DEBUG
+        precondition(!isDebugCoreBuild(), "Refusing to run debug HogmanCore in a Release build")
+        #endif
+    }
+
     public static func parseLink(_ rawLink: String) throws -> ParsedLink {
         let json = rawLink.withCString { cLink in
             takeCString(hogman_parse_link(UnsafeMutablePointer(mutating: cLink)))
@@ -53,6 +65,7 @@ public enum HogmanCoreBridge {
         deviceName: String,
         controlCAPEM: String = ""
     ) throws -> PenMeta {
+        assertReleaseCoreBuild()
         let json: String = try DeviceKeyStore.withStateKey { keyPtr, keyLen in
             dataDir.withCString { cDir in
                 rawLink.withCString { cLink in
@@ -93,6 +106,7 @@ public enum HogmanCoreBridge {
         upstreamDNSJSON: String = "[]",
         onReconfig: @escaping (TunnelReconfig) -> Int32
     ) throws -> TunnelStatus {
+        assertReleaseCoreBuild()
         let newBox = TunnelReconfigBox(handler: onReconfig)
 
         // Stop any previous tunnel first so old Go goroutines exit before swapping the box.

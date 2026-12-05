@@ -63,6 +63,10 @@ func callLeave(dir string, key []byte, zone string, force bool) string {
 	return takeAndFree(hogman_leave(cDir, keyPtr, C.size_t(len(key)), cZone, f))
 }
 
+func callIsDebugBuild() int {
+	return int(hogman_is_debug_build())
+}
+
 func testCopyStateKey(b []byte) ([]byte, error) {
 	if b == nil {
 		return copyStateKey(nil, 32)

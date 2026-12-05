@@ -127,7 +127,7 @@ docs/mobile.md                            # This specification
 Placing the Go mobile package at `core/join/mobile/` lets it import `hogman/join/internal/{link,penapi,peerstatus}` directly with a single `go.mod` and a single pinned `tailscale.com` version — zero duplicate link parsing, invite redemption, or peer-status logic.
 
 ### Why C-ABI (`c-shared` / `c-archive`) Instead of `gomobile`
-The boundary between Swift/Kotlin and Go is small (9 coarse-grained JSON/callback calls). Using Go's built-in `-buildmode=c-shared` (Android) and `-buildmode=c-archive` (iOS):
+The boundary between Swift/Kotlin and Go is small (10 coarse-grained JSON/callback calls). Using Go's built-in `-buildmode=c-shared` (Android) and `-buildmode=c-archive` (iOS):
 - Requires no `golang.org/x/mobile` code generator (which routinely lags new Go releases).
 - Passes all `ts_omit_*` build tags cleanly and deterministically in CI.
 - Links cleanly with `-Wl,-z,max-page-size=16384` under Android NDK 28 to satisfy Google Play's 16 KB ELF page-alignment requirement (API 35+).
@@ -154,6 +154,7 @@ All string returns are heap-allocated UTF-8 JSON (`{"ok":true,...}` or `{"ok":fa
 | `hogman_status()` | Returns `{state, zone, portal, self_ipv4, dns_ip, peer_routes, needs_login, error}`. |
 | `hogman_stop_tunnel()` | Gracefully shuts down the active tunnel engine, releases resources, and zeroes the in-memory DEK `[]byte`. |
 | `hogman_leave(data_dir, state_key, state_key_len, zone, force)` | Calls self-delete over the active tunnel when reachable (enforcing sole-owner safety unless `force`), stops the tunnel if active for `zone`, and deletes `<data_dir>/pens/<zone>`. UI must require typing the exact pen name before passing `force=true` (matching D-39). |
+| `hogman_is_debug_build()` | Returns `1` when compiled with `-tags hogman_mobile_debug`, `0` in release builds; asserted at runtime by both Android and iOS Release builds so a debug core cannot ship in production. |
 | `hogman_free(ptr)` | Frees a C string returned by any `hogman_*` call. |
 
 ---

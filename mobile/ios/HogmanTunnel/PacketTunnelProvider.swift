@@ -35,6 +35,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        HogmanCoreBridge.assertReleaseCoreBuild()
         guard let proto = protocolConfiguration as? NETunnelProviderProtocol,
               let rawZone = proto.providerConfiguration?["zone"] as? String else {
             completionHandler(HogmanError.core("Missing pen zone in VPN configuration."))

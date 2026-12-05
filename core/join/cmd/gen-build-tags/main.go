@@ -74,11 +74,9 @@ func main() {
 		os.Exit(1)
 	}
 	if strings.TrimSpace(*mobileAllowlistPath) != "" {
-		if _, err := os.Stat(*mobileAllowlistPath); err == nil {
-			if err := runWithRequired(*mobileAllowlistPath, splitNonEmpty(*mobileTargetsCSV), mobileRequiredAllowlist, *checkOnly, *listOnly, os.Stdout); err != nil {
-				fmt.Fprintf(os.Stderr, "gen-build-tags (mobile): %v\n", err)
-				os.Exit(1)
-			}
+		if err := runWithRequired(*mobileAllowlistPath, splitNonEmpty(*mobileTargetsCSV), mobileRequiredAllowlist, *checkOnly, *listOnly, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "gen-build-tags (mobile): %v\n", err)
+			os.Exit(1)
 		}
 	}
 }

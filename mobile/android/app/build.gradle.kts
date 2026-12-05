@@ -95,7 +95,7 @@ val verifyReleaseCoreNotDebug by tasks.registering {
     }
 }
 
-tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+tasks.matching { it.name == "preReleaseBuild" || it.name == "mergeReleaseJniLibFolders" }.configureEach {
     dependsOn(verifyReleaseCoreNotDebug)
 }
 

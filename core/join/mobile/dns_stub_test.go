@@ -397,5 +397,90 @@ func TestSplitDNSStubValidationReplyCheckAndMTUCap(t *testing.T) {
 	// 6. Close() returns cleanly even after repeated calls.
 	stub.Close()
 	stub.Close()
-	_ = time.Now()
+
+	// 7. validDNSReply requires the question section even on NOERROR.
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	emptyQ := new(dns.Msg)
+	emptyQ.Id = q.Id
+	emptyQ.Response = true
+	emptyQ.Rcode = dns.RcodeSuccess
+	if validDNSReply(q, emptyQ) {
+		t.Fatal("validDNSReply accepted NOERROR reply with zero questions")
+	}
+}
+
+func TestExchangeUDPIgnoresSpoofedReplyAndRespectsContextCancel(t *testing.T) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	target := netip.MustParseAddrPort(pc.LocalAddr().String())
+	req := new(dns.Msg)
+	req.SetQuestion("example.com.", dns.TypeA)
+	raw, err := req.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Server sends a spoofed wrong-TXID reply first, then the valid reply.
+	go func() {
+		buf := make([]byte, 2048)
+		n, addr, rerr := pc.ReadFrom(buf)
+		if rerr != nil {
+			return
+		}
+		var q dns.Msg
+		if q.Unpack(buf[:n]) != nil {
+			return
+		}
+		bad := new(dns.Msg)
+		bad.SetReply(&q)
+		bad.Id ^= 0x00ff
+		if b, perr := bad.Pack(); perr == nil {
+			_, _ = pc.WriteTo(b, addr)
+		}
+		good := new(dns.Msg)
+		good.SetReply(&q)
+		good.Answer = []dns.RR{
+			&dns.A{Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("93.184.216.34")},
+		}
+		if g, perr := good.Pack(); perr == nil {
+			_, _ = pc.WriteTo(g, addr)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	reply, err := exchangeDNS(ctx, &net.Dialer{Timeout: time.Second}, target, req, raw, 1252)
+	if err != nil {
+		t.Fatalf("exchangeDNS failed after stray spoofed packet: %v", err)
+	}
+	var parsed dns.Msg
+	if err := parsed.Unpack(reply); err != nil || len(parsed.Answer) != 1 {
+		t.Fatalf("unexpected reply after skipping spoofed packet: err=%v answers=%d", err, len(parsed.Answer))
+	}
+
+	// 2. Context cancellation wakes a silent UDP server immediately (well before deadline).
+	silentPC, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentPC.Close()
+	silentTarget := netip.MustParseAddrPort(silentPC.LocalAddr().String())
+
+	cancelCtx, cancelNow := context.WithTimeout(context.Background(), 5*time.Second)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancelNow()
+	}()
+	start := time.Now()
+	if _, _, err := exchangeUDP(cancelCtx, &net.Dialer{Timeout: 5 * time.Second}, silentTarget, req, raw); err == nil {
+		t.Fatal("expected error when context cancelled during silent UDP read")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("exchangeUDP ignored context cancellation (took %v)", elapsed)
+	}
 }

@@ -628,10 +628,12 @@ func TestJoinEnforcesPersonalPurposeAndShortCodeFlows(t *testing.T) {
 		t.Fatalf("Join(#d=) sent purpose=%q handle=%q meta=%+v", lastPurpose, lastHandle, meta)
 	}
 
-	// 2. Server-share code disguised as #d= must fail closed when registrar returns kind="server".
-	returnKind = "server"
-	if _, err := c.Join(dataDir, key, "https://bobo.example.com/join#d=k7m4-p9x2-q3w8", "", "iphone", ""); err == nil || !strings.Contains(err.Error(), "server share code") {
-		t.Fatalf("expected fail-closed server-share rejection, got: %v", err)
+	// 2. Non-personal kind ("server" or unknown) must fail closed.
+	for _, badKind := range []string{"server", "infra", "custom"} {
+		returnKind = badKind
+		if _, err := c.Join(dataDir, key, "https://bobo.example.com/join#d=k7m4-p9x2-q3w8", "", "iphone", ""); err == nil || !strings.Contains(err.Error(), "server share code") {
+			t.Fatalf("expected fail-closed rejection for kind=%q, got: %v", badKind, err)
+		}
 	}
 
 	// 3. Bare <pen>/<code> probes empty handle and returns typed error_code="handle_required".
@@ -655,5 +657,62 @@ func TestJoinEnforcesPersonalPurposeAndShortCodeFlows(t *testing.T) {
 	}
 	if lastHandle != "alice" || lastPurpose != "personal" {
 		t.Fatalf("bare code retry sent handle=%q purpose=%q", lastHandle, lastPurpose)
+	}
+}
+
+func TestTaggedSelfNodeDetectedAndPurged(t *testing.T) {
+	if selfHasDisallowedTags(nil) {
+		t.Fatal("nil Self should not report disallowed tags")
+	}
+	if selfHasDisallowedTags(&ipnstate.PeerStatus{}) {
+		t.Fatal("untagged Self should not report disallowed tags")
+	}
+	serverTags := views.SliceOf([]string{"tag:server"})
+	if !selfHasDisallowedTags(&ipnstate.PeerStatus{Tags: &serverTags}) {
+		t.Fatal("tag:server Self must be rejected")
+	}
+	otherTags := views.SliceOf([]string{"tag:infra"})
+	if !selfHasDisallowedTags(&ipnstate.PeerStatus{Tags: &otherTags}) {
+		t.Fatal("any tagged Self must be rejected")
+	}
+
+	// Verify purgeRejectedPen tears down the tunnel, preserves error status,
+	// and deletes the pen directory (encrypted state + profile-data).
+	c := NewController()
+	penDir := filepath.Join(t.TempDir(), "pens", "bobo.example.com")
+	if err := os.MkdirAll(filepath.Join(penDir, "profile-data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(penDir, encryptedStoreFilename), []byte("enc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	close(done)
+	at := &activeTunnel{
+		zone:   "bobo.example.com",
+		portal: "https://home.bobo.example.com",
+		penDir: penDir,
+		ctx:    ctx,
+		cancel: cancel,
+		done:   done,
+	}
+	c.mu.Lock()
+	c.active = at
+	c.lastStat = TunnelStatus{State: "connecting", Zone: at.zone, Portal: at.portal}
+	c.mu.Unlock()
+
+	const errMsg = "that is a server or tagged key; mobile devices join as personal devices only"
+	c.purgeRejectedPen(at, errMsg)
+
+	st := c.Status()
+	if st.State != "error" || st.Error != errMsg {
+		t.Fatalf("Status after purgeRejectedPen = %+v, want error=%q", st, errMsg)
+	}
+	if _, err := os.Stat(penDir); !os.IsNotExist(err) {
+		t.Fatalf("expected penDir %s wiped after purgeRejectedPen, stat err=%v", penDir, err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("expected tunnel context cancelled during purgeRejectedPen")
 	}
 }

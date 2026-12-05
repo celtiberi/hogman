@@ -555,3 +555,10 @@ Java_network_hogman_mobile_core_HogmanNative_nativeLeave(
 
     return take_go_json_bytes(env, res);
 }
+
+JNIEXPORT jboolean JNICALL
+Java_network_hogman_mobile_core_HogmanNative_nativeIsDebugBuild(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return hogman_is_debug_build() != 0 ? JNI_TRUE : JNI_FALSE;
+}

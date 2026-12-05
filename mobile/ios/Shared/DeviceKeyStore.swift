@@ -1,10 +1,12 @@
 import Foundation
+import os
 import Security
 
 /// Manages the non-cloneable 32-byte per-device state encryption key (DEK) and
 /// backup-excluded shared App Group data directory.
 public enum DeviceKeyStore {
     public static let appGroupID = "group.network.hogman.mobile"
+    private static let logger = Logger(subsystem: "network.hogman.mobile", category: "storage")
     private static let keychainService = "network.hogman.mobile.statekey"
     private static let keychainAccount = "hogman_state_dek_v1"
     private static let dekLength = 32
@@ -35,10 +37,14 @@ public enum DeviceKeyStore {
             withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         )
-        try? fm.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: dirURL.path
-        )
+        do {
+            try fm.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: dirURL.path
+            )
+        } catch {
+            logger.error("Failed to set file protection on data directory: \(error.localizedDescription, privacy: .public)")
+        }
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dirURL.setResourceValues(values)

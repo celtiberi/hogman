@@ -26,6 +26,7 @@ import (
 	// Upgrade: DERP (useproxy remains pruned in core/build-tags-allowlist.txt).
 	_ "tailscale.com/feature/derpwebsocket"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnauth"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/ipnstate"
 	tsdns "tailscale.com/net/dns"
@@ -301,7 +302,7 @@ func (c *Controller) Join(dataDir string, stateKey []byte, rawLink, handle, devi
 		if err != nil {
 			return nil, err
 		}
-		if en.Kind == "server" {
+		if en.Kind != "" && en.Kind != "personal" {
 			return nil, errors.New("that is a server share code; mobile devices join as personal devices only")
 		}
 		authKey = en.AuthKey
@@ -316,13 +317,16 @@ func (c *Controller) Join(dataDir string, stateKey []byte, rawLink, handle, devi
 		return nil, err
 	}
 
-	// Stop an active tunnel for this zone before replacing its encrypted state
-	// and plaintext netmap cache on disk.
+	// Hold lifecycleMu across stop-then-replace so a concurrent StartTunnel
+	// cannot reopen state files while we reset encrypted state and netmap cache.
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+
 	c.mu.Lock()
 	activeSameZone := c.active != nil && c.active.zone == zone
 	c.mu.Unlock()
 	if activeSameZone {
-		c.StopTunnel()
+		c.stopTunnelLocked()
 	}
 
 	dir := penDirPath(dataDir, zone)
@@ -713,20 +717,26 @@ func (c *Controller) watchTunnel(at *activeTunnel, meta *PenMeta, hadAuthKey boo
 		// Delete pending one-time authkey as soon as Headscale enrollment succeeds.
 		_ = os.Remove(filepath.Join(at.penDir, encryptedAuthKeyFile))
 
-		// Enforce personal-device role even for legacy unmarked keys: refuse
-		// tag:server nodes on mobile devices.
-		if st.Self != nil && st.Self.Tags != nil {
-			for _, t := range st.Self.Tags.All() {
-				if t == "tag:server" {
-					c.setStatusIfActive(at, TunnelStatus{
-						State:  "error",
-						Zone:   at.zone,
-						Portal: at.portal,
-						Error:  "that is a server key; mobile devices join as personal devices only",
-					})
-					return false
-				}
+		// Enforce personal-device role even for legacy unmarked keys: personal
+		// devices are always user-owned and untagged, so reject any tagged Self
+		// node (e.g. tag:server, tag:infra), expire it on Headscale via Logout,
+		// tear down the tunnel, and wipe local pen state so reconnect cannot
+		// re-register the node.
+		if selfHasDisallowedTags(st.Self) {
+			errMsg := "that is a server or tagged key; mobile devices join as personal devices only"
+			if at.lb != nil {
+				logoutCtx, cancel := context.WithTimeout(at.ctx, 5*time.Second)
+				_ = at.lb.Logout(logoutCtx, ipnauth.Self)
+				cancel()
 			}
+			c.setStatusIfActive(at, TunnelStatus{
+				State:  "error",
+				Zone:   at.zone,
+				Portal: at.portal,
+				Error:  errMsg,
+			})
+			go c.purgeRejectedPen(at, errMsg)
+			return false
 		}
 
 		selfIPv4, penDNS, peerRoutes, allowedPeers := ComputeTunnelPlan(st, meta.DNSServer)
@@ -817,6 +827,46 @@ func (c *Controller) setStatusIfActive(at *activeTunnel, st TunnelStatus) {
 		c.lastStat = st
 	}
 	c.mu.Unlock()
+}
+
+// IsDebugBuild reports whether this package was compiled with -tags hogman_mobile_debug.
+func IsDebugBuild() bool {
+	return allowCustomControlCA
+}
+
+func selfHasDisallowedTags(self *ipnstate.PeerStatus) bool {
+	return self != nil && self.Tags != nil && self.Tags.Len() > 0
+}
+
+// purgeRejectedPen tears down a tunnel rejected for carrying server/node tags,
+// preserves the error status so the platform VPN tears down cleanly, and wipes
+// the pen directory (encrypted state + profile-data) under lifecycleMu so the
+// next connect cannot re-register the node.
+func (c *Controller) purgeRejectedPen(at *activeTunnel, errMsg string) {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+
+	c.mu.Lock()
+	stillActive := c.active == at
+	c.mu.Unlock()
+	if stillActive {
+		c.stopTunnelLocked()
+		c.mu.Lock()
+		c.lastStat = TunnelStatus{
+			State:  "error",
+			Zone:   at.zone,
+			Portal: at.portal,
+			Error:  errMsg,
+		}
+		c.mu.Unlock()
+	}
+
+	c.mu.Lock()
+	samePenActive := c.active != nil && c.active.penDir == at.penDir
+	c.mu.Unlock()
+	if !samePenActive && at.penDir != "" {
+		_ = os.RemoveAll(at.penDir)
+	}
 }
 
 // ComputeTunnelPlan extracts the device's IPv4 mesh address, the verified
@@ -1011,7 +1061,7 @@ func (c *Controller) Leave(dataDir string, stateKey []byte, zone string, force b
 		if err := selfDeleteOverTunnel(zone, selfIPv4, penDNS, tunName, routesConfirmed, force, checkNeedsLogin); err != nil && !force {
 			return err
 		}
-		c.StopTunnel()
+		return c.stopZoneAndRemoveDir(zone, dir)
 	} else if !force && (at == nil || at.zone != zone || !stat.NeedsLogin) {
 		// Mirror desktop leave: if the pen server authoritatively reports 410
 		// deleted, clean local removal is safe without typed force confirmation.
@@ -1019,19 +1069,27 @@ func (c *Controller) Leave(dataDir string, stateKey []byte, zone string, force b
 			st := probePenStatusFn(meta.LoginServer, "", meta.ControlCA, 4*time.Second)
 			switch st.Kind {
 			case penapi.PenStatusDeleted:
-				if at != nil && at.zone == zone {
-					c.StopTunnel()
-				}
-				return os.RemoveAll(dir)
+				return c.stopZoneAndRemoveDir(zone, dir)
 			case penapi.PenStatusSleeping:
 				return fmt.Errorf("%s is currently asleep; confirm force leave by typing %s to remove it from this device", zone, zone)
 			}
 		}
 		return fmt.Errorf("connect to %s first so this device can be removed cleanly, or confirm force leave by typing %s", zone, zone)
-	} else if at != nil && at.zone == zone {
-		c.StopTunnel()
 	}
 
+	return c.stopZoneAndRemoveDir(zone, dir)
+}
+
+func (c *Controller) stopZoneAndRemoveDir(zone, dir string) error {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+
+	c.mu.Lock()
+	activeSameZone := c.active != nil && c.active.zone == zone
+	c.mu.Unlock()
+	if activeSameZone {
+		c.stopTunnelLocked()
+	}
 	return os.RemoveAll(dir)
 }
 

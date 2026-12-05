@@ -1,5 +1,7 @@
 package network.hogman.mobile.core
 
+import network.hogman.mobile.BuildConfig
+
 interface TunnelCallbackTarget {
     fun protectFd(fd: Int): Int
     fun onTunnelReconfig(reconfigUtf8: ByteArray): Int
@@ -9,7 +11,13 @@ object HogmanNative {
     init {
         System.loadLibrary("hogman")
         System.loadLibrary("hogman_jni")
+        if (!BuildConfig.DEBUG && nativeIsDebugBuild()) {
+            throw IllegalStateException("Refusing to run debug libhogman core in a release Android build")
+        }
     }
+
+    @JvmStatic
+    private external fun nativeIsDebugBuild(): Boolean
 
     @JvmStatic
     private external fun nativeParseLink(rawLinkUtf8: ByteArray): ByteArray?
