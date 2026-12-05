@@ -1,10 +1,13 @@
 import { createApiClient } from './js/api.js';
+import { createAuditSection } from './js/audit.js';
 import { renderBillingBanner, renderPenDelete, renderSettingsPlan } from './js/billing.js';
 import { createDeviceLinkAdder, createDevicesSection } from './js/devices.js';
 import { renderDirectory, renderOverview } from './js/directory.js';
 import { createPressTwice, showErrorIn } from './js/dom.js';
+import { createHerdSection } from './js/herd.js';
 import { createHostBuilderSection } from './js/host_builder.js';
-import { createAuditSection, createHerdSection, createInvitesSection, createPenCodeSection } from './js/members.js';
+import { createInvitesSection } from './js/invites.js';
+import { createPenCodeSection } from './js/pen_code.js';
 import { applyWorkTheme } from './js/theme.js';
 
 export const PORTAL_VIEWS = Object.freeze(['sites', 'devices', 'members', 'invite', 'activity', 'settings']);

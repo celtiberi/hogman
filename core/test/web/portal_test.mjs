@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 import { createApiClient } from '../../portal/js/api.js';
+import { createAuditSection, formatAuditDetail } from '../../portal/js/audit.js';
 import { renderBillingBanner, renderPenDelete, renderSettingsPlan } from '../../portal/js/billing.js';
 import { createDeviceLinkAdder, createDevicesSection, renderPendingDeviceKeys } from '../../portal/js/devices.js';
 import { renderDirectory, renderOverview } from '../../portal/js/directory.js';
@@ -15,8 +16,10 @@ import {
   formatUTCTime,
   relativeTime,
 } from '../../portal/js/dom.js';
+import { createHerdSection } from '../../portal/js/herd.js';
 import { createHostBuilderSection } from '../../portal/js/host_builder.js';
-import { createAuditSection, createHerdSection, createInvitesSection, createPenCodeSection, formatAuditDetail } from '../../portal/js/members.js';
+import { createInvitesSection } from '../../portal/js/invites.js';
+import { createPenCodeSection } from '../../portal/js/pen_code.js';
 import { applyWorkTheme } from '../../portal/js/theme.js';
 import { initPortal, PORTAL_VIEWS, resolvePortalView } from '../../portal/portal.js';
 
