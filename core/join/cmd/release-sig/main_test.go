@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -23,8 +24,11 @@ func TestReleaseSigKeygenSignAndVerify(t *testing.T) {
 	}
 	for _, priv := range []string{"ed25519.key.pem", "mldsa87.seed.pem"} {
 		fi, err := os.Stat(filepath.Join(keyDir, priv))
-		if err != nil || fi.Mode().Perm() != 0o600 {
-			t.Fatalf("%s mode = %v err=%v, want 0600", priv, fi.Mode().Perm(), err)
+		if err != nil {
+			t.Fatalf("stat %s: %v", priv, err)
+		}
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %v, want 0600", priv, fi.Mode().Perm())
 		}
 	}
 
