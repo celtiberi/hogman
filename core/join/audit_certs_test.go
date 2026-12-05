@@ -3,7 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,7 +76,7 @@ func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {
 		},
 	}
 
-	rep := evaluateCTAudit(zone, "crt.sh", now, known, entries, false)
+	rep := evaluateCTAudit(zone, "crt.sh", now, known, nil, entries, false)
 	if !rep.OK || rep.UnexpectedCount != 0 {
 		t.Fatalf("clean audit failed: %+v", rep)
 	}
@@ -86,7 +93,7 @@ func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {
 	}
 
 	// Now include expired certs explicitly.
-	repWithExp := evaluateCTAudit(zone, "crt.sh", now, known, entries, true)
+	repWithExp := evaluateCTAudit(zone, "crt.sh", now, known, nil, entries, true)
 	if len(repWithExp.Expired) != 1 || repWithExp.Expired[0].Name != "retired."+zone {
 		t.Fatalf("includeExpired=true expired = %+v, want retired.%s", repWithExp.Expired, zone)
 	}
@@ -125,7 +132,7 @@ func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {
 		},
 	)
 
-	badRep := evaluateCTAudit(zone, "crt.sh", now, known, badEntries, false)
+	badRep := evaluateCTAudit(zone, "crt.sh", now, known, nil, badEntries, false)
 	if badRep.OK || badRep.UnexpectedCount != 5 {
 		t.Fatalf("bad audit = OK:%v unexpected:%d (findings=%+v), want OK:false unexpected:5",
 			badRep.OK, badRep.UnexpectedCount, badRep.Findings)
@@ -356,5 +363,140 @@ func TestAuditCertsRunnerEndToEndAndPrivacyGuards(t *testing.T) {
 	}
 	if len(gotArgs) != 1 || gotArgs[0] != "meadow" || !gotJSON || !gotExp {
 		t.Fatalf("routed args=%v json=%v includeExpired=%v, want [meadow] true true", gotArgs, gotJSON, gotExp)
+	}
+}
+
+func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
+	t.Parallel()
+	zone := "meadow.pens.hogman.network"
+	shareFQDN := "notes." + zone
+	base := t.TempDir()
+	sharesDir := t.TempDir()
+
+	penDir := filepath.Join(base, zone)
+	if err := os.MkdirAll(penDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &state.AgentConfig{
+		Zone:        zone,
+		LoginServer: "https://meadow.gate.hogman.network",
+		ProxyAddr:   "127.0.0.1:17656",
+	}
+	if err := cfg.Save(penDir); err != nil {
+		t.Fatal(err)
+	}
+	localShareDir := filepath.Join(sharesDir, zone, "notes")
+	if err := os.MkdirAll(localShareDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&state.ShareConfig{
+		Zone:        zone,
+		Name:        "notes",
+		LoginServer: cfg.LoginServer,
+		Target:      "http://127.0.0.1:8080",
+	}).Save(localShareDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a real leaf X.509 cert with known serial into CertMagic's shared store.
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSerial := new(big.Int)
+	wantSerial.SetString("04a1b2c3d4e5f60718293a4b5c6d7e8f", 16)
+	tmpl := &x509.Certificate{
+		SerialNumber: wantSerial,
+		Subject:      pkix.Name{CommonName: shareFQDN},
+		DNSNames:     []string{shareFQDN},
+		NotBefore:    time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:     time.Date(2027, 1, 30, 0, 0, 0, 0, time.UTC),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDir := filepath.Join(sharesDir, "acme", "certificates", "acme-v02.api.letsencrypt.org-directory", shareFQDN)
+	if err := os.MkdirAll(certDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(filepath.Join(certDir, shareFQDN+".crt"), pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var ctBody string
+	ctSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ctBody))
+	}))
+	defer ctSrv.Close()
+
+	runAudit := func(asJSON bool) (string, error) {
+		var out, errOut bytes.Buffer
+		r := &auditCertsRunner{
+			ui:         &ui.UI{Out: &out, Err: &errOut},
+			configBase: func() string { return base },
+			sharesBase: func() string { return sharesDir },
+			now:        func() time.Time { return time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC) },
+			sourceName: "crt.sh",
+			ctBaseURL:  ctSrv.URL + "/",
+			ctClient:   ctSrv.Client(),
+			verifyEndpoint: func(string, *state.AgentConfig) (agent.EndpointState, agent.EndpointDetail) {
+				return agent.EndpointUp, agent.EndpointDetail{}
+			},
+			fetchDirectory: func(context.Context, *state.AgentConfig) ([]string, error) {
+				return []string{shareFQDN}, nil
+			},
+		}
+		err := r.run([]string{"meadow"}, options{jsonOut: asJSON})
+		return out.String(), err
+	}
+
+	// 1. Matching active serial (with leading zeros / uppercase) + old expired serial -> OK.
+	ctBody = `[
+		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"0004A1B2C3D4E5F60718293A4B5C6D7E8F","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
+		{"id":9,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"deadbeef01","not_before":"2026-06-01T00:00:00","not_after":"2026-09-01T00:00:00"}
+	]`
+	outOK, err := runAudit(false)
+	if err != nil {
+		t.Fatalf("matching local share serial failed: %v\n%s", err, outOK)
+	}
+	if !strings.Contains(outOK, "local share cert verified") {
+		t.Fatalf("expected 'local share cert verified' in output:\n%s", outOK)
+	}
+
+	// 2. Rogue active Let's Encrypt cert for the SAME local share hostname with a
+	// different serial MUST be flagged separately from the legitimate cert (#2839).
+	ctBody = `[
+		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"04a1b2c3d4e5f60718293a4b5c6d7e8f","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
+		{"id":77,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"99999999999999999999999999999999","not_before":"2026-12-02T00:00:00","not_after":"2027-03-02T00:00:00"}
+	]`
+	outBad, err := runAudit(false)
+	if err == nil || !strings.Contains(err.Error(), "1 unexpected active certificate") {
+		t.Fatalf("rogue serial err = %v, want 1 unexpected active certificate\n%s", err, outBad)
+	}
+	if !strings.Contains(outBad, "KNOWN NAME — certificate not issued by this share") || !strings.Contains(outBad, "crt.sh#77") {
+		t.Fatalf("expected rogue local-share serial warning in output:\n%s", outBad)
+	}
+
+	jsonBad, err := runAudit(true)
+	if err != nil {
+		t.Fatalf("json mode err: %v", err)
+	}
+	var rep certAuditReport
+	if err := json.Unmarshal([]byte(jsonBad), &rep); err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+	if rep.OK || rep.UnexpectedCount != 1 || len(rep.Findings) != 2 {
+		t.Fatalf("rep = %+v, want OK=false UnexpectedCount=1 len(Findings)=2", rep)
+	}
+	if !rep.Findings[0].Unexpected || rep.Findings[0].LocalSerialMatch == nil || *rep.Findings[0].LocalSerialMatch {
+		t.Fatalf("first finding should be serial mismatch: %+v", rep.Findings[0])
+	}
+	if rep.Findings[1].Unexpected || rep.Findings[1].LocalSerialMatch == nil || !*rep.Findings[1].LocalSerialMatch {
+		t.Fatalf("second finding should be verified local cert: %+v", rep.Findings[1])
 	}
 }

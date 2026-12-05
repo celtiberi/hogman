@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -46,20 +50,23 @@ type directoryNameEntry struct {
 	Name string `json:"name"`
 }
 
-// certAuditFinding summarizes one deduplicated (hostname, issuer) certificate
-// entry found in Certificate Transparency logs for a pen zone.
+// certAuditFinding summarizes one deduplicated certificate entry found in
+// Certificate Transparency logs for a pen zone.
 type certAuditFinding struct {
-	Name           string   `json:"name"`
-	Issuer         string   `json:"issuer"`
-	IssuerOrg      string   `json:"issuer_org,omitempty"`
-	Known          bool     `json:"known"`
-	ExpectedIssuer bool     `json:"expected_issuer"`
-	Unexpected     bool     `json:"unexpected"`
-	Reasons        []string `json:"reasons,omitempty"`
-	NotBefore      string   `json:"not_before,omitempty"`
-	NotAfter       string   `json:"not_after,omitempty"`
-	LatestID       int64    `json:"latest_id,omitempty"`
-	CTEntries      int      `json:"ct_entries"`
+	Name             string   `json:"name"`
+	Issuer           string   `json:"issuer"`
+	IssuerOrg        string   `json:"issuer_org,omitempty"`
+	SerialNumber     string   `json:"serial_number,omitempty"`
+	Known            bool     `json:"known"`
+	ExpectedIssuer   bool     `json:"expected_issuer"`
+	LocalShare       bool     `json:"local_share,omitempty"`
+	LocalSerialMatch *bool    `json:"local_serial_match,omitempty"`
+	Unexpected       bool     `json:"unexpected"`
+	Reasons          []string `json:"reasons,omitempty"`
+	NotBefore        string   `json:"not_before,omitempty"`
+	NotAfter         string   `json:"not_after,omitempty"`
+	LatestID         int64    `json:"latest_id,omitempty"`
+	CTEntries        int      `json:"ct_entries"`
 }
 
 // certAuditReport is the structured result of `hogman audit-certs`.
@@ -198,6 +205,7 @@ func (r *auditCertsRunner) run(args []string, o options) error {
 	}
 
 	known := buildKnownPenHostnames(zone, dirNames, r.sharesDir())
+	localSerials := loadLocalShareCertSerials(zone, r.sharesDir())
 
 	src := r.ctSource()
 	// Always disclose on stderr which external public CT service is queried
@@ -216,7 +224,7 @@ func (r *auditCertsRunner) run(args []string, o options) error {
 		return errorf("could not query %s for %s: %v", src, zone, err)
 	}
 
-	rep := evaluateCTAudit(zone, src, r.clock(), known, entries, o.includeExpired)
+	rep := evaluateCTAudit(zone, src, r.clock(), known, localSerials, entries, o.includeExpired)
 	if o.jsonOut {
 		return r.ui.WriteJSON(rep)
 	}
@@ -289,6 +297,100 @@ func buildKnownPenHostnames(zone string, dirNames []string, sharesDir string) []
 	}
 	sort.Strings(out)
 	return out
+}
+
+// loadLocalShareCertSerials scans locally stored CertMagic certificates for
+// shares configured on this device in zone and returns a map of normalized
+// FQDN -> set of normalized lowercase hex leaf serial numbers (#2839).
+func loadLocalShareCertSerials(zone, sharesDir string) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	if sharesDir == "" {
+		return out
+	}
+	suffix := "." + zone
+	sharedCertsRoot := filepath.Join(sharesDir, "acme", "certificates")
+	for _, dir := range state.AllSharesIn(sharesDir, zone) {
+		sc, err := state.LoadShare(dir)
+		if err != nil {
+			continue
+		}
+		fqdn := normalizeDNSName(sc.FQDN())
+		if fqdn == "" || !strings.HasSuffix(fqdn, suffix) || strings.HasPrefix(fqdn, "*.") {
+			continue
+		}
+		patterns := []string{
+			filepath.Join(sharedCertsRoot, "*", fqdn, "*.crt"),
+			filepath.Join(dir, "acme", "certificates", "*", fqdn, "*.crt"),
+		}
+		for _, pat := range patterns {
+			matches, _ := filepath.Glob(pat)
+			for _, certPath := range matches {
+				serial, ok := readLeafCertSerial(certPath, fqdn)
+				if !ok {
+					continue
+				}
+				if out[fqdn] == nil {
+					out[fqdn] = map[string]bool{}
+				}
+				out[fqdn][serial] = true
+			}
+		}
+	}
+	return out
+}
+
+func readLeafCertSerial(certPath, wantFQDN string) (string, bool) {
+	raw, err := os.ReadFile(certPath)
+	if err != nil || len(raw) == 0 || len(raw) > 256*1024 {
+		return "", false
+	}
+	for len(raw) > 0 {
+		var blk *pem.Block
+		blk, raw = pem.Decode(raw)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return "", false
+		}
+		// Only inspect the leaf certificate matching this share's hostname.
+		if cert.IsCA || cert.SerialNumber == nil {
+			return "", false
+		}
+		if err := cert.VerifyHostname(wantFQDN); err != nil {
+			return "", false
+		}
+		s := normalizeHexSerial(cert.SerialNumber.Text(16))
+		return s, s != ""
+	}
+	return "", false
+}
+
+func normalizeHexSerial(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "0x")
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ':' || c == '-' || c == ' ' {
+			continue
+		}
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			b.WriteByte(c)
+			continue
+		}
+		return ""
+	}
+	clean := strings.TrimLeft(b.String(), "0")
+	if clean == "" && b.Len() > 0 {
+		return "0"
+	}
+	return clean
 }
 
 func ctCheckRedirect(req *http.Request, via []*http.Request) error {
@@ -365,9 +467,11 @@ func (r *auditCertsRunner) queryCTLog(ctx context.Context, zone string) ([]ctLog
 }
 
 type ctAggKey struct {
-	name    string
-	issuer  string
-	expired bool
+	name           string
+	issuer         string
+	expired        bool
+	serialMismatch bool
+	serial         string // populated only when serialMismatch is true so rogue certs stay distinct
 }
 
 type ctAggState struct {
@@ -376,7 +480,7 @@ type ctAggState struct {
 	hasAfter bool
 }
 
-func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, entries []ctLogEntry, includeExpired bool) certAuditReport {
+func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, localSerials map[string]map[string]bool, entries []ctLogEntry, includeExpired bool) certAuditReport {
 	knownSet := make(map[string]bool, len(knownNames))
 	for _, n := range knownNames {
 		knownSet[normalizeDNSName(n)] = true
@@ -398,6 +502,7 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, en
 		sanIssuer := penapi.SanitizeAPIErrorMsg(e.IssuerName)
 		issuerOrg := penapi.SanitizeAPIErrorMsg(parseIssuerOrg(e.IssuerName))
 		expectedIss := isExpectedCTIssuer(issuerOrg)
+		normSerial := normalizeHexSerial(e.SerialNumber)
 
 		seenInEntry := make(map[string]bool, len(names))
 		for _, rawName := range names {
@@ -412,7 +517,19 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, en
 
 			sanName := penapi.SanitizeAPIErrorMsg(dnsName)
 			isKnown := knownSet[dnsName]
-			unexpected := !isKnown || !expectedIss
+			localSet := localSerials[dnsName]
+			isLocalShare := len(localSet) > 0
+			var localMatchPtr *bool
+			serialMismatch := false
+			if isLocalShare && normSerial != "" {
+				matched := localSet[normSerial]
+				localMatchPtr = &matched
+				if !expired && !matched {
+					serialMismatch = true
+				}
+			}
+
+			unexpected := !isKnown || !expectedIss || serialMismatch
 			var reasons []string
 			if !isKnown {
 				reasons = append(reasons, "not_in_directory")
@@ -420,20 +537,34 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, en
 			if !expectedIss {
 				reasons = append(reasons, "unexpected_issuer")
 			}
+			if serialMismatch {
+				reasons = append(reasons, "serial_mismatch")
+			}
 
-			k := ctAggKey{name: sanName, issuer: sanIssuer, expired: expired}
+			k := ctAggKey{
+				name:           sanName,
+				issuer:         sanIssuer,
+				expired:        expired,
+				serialMismatch: serialMismatch,
+			}
+			if serialMismatch {
+				k.serial = normSerial
+			}
 			cur, ok := agg[k]
 			if !ok {
 				f := certAuditFinding{
-					Name:           sanName,
-					Issuer:         sanIssuer,
-					IssuerOrg:      issuerOrg,
-					Known:          isKnown,
-					ExpectedIssuer: expectedIss,
-					Unexpected:     unexpected,
-					Reasons:        reasons,
-					LatestID:       e.ID,
-					CTEntries:      1,
+					Name:             sanName,
+					Issuer:           sanIssuer,
+					IssuerOrg:        issuerOrg,
+					SerialNumber:     normSerial,
+					Known:            isKnown,
+					ExpectedIssuer:   expectedIss,
+					LocalShare:       isLocalShare,
+					LocalSerialMatch: localMatchPtr,
+					Unexpected:       unexpected,
+					Reasons:          reasons,
+					LatestID:         e.ID,
+					CTEntries:        1,
 				}
 				if hasNB {
 					f.NotBefore = nb.UTC().Format(time.RFC3339)
@@ -459,6 +590,9 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, en
 				cur.notAfter = na
 				cur.hasAfter = hasNA
 				cur.finding.LatestID = e.ID
+				if normSerial != "" {
+					cur.finding.SerialNumber = normSerial
+				}
 				if hasNB {
 					cur.finding.NotBefore = nb.UTC().Format(time.RFC3339)
 				}
@@ -661,8 +795,8 @@ func printCertAuditReport(u *ui.UI, rep certAuditReport, includeExpired bool) {
 		return
 	}
 	u.Say("! %d unexpected active certificate(s) found (%d active checked).", rep.UnexpectedCount, rep.ActiveChecked)
-	u.Say("  Note: recently stopped or renamed shares keep valid certificates in public CT logs until expiry.")
-	u.Say("  Investigate any hostname or issuer you do not recognize.")
+	u.Say("  Note: recently stopped, renamed, or renewed share certificates remain active in public CT logs until expiry.")
+	u.Say("  Investigate any hostname, issuer, or certificate serial you do not recognize.")
 }
 
 func printFindingLine(u *ui.UI, f certAuditFinding, expired bool) {
@@ -688,6 +822,10 @@ func printFindingLine(u *ui.UI, f certAuditFinding, expired bool) {
 		}
 	}
 	if !f.Unexpected {
+		if f.LocalSerialMatch != nil && *f.LocalSerialMatch {
+			u.Say("  %s %-42s (%s, local share cert verified, %s)", icon, f.Name, issuerLabel, expLabel)
+			return
+		}
 		u.Say("  %s %-42s (%s, %s)", icon, f.Name, issuerLabel, expLabel)
 		return
 	}
@@ -697,6 +835,9 @@ func printFindingLine(u *ui.UI, f certAuditFinding, expired bool) {
 	}
 	if !f.ExpectedIssuer {
 		notes = append(notes, "UNEXPECTED ISSUER: "+issuerLabel)
+	}
+	if f.LocalSerialMatch != nil && !*f.LocalSerialMatch {
+		notes = append(notes, "KNOWN NAME — certificate not issued by this share")
 	}
 	ref := ""
 	if f.LatestID > 0 {
