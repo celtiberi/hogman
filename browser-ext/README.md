@@ -1,6 +1,6 @@
 # Hogman Browser Extension
 
-Minimal Manifest V3 browser extension for Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (128+), and LibreWolf that routes your Hogman pen sites (`*.pens.hogman.network`) straight to your local `hogman` proxy — even while an OS VPN (ProtonVPN, Mullvad, corporate VPNs) is connected and overriding macOS system proxy settings.
+Minimal Manifest V3 browser extension for Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (140+), and LibreWolf that routes your Hogman pen sites (`*.pens.hogman.network`) straight to your local `hogman` proxy — even while an OS VPN (ProtonVPN, Mullvad, corporate VPNs) is connected and overriding macOS system proxy settings.
 
 > **Status:** Published on the Chrome Web Store (`mgokdogedagoejnjmjpmbcmicbmhplkk`), with Firefox Add-ons (AMO, `hogman-browser@hogman.network`) review pending. Developers can also build and load unpacked builds locally from `browser-ext/dist/` using the steps below.
 >
@@ -14,14 +14,14 @@ Ordinary browsing is never routed through Hogman: non-pen traffic returns `DIREC
 2. The extension asks the native host for installed pens (`zone`, loopback `127.0.0.1:17000-26999` port, and HMAC-verified liveness).
 3. The extension validates every zone and port itself and builds its own fail-closed routing rules in memory — it never downloads or evaluates remote PAC scripts.
 4. **Fail-closed everywhere:** in every controllable state (no host, zero pens, paused, disabled pen, squatted port, or unknown pen), `pens.hogman.network` and `*.pens.hogman.network` route to `127.0.0.1:1` (never `DIRECT`), so pen hostnames never leak to public DNS.
-5. **Per-profile allowlist by default (D-19):** each browser profile starts with an empty allowlist (`enabledZones: {}`). No pen routes in a browser profile until you explicitly enable that pen in that profile's popup, keeping mutually untrusted pens isolated across browser profiles.
+5. **Per-profile allowlist by default:** each browser profile starts with an empty allowlist (`enabledZones: {}`). No pen routes in a browser profile until you explicitly enable that pen in that profile's popup, keeping mutually untrusted pens isolated across browser profiles.
 6. **Proxy conflict safety:** on Chromium, the extension checks `chrome.proxy.settings.get({})` (`levelOfControl`) and the native host's OS-proxy check before applying its PAC, refusing to silently overwrite another VPN/proxy extension or corporate OS proxy.
 7. **Firefox Private Windows:** Firefox disables extensions in Private Windows by default. Pen names opened in a Private Window go to public DNS unless you enable **"Run in Private Windows"** for Hogman in Add-ons.
 
 ## Permissions
 
 - **Chrome / Brave / Edge:** `proxy`, `nativeMessaging`, `storage` (no `host_permissions`, no `<all_urls>`, no `tabs`, no `cookies`, no `webRequest`).
-- **Firefox (128+):** `proxy`, `nativeMessaging`, `storage`, and `host_permissions` scoped strictly to `*://*.pens.hogman.network/*` and `*://pens.hogman.network/*` (required by Firefox for `browser.proxy.onRequest` URL filtering). Declares `data_collection_permissions: { required: ["none"] }`.
+- **Firefox (140+):** `proxy`, `nativeMessaging`, `storage`, and `host_permissions` scoped strictly to `*://*.pens.hogman.network/*` and `*://pens.hogman.network/*` (required by Firefox for `browser.proxy.onRequest` URL filtering). Declares `data_collection_permissions: { required: ["none"] }`.
 
 ## Build and test
 
@@ -44,7 +44,7 @@ python3 browser-ext/build.py
      ~/hogman browser-setup --chrome-id <32-char-id>
      ```
    - Open the Hogman extension popup and toggle ON the pen(s) you want in that browser profile.
-3. **Firefox (128+) / LibreWolf:**
+3. **Firefox (140+) / LibreWolf:**
    - Ensure the native messaging host is registered (`hogman-browser@hogman.network` is already included in `hogman`'s default Firefox allowlist):
      ```bash
      ~/hogman browser-setup

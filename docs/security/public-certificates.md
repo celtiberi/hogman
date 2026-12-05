@@ -18,12 +18,12 @@ This architecture follows two established models:
 
 ## Names and Zone Validation
 
-| Role | Hosted pens | Self-hosted pens |
+| Role | Hosted pens | Local / test-harness pens |
 |---|---|---|
-| Pen zone (mesh only) | `<pen>.pens.hogman.network` | Operator's own subzone, e.g. `pen.example.com` |
-| Shared sites | `<site>.<pen>.pens.hogman.network` | `<site>.pen.example.com` |
-| Pen portal | `home.<pen>.pens.hogman.network` | `home.pen.example.com` |
-| Public front door (Headscale control, join page, invite redemption) | `<pen>.gate.hogman.network` | Operator's `PUBLIC_HOST` |
+| Pen zone (mesh only) | `<pen>.pens.hogman.network` | Custom test subzone, e.g. `bobo.pens.hogman.test` |
+| Shared sites | `<site>.<pen>.pens.hogman.network` | `<site>.bobo.pens.hogman.test` |
+| Pen portal | `home.<pen>.pens.hogman.network` | `home.bobo.pens.hogman.test` |
+| Public front door (Headscale control, join page, invite redemption) | `<pen>.gate.hogman.network` | Test harness `PUBLIC_HOST` |
 
 - **Pen names are single-use.** A hosted pen name is 3–30 lowercase letters, digits, and hyphens starting with a letter (excluding reserved labels). Once a pen uses a name, that name is permanently retired so old links, cookies, or HSTS entries can never reach a different pen later.
 - **Zone checks happen before any routing rule is trusted:**
@@ -108,4 +108,4 @@ CI tests the full public-certificate flow offline against Pebble (`core/test/acm
 - `home.<zone>` obtains and reloads its certificate cleanly without touching any client trust store.
 - Share restarts reuse cached certificates without opening a new ACME order.
 - Failover to a secondary CA triggers on `429`/outage errors and does not trigger on DNS validation failures.
-- Offline E2E uses a minimal test-only DNS-01 stub (`core/test/testdns`); production `challenge-dns` unit tests run in Hogman's hosted ops suite.
+- Offline E2E uses a minimal test-only DNS-01 stub (`core/test/testdns`).

@@ -391,7 +391,7 @@ issue_key() {
   [ -n "$code" ] || fail "failed minting device code for $1 ($2)"
   if [ "$2" = "server" ]; then purpose="share"; fi
   docker run --rm --network "${PROJECT}_acme" \
-    -v "$WORKDIR/data/edge-trust:/t:ro" nicolaka/netshoot:v0.14 \
+    -v "$WORKDIR/data/edge-trust:/t:ro" nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2 \
     curl -sf --cacert /t/root.crt -X POST "https://${ACME_PUBLIC_HOST}/hogman/v1/redeem" \
       -H 'content-type: application/json' \
       -d "{\"token\":\"hmo_${code}\",\"purpose\":\"$purpose\"}" | jq -r .auth_key

@@ -37,15 +37,15 @@ cat > "$ACME/pebble.json" <<'JSON'
 JSON
 docker run -d --name hogman-run-pebble --network hogman-test-acme --network-alias pebble -e PEBBLE_VA_NOSLEEP=1 \
   -v "$ACME/certs:/certs:ro" -v "$ACME/pebble.json:/pebble.json:ro" \
-  ghcr.io/letsencrypt/pebble:2.10.3 -config /pebble.json -dnsserver hogman-run-cdns:53 >/dev/null
+  ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef -config /pebble.json -dnsserver hogman-run-cdns:53 >/dev/null
 # Connect Pebble and challenge-dns to the pen's single core network so registrar
 # stays single-homed (matching production) while still reaching the test CA/DNS.
 docker network inspect "${COMPOSE_PROJECT_NAME}_core" >/dev/null 2>&1 || docker network create "${COMPOSE_PROJECT_NAME}_core" >/dev/null
 docker network connect "${COMPOSE_PROJECT_NAME}_core" hogman-run-cdns >/dev/null 2>&1 || true
 docker network connect --alias pebble "${COMPOSE_PROJECT_NAME}_core" hogman-run-pebble >/dev/null 2>&1 || true
-retry 30 docker run --rm --network hogman-test-acme -v "$ACME/certs:/c:ro" nicolaka/netshoot:v0.14 \
+retry 30 docker run --rm --network hogman-test-acme -v "$ACME/certs:/c:ro" nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2 \
   curl -sf --cacert /c/ca.crt https://pebble:14000/dir || exit 1
-docker run --rm --network hogman-test-acme -v "$ACME/certs:/c:ro" nicolaka/netshoot:v0.14 \
+docker run --rm --network hogman-test-acme -v "$ACME/certs:/c:ro" nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2 \
   curl -sf --cacert /c/ca.crt https://pebble:15000/roots/0 > "$ACME/issued-root.crt" || exit 1
 cat "$ACME/certs/ca.crt" "$ACME/issued-root.crt" > "$ACME/bundle.crt"
 chmod 644 "$ACME/issued-root.crt" "$ACME/bundle.crt"

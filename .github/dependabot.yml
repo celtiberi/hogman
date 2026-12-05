@@ -3,16 +3,19 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: ["/core/join", "/core/registrar"]
+    directories: ["/core/join", "/core/registrar", "/core/test/testdns"]
     schedule: { interval: weekly }
     groups:
       go: { patterns: ["*"] }
   - package-ecosystem: docker
     directories: ["/core/join", "/core/registrar"]
     schedule: { interval: weekly }
-  # The pens' runtime images (Headscale, Caddy, Tailscale) in compose.
+  # The pens' runtime images (Headscale, Caddy) in compose.
   - package-ecosystem: docker-compose
     directory: "/core"
+    schedule: { interval: weekly }
+  - package-ecosystem: gradle
+    directory: "/mobile/android"
     schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: "/"

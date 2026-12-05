@@ -1,4 +1,4 @@
-# Promote a staging-verified Hogman core prerelease to `latest` (D-65).
+# Promote a staging-verified Hogman core prerelease to `latest`.
 #
 # Runs only from main inside the protected `release` environment (requiring
 # maintainer approval). Requires an explicit tag (never "newest"), re-verifies
@@ -6,8 +6,6 @@
 # and the attested GHCR sidecar digest, asserts `publishedAt` (CORE_SERIAL) stays
 # invariant across promotion, then flips the release to `latest` and moves
 # `ghcr.io/<owner>/hogman-sidecar:latest` to that exact attested digest.
-#
-# Promotion order (D-65): run this workflow BEFORE `hogman-ops` `promote-ops.yml`.
 name: promote
 
 on:
@@ -179,7 +177,7 @@ jobs:
               --mldsa87-sig "$work/hogman-SHA256SUMS.mldsa87.sig" )
           echo "verified dual Ed25519 + ML-DSA-87 signature on hogman-SHA256SUMS against pinned keys"
 
-          # Re-verify SLSA provenance for every attested hogman-* release asset (D-65).
+          # Re-verify SLSA provenance for every attested hogman-* release asset.
           for f in "$tarball" "$bins" "hogman-SHA256SUMS" "hogman-SHA256SUMS.sig" "hogman-SHA256SUMS.mldsa87.sig" "${cli_bins[@]}"; do
             gh attestation verify "$work/$f" \
               --repo "$GITHUB_REPOSITORY" \

@@ -48,7 +48,7 @@ services:
     networks: [acme]
 
   pebble1:
-    image: ghcr.io/letsencrypt/pebble:2.10.3
+    image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
     command:
       - "-config=/config/pebble1.json"
       - "-dnsserver=challenge-dns:53"
@@ -66,7 +66,7 @@ services:
     networks: [acme]
 
   pebble2:
-    image: ghcr.io/letsencrypt/pebble:2.10.3
+    image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
     command:
       - "-config=/config/pebble2.json"
       - "-dnsserver=challenge-dns:53"
@@ -84,7 +84,7 @@ services:
     networks: [acme]
 
   pebble-baddns:
-    image: ghcr.io/letsencrypt/pebble:2.10.3
+    image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
     command:
       - "-config=/config/pebble1.json"
       - "-dnsserver=empty-dns:53"
@@ -233,7 +233,7 @@ services:
     networks: [acme]
 
   alice-laptop-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:alice-laptop
@@ -260,7 +260,7 @@ services:
     networks: [acme]
 
   alice-srv1-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:alice-srv1
@@ -287,7 +287,7 @@ services:
     networks: [acme]
 
   alice-srv2-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:alice-srv2
@@ -314,7 +314,7 @@ services:
     networks: [acme]
 
   bob-srv1-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:bob-srv1

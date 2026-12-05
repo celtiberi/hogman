@@ -1,4 +1,4 @@
-# Test only (deploy/test-host.sh): a public-certificate pen whose CA is Pebble,
+# Test only: a public-certificate pen whose CA is Pebble,
 # Let's Encrypt's test CA. The registrar trusts the test CA's own TLS
 # certificate (HOGMAN_TEST_ACME_ROOT). Never used without that variable.
 services:

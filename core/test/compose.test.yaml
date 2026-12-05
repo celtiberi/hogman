@@ -91,7 +91,7 @@ services:
       TS_HOSTNAME: stray-device
 
   stray-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:stray-device
@@ -101,7 +101,7 @@ services:
 
   # Tools on Alice's laptop: she uses the portal API from here.
   alice-laptop-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:alice-laptop
@@ -123,7 +123,7 @@ services:
   # A computer with no Tailscale at all. Dave joins side by side: the join
   # tool brings its own connection and a local proxy for pen names only.
   dave-laptop:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     hostname: dave-laptop
     networks: [outside, acme]
@@ -145,7 +145,7 @@ services:
   # Fresh computers for the pasted join command: no /dl mount, so hogman
   # comes from the front door exactly as /start fetches it for a person.
   zsh-laptop: &paste-computer
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     hostname: zsh-laptop
     networks: [outside, acme]
@@ -170,7 +170,7 @@ services:
   # A computer that isn't in the pen: it shares an app with a server (share)
   # link, and must not be able to join as a whole computer with one.
   dave-server:
-    image: caddy:2.11.9
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     init: true
     hostname: dave-server
     networks: [outside, acme]
@@ -190,7 +190,7 @@ services:
       - ${ACME_DIR:?}:/acme:ro
 
   dave-server-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:dave-server
@@ -200,7 +200,7 @@ services:
 
   # Alice's website, running via `hogman share` outside her laptop/server.
   alice-share:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     hostname: alice-share
     networks: [outside, acme]
@@ -221,7 +221,7 @@ services:
 
   # Tools on Bob's laptop: curl, dig, openssl.
   bob-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:bob-laptop
@@ -231,7 +231,7 @@ services:
 
   # Tools on Alice's server, for checking what a server can reach.
   alice-tools:
-    image: nicolaka/netshoot:v0.14
+    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
     init: true
     profiles: [clients]
     network_mode: service:alice-server

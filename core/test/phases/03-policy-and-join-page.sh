@@ -113,11 +113,11 @@ check "only our relay region is offered, none of Tailscale's" test "$regions" = 
 step "The join page and downloads"
 from_internet() {  # from_internet <curl args...>
   docker run --rm --network "${COMPOSE_PROJECT_NAME}_outside" -v "$WORK/data/edge-trust:/t:ro" \
-    nicolaka/netshoot:v0.14 curl -sf --cacert /t/root.crt "$@"
+    nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2 curl -sf --cacert /t/root.crt "$@"
 }
 from_internet_status() {
   docker run --rm --network "${COMPOSE_PROJECT_NAME}_outside" -v "$WORK/data/edge-trust:/t:ro" \
-    nicolaka/netshoot:v0.14 curl -s -o /dev/null -w '%{http_code}' --cacert /t/root.crt "$1" \
+    nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2 curl -s -o /dev/null -w '%{http_code}' --cacert /t/root.crt "$1" \
     | tr -d '\r' | tail -c 3
 }
 page_ok() {

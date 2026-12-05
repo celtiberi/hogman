@@ -2,12 +2,12 @@ package releasesig
 
 // ReleaseSigContext is the FIPS 204 domain-separation context string for
 // celtiberi/hogman client release manifests (hogman-SHA256SUMS and /join/dl/SHA256SUMS).
-// Distinct from hogman-ops-release-v1 and hogman-web-release-v1 so signatures
-// cannot be replayed across repositories or release types (D-43, D-70 Track 2).
+// Domain-separated per artifact type so signatures cannot be replayed across
+// different repositories or release channels.
 const ReleaseSigContext = "hogman-client-release-v1"
 
 // PinnedReleaseEd25519PubKeysPEM holds the pinned Ed25519 release signing public
-// keyring for celtiberi/hogman client releases (D-43). Multi-key rotation uses
+// keyring for celtiberi/hogman client releases. Multi-key rotation uses
 // append-rotate-retire: append a new PEM block, ship a release, rotate CI secret,
 // then retire the old PEM block in a subsequent release.
 const PinnedReleaseEd25519PubKeysPEM = `-----BEGIN PUBLIC KEY-----
@@ -16,7 +16,7 @@ MCowBQYDK2VwAyEAr8KUkcvnezl/nkTO/zIih1byfLYN62hNhtI0lQzUN3g=
 `
 
 // PinnedReleaseMLDSA87PubKeysPEM holds the pinned FIPS 204 ML-DSA-87 release
-// signing public keyring for celtiberi/hogman client releases (D-70 Track 2).
+// signing public keyring for celtiberi/hogman client releases.
 // Enforced with strict AND alongside PinnedReleaseEd25519PubKeysPEM.
 const PinnedReleaseMLDSA87PubKeysPEM = `-----BEGIN ML-DSA-87 PUBLIC KEY-----
 JKB2h7o8yQWiMrHyrMWJNRRBHudD1ZpEaZDxX/PvtCSuGyI6KTqIdkjOKbjBRmVq

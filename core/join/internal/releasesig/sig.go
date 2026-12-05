@@ -1,6 +1,5 @@
 // Package releasesig implements zero-dependency dual Ed25519 + FIPS 204
-// ML-DSA-87 manifest signing and verification using Go 1.27 stdlib only
-// (D-43, D-70 Track 2).
+// ML-DSA-87 manifest signing and verification using the Go standard library only.
 package releasesig
 
 import (
@@ -20,7 +19,7 @@ const (
 	PEMTypeMLDSA87Pub          = "ML-DSA-87 PUBLIC KEY"
 	algTagMLDSA87              = "ml-dsa-87"
 	MaxEd25519SigBytes         = ed25519.SignatureSize // 64 bytes exact
-	MaxMLDSA87SigEnvelopeBytes = 16 << 10              // 16 KiB D-56 cap
+	MaxMLDSA87SigEnvelopeBytes = 16 << 10              // 16 KiB cap
 	mldsa87PublicKeySize       = 2592
 	mldsa87SigSize             = 4627
 )
@@ -137,7 +136,7 @@ func ParseMLDSA87SeedPEM(data []byte) (*mldsa.PrivateKey, error) {
 	return mldsa.NewPrivateKey(mldsa.MLDSA87(), blk.Bytes)
 }
 
-// FormatMLDSA87Envelope formats an ML-DSA-87 signature envelope matching deploy/sigtool.
+// FormatMLDSA87Envelope formats a context- and algorithm-tagged ML-DSA-87 signature envelope.
 func FormatMLDSA87Envelope(ctx string, sig []byte) []byte {
 	var b strings.Builder
 	b.WriteString("alg=" + algTagMLDSA87 + "\n")
@@ -231,7 +230,7 @@ func SignDualManifest(manifest []byte, edPriv ed25519.PrivateKey, pqPriv *mldsa.
 
 // VerifyDualManifestSignature enforces strict AND verification of BOTH an
 // Ed25519 signature and an ML-DSA-87 signature envelope against the supplied
-// keyrings and domain-separation context (D-43, D-70 Track 2).
+// keyrings and domain-separation context.
 func VerifyDualManifestSignature(manifest, edSig, pqEnvelope []byte, edKeys []ed25519.PublicKey, pqKeys []*mldsa.PublicKey, wantCtx string) error {
 	if len(manifest) == 0 {
 		return errors.New("refusing to verify empty manifest")

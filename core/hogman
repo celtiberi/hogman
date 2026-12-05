@@ -29,7 +29,7 @@ Members (run by the owner on this server; see `hogman help-registrar`)
   member add <handle> --role owner     Create the owner (first thing after `up`)
   member list | suspend | resume | kick | role
   invite create | list | revoke
-  device key <handle> personal|server  | device list | device rm <id>
+  device key <handle> personal|server  | device keys [--json] | device cancel <id> | device list | device rm <id>
   name list | claim | release
   audit [count]
 
@@ -107,8 +107,8 @@ load_env() {
     [[ "$STUN_PORT" =~ ^[0-9]+$ ]] && [ "$STUN_PORT" -ge 1 ] && [ "$STUN_PORT" -le 65535 ] \
       || die "STUN_PORT must be a port number between 1 and 65535 when DERP_EMBEDDED=true"
   fi
-  # FRONT_DOOR=true: this pen sits behind a shared front door (deploy/hogman-host)
-  # that holds ports 80/443 and the public certificate for every pen on the host.
+  # FRONT_DOOR=true: this pen sits behind a shared front door that holds
+  # ports 80/443 and the public certificate for every pen on the host.
   export FRONT_DOOR="${FRONT_DOOR:-false}"
   export TEST_MODE="${TEST_MODE:-false}"
   if [ "$TEST_MODE" = true ]; then
@@ -257,7 +257,7 @@ nothing for members to install. home.$ZONE gets its certificate from Let's
 Encrypt when the pen starts, through the host's challenge DNS server.
 
 Next: put this pen's challenge DNS token in data/secrets/registrar/challenge_dns_token
-(hogman-host does this for you), then ./hogman up
+(the host provisioner adds this automatically), then ./hogman up
 EOF
 }
 
@@ -377,7 +377,7 @@ cmd_up() {
   load_env
   [ -n "${INITIALISED:-}" ] || die "run ./hogman init first."
   [ -s "$DATA/secrets/registrar/challenge_dns_token" ] \
-    || die "no challenge DNS token in data/secrets/registrar/challenge_dns_token (hogman-host adds it)"
+    || die "no challenge DNS token in data/secrets/registrar/challenge_dns_token"
   if [ "$FRONT_DOOR" = true ]; then
     mkdir -p "$DATA"/{edge-trust,tmp,home-tls,registrar/tsnet}
   else
