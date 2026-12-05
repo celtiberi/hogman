@@ -409,6 +409,9 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 		en, rerr := penapi.RedeemWithPurpose(client, l.Host, l.InviteToken, "", "share")
 		redeemSpin.Stop()
 		if rerr != nil {
+			if penapi.IsInvalidToken(rerr) {
+				return nil, "", link.Errorf("%s", penapi.FriendlyInvalidTokenMessage(l.CodeHint, l.IsPenCode, true))
+			}
 			return nil, "", link.Errorf("the server setup code was not accepted: %v", rerr)
 		}
 		if en.Kind != "server" || en.AuthKey == "" {
