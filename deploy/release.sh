@@ -10,9 +10,9 @@
 #
 # Packages committed code only (never the working folder):
 #   hogman-<version>.tar.gz (core/, LICENSE, README.md),
-#   hogman-bin-<version>.tar.gz (compiled client CLI and registrar),
-#   standalone hogman-* client binaries + hogman-SHA256SUMS (for
-#   `hogman update`), SHA256SUMS, and latest.
+#   hogman-bin-<version>.tar.gz (compiled client CLI + dual-signed join/SHA256SUMS and registrar),
+#   standalone hogman-* client binaries + dual-signed hogman-SHA256SUMS{,.sig,.mldsa87.sig}
+#   (for `hogman update`, D-43 & D-70 Track 2), SHA256SUMS, and latest.
 #
 # Creates the GitHub Release as a draft with every asset uploaded first, verifies
 # the asset list, then publishes it and marks it latest atomically (compatible
@@ -52,12 +52,50 @@ cli_bins=(
   hogman-windows-arm64.exe
 )
 
+sums_names() { awk '{ sub(/^\*/, "", $2); print $2 }' "$1" | sort; }
+
+build_release_sig() {
+  if [ -n "${HOGMAN_RELEASE_SIG_BIN:-}" ]; then
+    [ -x "$HOGMAN_RELEASE_SIG_BIN" ] || { echo "HOGMAN_RELEASE_SIG_BIN is not executable: $HOGMAN_RELEASE_SIG_BIN" >&2; exit 1; }
+    printf '%s\n' "$HOGMAN_RELEASE_SIG_BIN"
+    return 0
+  fi
+  command -v go >/dev/null 2>&1 || { echo "go toolchain required to build core/join/cmd/release-sig" >&2; exit 1; }
+  local sig_src="$work/release-sig-src"
+  local sig_bin="$work/release-sig"
+  rm -rf "$sig_src"
+  mkdir -p "$sig_src"
+  git archive --format=tar "$REF" core/join | tar -x -C "$sig_src"
+  ( cd "$sig_src/core/join" && GOPROXY=off CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o "$sig_bin" ./cmd/release-sig )
+  chmod 0755 "$sig_bin"
+  printf '%s\n' "$sig_bin"
+}
+
+materialize_signing_key() {
+  local label="$1" file_val="$2" env_val="$3" dst="$4"
+  if [ -n "$file_val" ]; then
+    [ -f "$file_val" ] && [ ! -L "$file_val" ] && [ -s "$file_val" ] \
+      || { echo "$label key file missing or unreadable: $file_val" >&2; exit 1; }
+    printf '%s\n' "$file_val"
+    return 0
+  fi
+  if [ -n "$env_val" ]; then
+    ( umask 077; printf '%s\n' "$env_val" > "$dst" )
+    printf '%s\n' "$dst"
+    return 0
+  fi
+  echo "missing $label signing key (set ${label}_FILE or $label): refusing to publish unsigned release (D-43)" >&2
+  exit 1
+}
+
 package() {
 echo "using GitHub's build of $sha..."
 # Only push or manual runs: a pull-request run builds a merge commit, and its
 # artifact is named after that, not $full (and isn't attested).
-run="$(gh run list --workflow build.yml --commit "$full" --status success --limit 20 \
-        --json databaseId,event --jq '[.[] | select(.event != "pull_request")][0].databaseId // empty')"
+# Filter status/conclusion client-side instead of --status success (GitHub API index bug).
+run="$(gh run list --workflow build.yml --commit "$full" --limit 20 \
+        --json databaseId,event,status,conclusion \
+        --jq '[.[] | select(.status == "completed" and .conclusion == "success" and .event != "pull_request")][0].databaseId // empty')"
 if [ -z "$run" ]; then
   echo "no successful GitHub build for $sha yet. Watch it: gh run list --workflow build.yml" >&2
   echo "(it runs on every push to main; or start one: gh workflow run build.yml --ref main)" >&2
@@ -100,7 +138,34 @@ if [ -z "$got_ver" ] || [ "$got_ver" = "dev" ] || [ "$got_ver" != "$ver" ]; then
 fi
 echo "client version checked: $got_ver_out"
 
-# Only now that the compiled parts check out, package release assets from $REF.
+# Validate prebuilt client binaries & SHA256SUMS, then dual-sign (Ed25519 + ML-DSA-87)
+# and self-verify against the exact pinned public keys in $REF BEFORE archiving
+# hogman-bin-$ver.tar.gz so pen /join/dl/ serves the verified signatures too (D-43, D-70).
+[ -f "$work/prebuilt/join/SHA256SUMS" ] || { echo "missing prebuilt/join/SHA256SUMS: not releasing" >&2; exit 1; }
+[ "$(sums_names "$work/prebuilt/join/SHA256SUMS")" = "$(printf '%s\n' "${cli_bins[@]}" | sort)" ] \
+  || { echo "prebuilt/join/SHA256SUMS does not list exact client binaries: not releasing" >&2; exit 1; }
+for cb in "${cli_bins[@]}"; do
+  [ -f "$work/prebuilt/join/$cb" ] || { echo "missing prebuilt/join/$cb: not releasing" >&2; exit 1; }
+  cp "$work/prebuilt/join/$cb" "$out/$cb"
+done
+
+sig_bin="$(build_release_sig)"
+ed_key_file="$(materialize_signing_key CORE_RELEASE_SIGNING_KEY "${CORE_RELEASE_SIGNING_KEY_FILE:-}" "${CORE_RELEASE_SIGNING_KEY:-}" "$work/core-ed25519.key.pem")"
+pq_key_file="$(materialize_signing_key CORE_RELEASE_MLDSA87_KEY "${CORE_RELEASE_MLDSA87_KEY_FILE:-}" "${CORE_RELEASE_MLDSA87_KEY:-}" "$work/core-mldsa87.seed.pem")"
+"$sig_bin" sign \
+  --ed25519-key "$ed_key_file" \
+  --mldsa87-key "$pq_key_file" \
+  --in "$work/prebuilt/join/SHA256SUMS" \
+  --out-prefix "$work/prebuilt/join/SHA256SUMS"
+chmod 0644 "$work/prebuilt/join/SHA256SUMS" "$work/prebuilt/join/SHA256SUMS.sig" "$work/prebuilt/join/SHA256SUMS.mldsa87.sig"
+"$sig_bin" verify \
+  --in "$work/prebuilt/join/SHA256SUMS" \
+  --ed-sig "$work/prebuilt/join/SHA256SUMS.sig" \
+  --mldsa87-sig "$work/prebuilt/join/SHA256SUMS.mldsa87.sig" \
+  || { echo "dual Ed25519 + ML-DSA-87 self-verification failed against pinned keys in $REF: not releasing" >&2; exit 1; }
+echo "dual-signed prebuilt/join/SHA256SUMS (Ed25519 + ML-DSA-87 verified against pinned keys)"
+
+# Only now that the compiled parts and dual signatures check out, package release assets from $REF.
 git archive --format=tar --prefix= "$REF" core LICENSE README.md \
   | gzip -9n > "$out/$tarball"
 # No macOS file metadata in the bundle (Linux tar warns about it), and every
@@ -124,18 +189,20 @@ for a in "$out/$tarball" "$out/$bins"; do
   fi
 done
 
-[ -f "$work/prebuilt/join/SHA256SUMS" ] || { echo "missing prebuilt/join/SHA256SUMS: not releasing" >&2; exit 1; }
-for cb in "${cli_bins[@]}"; do
-  [ -f "$work/prebuilt/join/$cb" ] || { echo "missing prebuilt/join/$cb: not releasing" >&2; exit 1; }
-  cp "$work/prebuilt/join/$cb" "$out/$cb"
-done
 cp "$work/prebuilt/join/SHA256SUMS" "$out/hogman-SHA256SUMS"
+cp "$work/prebuilt/join/SHA256SUMS.sig" "$out/hogman-SHA256SUMS.sig"
+cp "$work/prebuilt/join/SHA256SUMS.mldsa87.sig" "$out/hogman-SHA256SUMS.mldsa87.sig"
 ( cd "$out"
   if command -v sha256sum >/dev/null; then
     sha256sum -c --quiet hogman-SHA256SUMS
   else
     shasum -a 256 -c --quiet hogman-SHA256SUMS
   fi ) || { echo "hogman-SHA256SUMS verification failed: not releasing" >&2; exit 1; }
+"$sig_bin" verify \
+  --in "$out/hogman-SHA256SUMS" \
+  --ed-sig "$out/hogman-SHA256SUMS.sig" \
+  --mldsa87-sig "$out/hogman-SHA256SUMS.mldsa87.sig" \
+  || { echo "hogman-SHA256SUMS dual signature verification failed: not releasing" >&2; exit 1; }
 
 ( cd "$out"
   if command -v sha256sum >/dev/null; then
@@ -158,12 +225,11 @@ if [ -n "${PUBLISH_FROM:-}" ]; then
   out="$(cd "$PUBLISH_FROM" && pwd)"
   [ "$(tr -d '\r\n' < "$out/latest" 2>/dev/null)" = "$ver" ] \
     || { echo "$out was not packaged for $ver: not publishing" >&2; exit 1; }
-  for f in "$tarball" "$bins" SHA256SUMS hogman-SHA256SUMS latest "${cli_bins[@]}"; do
+  for f in "$tarball" "$bins" SHA256SUMS hogman-SHA256SUMS hogman-SHA256SUMS.sig hogman-SHA256SUMS.mldsa87.sig latest "${cli_bins[@]}"; do
     [ -f "$out/$f" ] && [ ! -L "$out/$f" ] || { echo "missing or not a regular file in $out: $f" >&2; exit 1; }
   done
   # `sha256sum -c` only checks the lines a checksum file has, so a shortened
   # file would leave an archive unchecked: each must list exactly its files.
-  sums_names() { awk '{ sub(/^\*/, "", $2); print $2 }' "$1" | sort; }
   [ "$(sums_names "$out/SHA256SUMS")" = "$(printf '%s\n' "$tarball" "$bins" | sort)" ] \
     || { echo "$out/SHA256SUMS does not list exactly the two archives: not publishing" >&2; exit 1; }
   [ "$(sums_names "$out/hogman-SHA256SUMS")" = "$(printf '%s\n' "${cli_bins[@]}" | sort)" ] \
@@ -174,6 +240,12 @@ if [ -n "${PUBLISH_FROM:-}" ]; then
     else
       shasum -a 256 -c --quiet SHA256SUMS && shasum -a 256 -c --quiet hogman-SHA256SUMS
     fi ) || { echo "checksums in $out do not match its files: not publishing" >&2; exit 1; }
+  sig_bin="$(build_release_sig)"
+  "$sig_bin" verify \
+    --in "$out/hogman-SHA256SUMS" \
+    --ed-sig "$out/hogman-SHA256SUMS.sig" \
+    --mldsa87-sig "$out/hogman-SHA256SUMS.mldsa87.sig" \
+    || { echo "hogman-SHA256SUMS dual signature verification failed: not publishing" >&2; exit 1; }
 else
   package
 fi
@@ -185,7 +257,7 @@ if [ "${NO_DEPLOY:-}" != 1 ]; then
   fi
   release_files=(
     "$out/$tarball" "$out/$bins" "$out/SHA256SUMS" "$out/latest"
-    "$out/hogman-SHA256SUMS"
+    "$out/hogman-SHA256SUMS" "$out/hogman-SHA256SUMS.sig" "$out/hogman-SHA256SUMS.mldsa87.sig"
   )
   for cb in "${cli_bins[@]}"; do
     release_files+=("$out/$cb")
@@ -228,7 +300,7 @@ if [ "${NO_DEPLOY:-}" != 1 ]; then
     --notes-file "$work/release-notes.md" \
     "${release_files[@]}"
 
-  want_assets="$(printf '%s\n' "$bins" "$tarball" "SHA256SUMS" "latest" "hogman-SHA256SUMS" "${cli_bins[@]}" | sort)"
+  want_assets="$(printf '%s\n' "$bins" "$tarball" "SHA256SUMS" "latest" "hogman-SHA256SUMS" "hogman-SHA256SUMS.sig" "hogman-SHA256SUMS.mldsa87.sig" "${cli_bins[@]}" | sort)"
   got_assets="$(gh release view "$tag" --repo "$repo" --json assets --jq '[.assets[].name] | sort | join("\n")')"
   if [ "$got_assets" != "$want_assets" ]; then
     echo "draft release $tag asset mismatch (leaving as draft): got '$got_assets'" >&2

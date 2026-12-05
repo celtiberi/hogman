@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"hogman/join/internal/updater"
 	"tailscale.com/feature/buildfeatures"
 	"tailscale.com/feature/featuretags"
 )
@@ -15,6 +16,12 @@ import (
 func TestPeerAPIServerDisabled(t *testing.T) {
 	if buildfeatures.HasPeerAPIServer {
 		t.Fatal("HasPeerAPIServer must be false (build with -tags ts_omit_peerapiserver)")
+	}
+	if updater.UsingE2ETestKeys() {
+		t.Fatal("production core/join must never be built with hogman_e2e_sigkeys")
+	}
+	if _, _, err := updater.PinnedReleaseKeyrings(); err != nil {
+		t.Fatalf("pinned release keyrings invalid: %v", err)
 	}
 }
 

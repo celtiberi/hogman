@@ -60,6 +60,11 @@ jobs:
           ref: main
           fetch-depth: 0    # release.sh archives the chosen commit from history
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/join/go.mod
+          cache: false
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Choose and check the commit
@@ -106,9 +111,13 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "releasing $full ($tag, sidecar $image)"
 
-      - name: Package (no publish)
+      # Signing secrets (D-43, D-70 Track 2) are isolated strictly to this step;
+      # sidecar builds, provenance attestations, and publish never see them.
+      - name: Package and dual-sign (no publish)
         env:
           FULL: ${{ steps.pick.outputs.full }}
+          CORE_RELEASE_SIGNING_KEY: ${{ secrets.CORE_RELEASE_SIGNING_KEY }}
+          CORE_RELEASE_MLDSA87_KEY: ${{ secrets.CORE_RELEASE_MLDSA87_KEY }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/out"

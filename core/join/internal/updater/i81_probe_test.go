@@ -2,6 +2,8 @@ package updater
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -130,11 +132,44 @@ func TestI81RunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
 		staleHex = strings.Repeat("b", 64)
 	}
 
+	edPub, edPriv, pqPub, pqPriv, _, _ := genTestReleaseKeys(t)
+	prevHook := testKeyringsFn
+	testKeyringsFn = func() ([]ed25519.PublicKey, []*mldsa.PublicKey, error) {
+		return []ed25519.PublicKey{edPub}, []*mldsa.PublicKey{pqPub}, nil
+	}
+	t.Cleanup(func() { testKeyringsFn = prevHook })
+
 	var serveHash string
-	dlSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveManifestAndSigs := func(w http.ResponseWriter, r *http.Request) bool {
+		manifest := []byte(serveHash + "  " + binName + "\n")
 		switch r.URL.Path {
 		case "/join/dl/SHA256SUMS":
-			_, _ = w.Write([]byte(serveHash + "  " + binName + "\n"))
+			_, _ = w.Write(manifest)
+			return true
+		case "/join/dl/SHA256SUMS.sig":
+			edSig, _, serr := SignDualManifest(manifest, edPriv, pqPriv, ReleaseSigContext)
+			if serr != nil {
+				http.Error(w, serr.Error(), http.StatusInternalServerError)
+				return true
+			}
+			_, _ = w.Write(edSig)
+			return true
+		case "/join/dl/SHA256SUMS.mldsa87.sig":
+			_, pqEnv, serr := SignDualManifest(manifest, edPriv, pqPriv, ReleaseSigContext)
+			if serr != nil {
+				http.Error(w, serr.Error(), http.StatusInternalServerError)
+				return true
+			}
+			_, _ = w.Write(pqEnv)
+			return true
+		}
+		return false
+	}
+	dlSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveManifestAndSigs(w, r) {
+			return
+		}
+		switch r.URL.Path {
 		case "/hogman/v1/network":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"zone":"live.pens.example.test"}`))
@@ -145,9 +180,10 @@ func TestI81RunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
 	defer dlSrv.Close()
 
 	goneSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveManifestAndSigs(w, r) {
+			return
+		}
 		switch r.URL.Path {
-		case "/join/dl/SHA256SUMS":
-			_, _ = w.Write([]byte(serveHash + "  " + binName + "\n"))
 		case "/hogman/v1/network":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusGone)
