@@ -136,12 +136,11 @@ export function createDeviceLinkAdder({
 
   if ($('add-personal')) $('add-personal').onclick = () => addPersonal();
   if ($('add-device-close')) {
-    $('add-device-close').onclick = () => {
-      if ($('add-device-card')) $('add-device-card').hidden = true;
-    };
+    $('add-device-close').onclick = () => clearActiveLink();
   }
   return {
     add: addPersonal,
+    destroy: clearActiveLink,
     notifyKeyCancelled(id) {
       if (activeKeyId != null && activeKeyId === id) {
         clearActiveLink();
@@ -320,12 +319,17 @@ export function createDevicesSection({
       return;
     }
     if ($('devices-err')) $('devices-err').hidden = true;
-    const [ds, keys] = await Promise.all([
+    const [dsRes, keysRes] = await Promise.allSettled([
       api('GET', '/admin/devices'),
-      api('GET', '/admin/device-keys').catch(() => []),
+      api('GET', '/admin/device-keys'),
     ]);
-    adminDevices = Array.isArray(ds) ? ds : [];
-    adminPendingKeys = Array.isArray(keys) ? keys : [];
+    if (dsRes.status === 'rejected') {
+      throw dsRes.reason;
+    }
+    adminDevices = Array.isArray(dsRes.value) ? dsRes.value : [];
+    if (keysRes.status === 'fulfilled') {
+      adminPendingKeys = Array.isArray(keysRes.value) ? keysRes.value : [];
+    }
     adminLoaded = true;
     render();
     if (onLoaded) onLoaded(adminDevices);

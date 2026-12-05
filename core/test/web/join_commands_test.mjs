@@ -271,8 +271,8 @@ function makeJoinDOM() {
   for (const id of [
     'err', 'what', 'cmd', 'cmd-manual', 'manual', 'proxy-note', 'proxy-zone', 'vpn-note', 'vpn-zone',
     'win-cmd', 'win-cmd-manual', 'win-manual', 'win-proxy-note', 'win-proxy-zone', 'win-vpn-note', 'win-vpn-zone',
-    'win-expect-head', 'win-copy', 'win-copied',
-    'expect-head', 'lead', 'unix-panel', 'win-panel', 'join-details',
+    'win-expect-head', 'win-expect-intro', 'win-copy', 'win-copied',
+    'expect-head', 'expect-intro', 'cert-wait', 'mobile-pen-code', 'lead', 'unix-panel', 'win-panel', 'join-details',
     'share-details', 'sums-line', 'copy', 'copied', 'redeem', 'title', 'main',
     'share-builder', 'share-name-row', 'share-name', 'share-preview', 'share-name-err',
     'share-private', 'share-target', 'share-target-err', 'share-note-label', 'share-note', 'share-note-err',
@@ -454,7 +454,10 @@ test('join-page extension install buttons and copy use same-origin icon and offi
   assert.ok(html.includes('<p class="note-head" id="win-expect-head">One-time browser setup (required)</p>'));
   assert.ok(html.includes('<span class="ext-btn-title">Add to Chrome</span>'));
   assert.ok(html.includes('<span class="ext-btn-title">Add to Firefox</span>'));
-  assert.ok(html.includes("Firefox v0.1.1 passed Mozilla's automated screening; a human review on AMO may still happen."));
+  assert.ok(html.includes('Available on Firefox Add-ons (AMO).'));
+  assert.ok(!html.includes('v0.1.1'), 'join-page must not hardcode stale extension version numbers');
+  assert.ok(html.includes('id="expect-intro"'));
+  assert.ok(html.includes('id="win-expect-intro"'));
   assert.ok(html.includes('open its popup and turn on <code id="proxy-zone">this pen</code>. No proxy settings needed'));
   assert.ok(html.includes('open its popup and turn on <code id="vpn-zone">this pen</code>'));
   assert.ok(html.includes('open its popup and turn on <code id="win-proxy-zone">this pen</code>. No proxy settings needed'));
@@ -701,5 +704,101 @@ test('initJoinPage renders mobile QR pen-code card on phones and desktop pen-cod
     assert.match(elems.get('key-warn').textContent, /reusable join code/i);
     await elems.get('copy-existing').onclick();
     assert.equal(copied, '~/hogman join example/k7m4-p9x2-q3w8');
+  }
+});
+
+test('commands.js validates host in builders and enforces PS 5.1 argv safety for quotes and trailing backslashes', () => {
+  for (const badHost of ['', '-bad.example', '..evil.example', 'a..b.example', 'evil.example/path', 'evil.example;id']) {
+    assert.throws(() => buildStartCommand(badHost, `https://${HOST}/join#t=abc`), /invalid host/);
+    assert.throws(() => buildStartStdinCommand(badHost), /invalid host/);
+    assert.throws(() => buildManualCommand(badHost, `https://${HOST}/join#t=abc`), /invalid host/);
+    assert.throws(() => buildWindowsStartCommand(badHost, `https://${HOST}/join#t=abc`), /invalid host/);
+    assert.throws(() => buildWindowsStartStdinCommand(badHost), /invalid host/);
+    assert.throws(() => buildWindowsManualCommand(badHost, `https://${HOST}/join#t=abc`), /invalid host/);
+  }
+
+  // Trailing backslash on non-root folder is normalized cleanly; bare drive root and embedded " are rejected.
+  const winFolder = validateShareTarget('C:\\My Photos\\');
+  assert.equal(winFolder.ok, true);
+  assert.equal(winFolder.value, 'C:\\My Photos');
+  assert.equal(validateShareTarget('C:\\').ok, false);
+  assert.equal(validateShareTarget('C:\\My "Bad" Photos').ok, false);
+  assert.equal(validateShareNote('Say "hi"').ok, false);
+});
+
+test('initJoinPage validates hash before writing sessionStorage, clears stale secrets, hides forShare intro, and checks mobile cert_mode', async () => {
+  const saved = new Map([['hogman-link', 'k=stale-secret']]);
+  const storage = {
+    getItem: k => (saved.has(k) ? saved.get(k) : null),
+    setItem: (k, v) => saved.set(k, v),
+    removeItem: k => saved.delete(k),
+  };
+
+  // Invalid hash must clear stale secret and never write invalid hash to sessionStorage.
+  {
+    const { doc, elems } = makeJoinDOM();
+    await initJoinPage({
+      doc,
+      loc: { hash: '#bad=malicious', host: HOST, pathname: '/join' },
+      nav: { userAgent: 'Mozilla/5.0 (Macintosh)', clipboard: { writeText: async () => {} } },
+      storage,
+      hist: { replaceState() {} },
+      fetchFn: async () => ({ ok: true, json: async () => ({ zone: 'demo.pens.hogman.network' }) }),
+    });
+    assert.equal(saved.has('hogman-link'), false, 'invalid fragment must clear stale sessionStorage secret');
+    assert.equal(elems.get('err').hidden, false);
+  }
+
+  // Valid hash writes only sanitized canonical fragment and hides expect-intro in forShare mode.
+  {
+    const { doc, elems } = makeJoinDOM();
+    await initJoinPage({
+      doc,
+      loc: { hash: '#s=K7M4-O9I2-L3W8&junk=1', host: HOST, pathname: '/join' },
+      nav: { userAgent: 'Mozilla/5.0 (Macintosh)', clipboard: { writeText: async () => {} } },
+      storage,
+      hist: { replaceState() {} },
+      fetchFn: async () => ({ ok: true, json: async () => ({ zone: 'demo.pens.hogman.network', cert_mode: 'public' }) }),
+    });
+    assert.equal(saved.get('hogman-link'), 's=k7m4-0912-13w8', 'must persist sanitized canonical fragment only');
+    assert.equal(elems.get('expect-intro').hidden, true);
+    assert.equal(elems.get('win-expect-intro').hidden, true);
+  }
+
+  // Mobile short-code flow enforces cert_mode === 'public' and renders #cert-wait.
+  {
+    const { doc, elems } = makeJoinDOM();
+    await initJoinPage({
+      doc,
+      loc: { hash: '#c=k7m4-p9x2-q3w8', host: HOST, pathname: '/join' },
+      nav: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)', clipboard: { writeText: async () => {} } },
+      storage: null,
+      hist: { replaceState() {} },
+      fetchFn: async () => ({
+        ok: true,
+        json: async () => ({
+          zone: 'demo.pens.hogman.network',
+          cert_mode: 'public',
+          home_cert: { state: 'issuing' },
+        }),
+      }),
+    });
+    assert.equal(elems.get('cert-wait').hidden, false);
+    assert.match(elems.get('cert-wait').textContent, /still being issued/);
+
+    const bad = makeJoinDOM();
+    await initJoinPage({
+      doc: bad.doc,
+      loc: { hash: '#c=k7m4-p9x2-q3w8', host: HOST, pathname: '/join' },
+      nav: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)', clipboard: { writeText: async () => {} } },
+      storage: null,
+      hist: { replaceState() {} },
+      fetchFn: async () => ({
+        ok: true,
+        json: async () => ({ zone: 'demo.pens.hogman.network', cert_mode: 'unknown' }),
+      }),
+    });
+    assert.equal(bad.elems.get('err').hidden, false);
+    assert.equal(bad.elems.get('mobile-pen-code').hidden, true);
   }
 });

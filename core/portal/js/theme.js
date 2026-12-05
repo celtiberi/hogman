@@ -6,6 +6,13 @@ export function applyWorkTheme(doc) {
   doc.title = 'Portal · Hogman for Work';
   const meta = doc.querySelector && doc.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', '#14181f');
+  if (doc.querySelectorAll) {
+    doc.querySelectorAll('link[rel="icon"]').forEach(link => {
+      link.setAttribute('href', '/work-favicon.svg');
+      link.setAttribute('type', 'image/svg+xml');
+      if (link.removeAttribute) link.removeAttribute('sizes');
+    });
+  }
 
   if ($('brand-name')) $('brand-name').textContent = 'Hogman';
   if ($('brand-tag')) $('brand-tag').hidden = false;
@@ -14,7 +21,6 @@ export function applyWorkTheme(doc) {
 
   if ($('nav-sites-label')) $('nav-sites-label').textContent = 'Bridges & apps';
   if ($('nav-members-label')) $('nav-members-label').textContent = 'Members';
-  if ($('nav-docs')) $('nav-docs').href = 'https://work.hogman.network/docs/';
   if ($('sites-title')) $('sites-title').textContent = 'Bridges & apps';
   if ($('toggle-host-btn')) $('toggle-host-btn').textContent = '+ Add a bridge or app';
   if ($('devices-intro')) {

@@ -1,4 +1,28 @@
-import { el, formatUTCDate, formatUTCTime } from './dom.js';
+import { el, formatUTCDate, formatUTCTime, isValidHttpsURL } from './dom.js';
+
+function createRenewButton({ doc, api, navigate, errEl, cls }) {
+  const btn = el(doc, 'button', cls, 'Renew now');
+  btn.type = 'button';
+  btn.onclick = async () => {
+    btn.disabled = true;
+    if (errEl) errEl.hidden = true;
+    try {
+      const r = await api('POST', '/billing/renew-token', {});
+      if (isValidHttpsURL(r && r.url)) {
+        navigate(r.url);
+        return;
+      }
+      throw new Error('Renewal link was not returned.');
+    } catch (e) {
+      if (errEl) {
+        errEl.textContent = e.message;
+        errEl.hidden = false;
+      }
+      btn.disabled = false;
+    }
+  };
+  return btn;
+}
 
 export function renderBillingBanner({ doc, api, navigate, now = () => Date.now() }, me, st) {
   const banner = doc.getElementById('billing-banner');
@@ -11,33 +35,14 @@ export function renderBillingBanner({ doc, api, navigate, now = () => Date.now()
   const p = doc.createElement('p');
   const errP = el(doc, 'p', 'error');
   errP.id = 'billing-err';
+  errP.setAttribute('role', 'alert');
   errP.hidden = true;
   const strong = doc.createElement('strong');
 
   const appendRenewButton = () => {
     if (!st.can_renew) return;
     p.append(doc.createTextNode(' '));
-    const btn = doc.createElement('button');
-    btn.type = 'button';
-    btn.className = 'link';
-    btn.textContent = 'Renew now';
-    btn.onclick = async () => {
-      btn.disabled = true;
-      errP.hidden = true;
-      try {
-        const r = await api('POST', '/billing/renew-token', {});
-        if (typeof r.url === 'string' && r.url.startsWith('https://')) {
-          navigate(r.url);
-          return;
-        }
-        throw new Error('Renewal link was not returned.');
-      } catch (e) {
-        errP.textContent = e.message;
-        errP.hidden = false;
-        btn.disabled = false;
-      }
-    };
-    p.append(btn);
+    p.append(createRenewButton({ doc, api, navigate, errEl: errP, cls: 'link' }));
   };
 
   if (st.state === 'renew_only') {
@@ -139,27 +144,7 @@ export function renderSettingsPlan({ doc, api, navigate }, me, isWork = false) {
   if (renewRow) {
     renewRow.replaceChildren();
     if (b && b.can_renew && (b.state === 'grace' || b.state === 'renew_only')) {
-      const btn = el(doc, 'button', 'primary', 'Renew now');
-      btn.type = 'button';
-      btn.onclick = async () => {
-        btn.disabled = true;
-        if (errEl) errEl.hidden = true;
-        try {
-          const r = await api('POST', '/billing/renew-token', {});
-          if (typeof r.url === 'string' && r.url.startsWith('https://')) {
-            navigate(r.url);
-            return;
-          }
-          throw new Error('Renewal link was not returned.');
-        } catch (e) {
-          if (errEl) {
-            errEl.textContent = e.message;
-            errEl.hidden = false;
-          }
-          btn.disabled = false;
-        }
-      };
-      renewRow.append(btn);
+      renewRow.append(createRenewButton({ doc, api, navigate, errEl, cls: 'primary' }));
       renewRow.hidden = false;
     } else {
       renewRow.hidden = true;
@@ -247,7 +232,7 @@ export function renderPenDelete({ doc, api, navigate }, me) {
     go.disabled = true;
     try {
       const r = await api('POST', '/pen/delete-token', { confirm: val });
-      if (typeof r.url === 'string' && r.url.startsWith('https://')) {
+      if (isValidHttpsURL(r && r.url)) {
         navigate(r.url);
         return;
       }

@@ -3,8 +3,21 @@
 // by CI/Node tests.
 
 const SAFE_TOKEN_RE = /^[a-zA-Z0-9._-]+$/;
-const SAFE_HOST_RE = /^[a-zA-Z0-9._:-]+$/;
+const SAFE_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9.:-]{0,252}$/;
 const SAFE_POSIX_BARE_RE = /^[a-zA-Z0-9._/@:+-]+$/;
+
+export function isSafeHost(raw) {
+  const s = String(raw ?? '');
+  return SAFE_HOST_RE.test(s) && !s.includes('..');
+}
+
+function assertSafeHost(host) {
+  const s = String(host ?? '');
+  if (!isSafeHost(s)) {
+    throw new Error(`invalid host: ${s}`);
+  }
+  return s;
+}
 const PEN_CODE_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
 const PEN_CODE_LENGTH = 12;
 const HOSTED_GATE_SUFFIX = '.gate.hogman.network';
@@ -155,16 +168,35 @@ export function validateShareTarget(raw) {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) {
     return { ok: false, error: 'Use a port, an http:// or https:// local/LAN URL, unix:// socket, or a folder path.' };
   }
+  if (value.includes('"')) {
+    return { ok: false, error: 'Target cannot contain double quotes (").' };
+  }
   if (value.startsWith('-')) {
     return { ok: false, error: 'Folder paths starting with "-" must be prefixed with "./" (e.g. ./-folder).' };
   }
-  return { ok: true, value, kind: 'folder' };
+  // Normalize trailing backslashes/slashes on non-root folders so Windows
+  // PowerShell 5.1 native argv parsing cannot escape a closing quote.
+  let folder = value;
+  if (/^[a-zA-Z]:[\\/]+$/.test(folder)) {
+    return { ok: false, error: 'Choose a subfolder rather than a bare drive root (e.g. C:\\Photos).' };
+  }
+  if (folder.length > 1 && folder !== '~/' && folder !== '~\\') {
+    folder = folder.replace(/[\\/]+$/, '');
+    if (!folder) folder = '/';
+  }
+  if (folder.endsWith('\\')) {
+    return { ok: false, error: 'Folder paths cannot end with a trailing backslash (\\).' };
+  }
+  return { ok: true, value: folder, kind: 'folder' };
 }
 
 export function validateShareNote(raw) {
   const s = String(raw ?? '');
   if (hasControlChars(s)) {
     return { ok: false, error: 'Description must be a single line with no control characters.' };
+  }
+  if (s.includes('"')) {
+    return { ok: false, error: 'Description cannot contain double quotes (").' };
   }
   const collapsed = s.trim().replace(/\s+/g, ' ');
   if ([...collapsed].length > MAX_NOTE_RUNES) {
@@ -298,7 +330,7 @@ export function parseJoinHash(rawHash, host) {
       error: 'This link is invalid. Ask whoever sent it for a fresh one.',
     };
   }
-  if (!SAFE_HOST_RE.test(String(host || ''))) {
+  if (!isSafeHost(host)) {
     return {
       ok: false,
       error: 'This link contains unexpected characters. Ask whoever sent it for a fresh one.',
@@ -381,7 +413,7 @@ export function buildShareArgs({ name = '', target = '', privateName = false, no
   if (!noteRes.ok) errors.note = noteRes.error;
 
   const cleanPen = String(pen ?? '').trim();
-  if (cleanPen && (!SAFE_HOST_RE.test(cleanPen) || hasControlChars(cleanPen))) {
+  if (cleanPen && (!isSafeHost(cleanPen) || hasControlChars(cleanPen))) {
     errors.pen = 'Invalid pen name.';
   }
 
@@ -429,18 +461,21 @@ export function buildShareArgs({ name = '', target = '', privateName = false, no
 }
 
 export function buildStartCommand(host, cleanLink, args = '') {
-  const linkArg = compactLinkArg(host, cleanLink);
+  const h = assertSafeHost(host);
+  const linkArg = compactLinkArg(h, cleanLink);
   const formatted = formatStartLinkArg(linkArg);
-  return `curl -fsS https://${host}/start | sh -s -- ${formatted}${args ? ' ' + args : ''}`;
+  return `curl -fsS https://${h}/start | sh -s -- ${formatted}${args ? ' ' + args : ''}`;
 }
 
 export function buildStartStdinCommand(host, args = '') {
-  return `curl -fsS https://${host}/start | sh -s -- --link-stdin${args ? ' ' + args : ''}`;
+  const h = assertSafeHost(host);
+  return `curl -fsS https://${h}/start | sh -s -- --link-stdin${args ? ' ' + args : ''}`;
 }
 
 export function buildManualCommand(host, cleanLink, verb = '') {
+  const h = assertSafeHost(host);
   const quoted = quotePosixLiteral(cleanLink);
-  return `curl -fsS -o hogman "https://${host}/join/dl/hogman-$(uname -s)-$(uname -m)" && chmod +x hogman && ./hogman ${verb}${quoted}`;
+  return `curl -fsS -o hogman "https://${h}/join/dl/hogman-$(uname -s)-$(uname -m)" && chmod +x hogman && ./hogman ${verb}${quoted}`;
 }
 
 function formatWinArgToken(tok) {
@@ -451,18 +486,21 @@ function formatWinArgToken(tok) {
 }
 
 export function buildWindowsStartCommand(host, cleanLink, args = []) {
-  const linkArg = compactLinkArg(host, cleanLink);
+  const h = assertSafeHost(host);
+  const linkArg = compactLinkArg(h, cleanLink);
   const extra = args.length ? ' ' + args.map(formatWinArgToken).join(' ') : '';
-  return `$s = curl.exe -fsS 'https://${host}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) ${quotePowerShellArg(linkArg)}${extra} }`;
+  return `$s = curl.exe -fsS 'https://${h}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) ${quotePowerShellArg(linkArg)}${extra} }`;
 }
 
 export function buildWindowsStartStdinCommand(host, args = []) {
+  const h = assertSafeHost(host);
   const extra = args.length ? ' ' + args.map(formatWinArgToken).join(' ') : '';
-  return `$s = curl.exe -fsS 'https://${host}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -LinkStdin${extra} }`;
+  return `$s = curl.exe -fsS 'https://${h}/start.ps1' | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) -LinkStdin${extra} }`;
 }
 
 export function buildWindowsManualCommand(host, cleanLink, verb = '') {
-  return `$a = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'amd64' }; curl.exe -fsS -o hogman.exe "https://${host}/join/dl/hogman-windows-$a.exe"; if ($LASTEXITCODE -eq 0) { .\\hogman.exe ${verb}${quotePowerShellArg(cleanLink)} }`;
+  const h = assertSafeHost(host);
+  return `$a = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'amd64' }; curl.exe -fsS -o hogman.exe "https://${h}/join/dl/hogman-windows-$a.exe"; if ($LASTEXITCODE -eq 0) { .\\hogman.exe ${verb}${quotePowerShellArg(cleanLink)} }`;
 }
 
 export function buildLocalShareCommands({ name = '', target = '', privateName = false, note = '', pen = '' } = {}) {

@@ -21,8 +21,15 @@ function applyWorkTheme(doc, zone, forShare) {
   const $ = id => doc.getElementById(id);
   doc.documentElement.dataset.theme = 'work';
   doc.title = (forShare ? 'Bridge · ' : 'Join · ') + 'Hogman for Work';
-  const meta = doc.querySelector('meta[name="theme-color"]');
+  const meta = doc.querySelector && doc.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', '#14181f');
+  if (doc.querySelectorAll) {
+    doc.querySelectorAll('link[rel="icon"]').forEach(link => {
+      link.setAttribute('href', '/join/assets/work-favicon.svg');
+      link.setAttribute('type', 'image/svg+xml');
+      if (link.removeAttribute) link.removeAttribute('sizes');
+    });
+  }
 
   $('brand-link').href = 'https://work.hogman.network/';
   $('brand-link').setAttribute('aria-label', 'Hogman for Work');
@@ -92,7 +99,6 @@ function applyWorkTheme(doc, zone, forShare) {
     ['FAQ', 'https://work.hogman.network/docs/faq.html'],
   ], ' \u00b7 ');
   if (forShare) {
-    $('lead').textContent = 'Run this command on the on-site computer or bridge machine. It downloads hogman and bridges your LAN controller or internal web app over HTTPS:';
     $('title').textContent = 'Bridge into ' + zone;
   }
 }
@@ -114,25 +120,71 @@ export function initJoinPage({
   };
 
   // The secret is kept for this tab only (so a refresh still works) and taken
-  // out of the address bar and browser history.
+  // out of the address bar and browser history. Always validate before writing
+  // to sessionStorage and clear any stale secret when an invalid fragment arrives.
   const KEY = 'hogman-link';
-  let hash = loc.hash.slice(1);
+  const rawHash = loc.hash.slice(1);
+  let store = null;
   try {
-    const store = storage === undefined ? sessionStorage : storage;
-    if (store) {
-      if (hash) store.setItem(KEY, hash);
-      else hash = store.getItem(KEY) || '';
-    }
+    store = storage === undefined ? sessionStorage : storage;
   } catch (_) {
-    // sessionStorage can throw in restricted privacy contexts; continue with URL hash.
+    store = null;
   }
   hist.replaceState(null, '', loc.pathname);
 
+  let hash = rawHash;
+  if (!hash && store) {
+    try {
+      hash = store.getItem(KEY) || '';
+    } catch (_) {
+      hash = '';
+    }
+  }
+
   const parsed = parseJoinHash(hash, loc.host);
   if (!parsed.ok) {
+    if (rawHash && store && typeof store.removeItem === 'function') {
+      try {
+        store.removeItem(KEY);
+      } catch (_) {}
+    }
     err(parsed.error);
     return Promise.resolve();
   }
+  if (rawHash && store) {
+    try {
+      const idx = parsed.cleanLink.indexOf('#');
+      if (idx >= 0) {
+        const sanitizedFrag = parsed.cleanLink.slice(idx + 1) + (parsed.fresh ? '&fresh=1' : '');
+        store.setItem(KEY, sanitizedFrag);
+      }
+    } catch (_) {
+      // sessionStorage can throw in restricted privacy contexts; continue in memory.
+    }
+  }
+
+  const applyNetworkCertState = n => {
+    if (n.cert_mode && n.cert_mode !== 'public') {
+      err('This network returned an unrecognized certificate mode.');
+      return false;
+    }
+    const certWarn = $('cert-wait');
+    if (certWarn) {
+      const hc = n.home_cert;
+      if (hc && (hc.state === 'capacity_wait' || hc.state === 'rate_limited')) {
+        const mins = hc.retry_after_sec > 0 ? Math.max(1, Math.ceil(hc.retry_after_sec / 60)) : 0;
+        const when = mins > 0 ? `try again in ~${mins} min` : 'try again shortly';
+        certWarn.textContent = `Your pen\u2019s HTTPS certificate is still being issued (capacity); ${when}. You can connect this computer now, and home.${n.zone} will open once the certificate is ready.`;
+        certWarn.hidden = false;
+      } else if (hc && hc.state === 'issuing') {
+        certWarn.textContent = `Your pen\u2019s HTTPS certificate is still being issued \u2014 home.${n.zone} will finish coming online in a minute.`;
+        certWarn.hidden = false;
+      } else {
+        certWarn.hidden = true;
+      }
+    }
+    return true;
+  };
 
   const renderFreshBanner = (zone, isWork) => {
     const fb = $('fresh-banner');
@@ -208,6 +260,9 @@ export function initJoinPage({
                 'Phones can\'t join directly yet — the Hogman phone app is coming soon. Open this link on your computer, or enter this join code with Hogman:';
             }
           }
+        }
+        if (!applyNetworkCertState(n)) {
+          $('mobile-pen-code').hidden = true;
         }
       }).catch(() => {});
     }
@@ -403,6 +458,8 @@ export function initJoinPage({
   $('manual').hidden = false;
   if ($('win-manual')) $('win-manual').hidden = false;
   // Sharing doesn't need browser proxy setup or VPN coexistence steps.
+  if ($('expect-intro')) $('expect-intro').hidden = forShare;
+  if ($('win-expect-intro')) $('win-expect-intro').hidden = forShare;
   $('proxy-note').hidden = forShare;
   $('vpn-note').hidden = forShare;
   if ($('win-proxy-note')) $('win-proxy-note').hidden = forShare;
@@ -543,25 +600,7 @@ export function initJoinPage({
                 ? 'Connect your first computer to this private network. This setup link works once, for an hour.'
                 : 'Connect your first computer to this pen. This setup link works once, for an hour.')
             : 'Add another device. This link works once, for an hour.';
-    if (n.cert_mode && n.cert_mode !== 'public') {
-      err('This network returned an unrecognized certificate mode.');
-      return;
-    }
-    const certWarn = $('cert-wait');
-    if (certWarn) {
-      const hc = n.home_cert;
-      if (hc && (hc.state === 'capacity_wait' || hc.state === 'rate_limited')) {
-        const mins = hc.retry_after_sec > 0 ? Math.max(1, Math.ceil(hc.retry_after_sec / 60)) : 0;
-        const when = mins > 0 ? `try again in ~${mins} min` : 'try again shortly';
-        certWarn.textContent = `Your pen\u2019s HTTPS certificate is still being issued (capacity); ${when}. You can connect this computer now, and home.${n.zone} will open once the certificate is ready.`;
-        certWarn.hidden = false;
-      } else if (hc && hc.state === 'issuing') {
-        certWarn.textContent = `Your pen\u2019s HTTPS certificate is still being issued \u2014 home.${n.zone} will finish coming online in a minute.`;
-        certWarn.hidden = false;
-      } else {
-        certWarn.hidden = true;
-      }
-    }
+    if (!applyNetworkCertState(n)) return;
     $('main').hidden = false;
   }).catch(() => err('Could not reach the network. Try again shortly.'));
 }

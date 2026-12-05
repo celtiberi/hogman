@@ -37,6 +37,13 @@ function Die([string]$Message) {
     throw (New-Object System.OperationCanceledException($Message))
 }
 
+function Test-SafeHost([string]$HostVal) {
+    if ([string]::IsNullOrWhiteSpace($HostVal)) { return $false }
+    if ($HostVal.Length -gt 253) { return $false }
+    if ($HostVal.Contains("..")) { return $false }
+    return ($HostVal -match '^[a-zA-Z0-9][a-zA-Z0-9.:-]*\z')
+}
+
 function Get-FileSHA256Hex([string]$Path) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $stream = [System.IO.File]::OpenRead($Path)
@@ -137,7 +144,7 @@ function Install-StagedBinary([string]$SourceBin, [string]$TargetPath) {
     }
 }
 
-function Download-AndInstall([string]$CurlExe, [string]$Arch, [string]$FileName, [string]$DestPath, [string]$SrcLabel, [string]$SumsUrl, [string]$BinUrl) {
+function Download-AndInstall([string]$CurlExe, [string]$Arch, [string]$FileName, [string]$DestPath, [string]$SrcLabel, [string]$SumsUrl, [string]$BinUrl, [switch]$AllowRedirects) {
     $tmpRoot = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
     $tmpDir = Join-Path $tmpRoot ("hogman-" + [System.IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
@@ -147,7 +154,13 @@ function Download-AndInstall([string]$CurlExe, [string]$Arch, [string]$FileName,
         $sumsPath = Join-Path $tmpDir "SHA256SUMS"
         $binPath = Join-Path $tmpDir "hogman.exe"
 
-        & $CurlExe -fsSL --proto '=https' --proto-redir '=https' -o $sumsPath $SumsUrl | Out-Null
+        $baseCurlArgs = @("--connect-timeout", "15", "--max-time", "120", "--proto", "=https")
+        if ($AllowRedirects) {
+            $sumsArgs = @("-fsSL", "--max-redirs", "5", "--proto-redir", "=https") + $baseCurlArgs
+        } else {
+            $sumsArgs = @("-fsS") + $baseCurlArgs
+        }
+        & $CurlExe @sumsArgs -o $sumsPath $SumsUrl | Out-Null
         if ($LASTEXITCODE -ne 0) { return 1 }
 
         $want = Parse-ExpectedSHA256 -SumsPath $sumsPath -TargetFile $FileName
@@ -158,10 +171,15 @@ function Download-AndInstall([string]$CurlExe, [string]$Arch, [string]$FileName,
             try { $showProgress = -not [Console]::IsErrorRedirected } catch { $showProgress = $false }
         }
         if ($showProgress) {
-            & $CurlExe -fL --progress-bar --proto '=https' --proto-redir '=https' -o $binPath $BinUrl | Out-Null
+            if ($AllowRedirects) {
+                $binArgs = @("-fL", "--progress-bar", "--max-redirs", "5", "--proto-redir", "=https") + $baseCurlArgs
+            } else {
+                $binArgs = @("-f", "--progress-bar") + $baseCurlArgs
+            }
         } else {
-            & $CurlExe -fsSL --proto '=https' --proto-redir '=https' -o $binPath $BinUrl | Out-Null
+            $binArgs = $sumsArgs
         }
+        & $CurlExe @binArgs -o $binPath $BinUrl | Out-Null
         if ($LASTEXITCODE -ne 0) { return 3 }
 
         $got = Get-FileSHA256Hex -Path $binPath
@@ -209,13 +227,13 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
     }
     $configBase = Join-Path $appData "hogman"
 
-    $expected = $ExpectedHostArg
+    $expected = if ($null -ne $ExpectedHostArg) { $ExpectedHostArg.Trim() } else { "" }
     if ([string]::IsNullOrWhiteSpace($expected) -and -not [string]::IsNullOrWhiteSpace($env:HOGMAN_EXPECTED_HOST)) {
         $expected = $env:HOGMAN_EXPECTED_HOST.Trim()
     }
     if (-not [string]::IsNullOrWhiteSpace($HogmanBakedHost)) {
         $baked = $HogmanBakedHost.Trim()
-        if ($baked -notmatch '^[a-zA-Z0-9.:-]+\z') {
+        if (-not (Test-SafeHost $baked)) {
             Die "unexpected baked host: $baked"
         }
         if (-not [string]::IsNullOrWhiteSpace($expected)) {
@@ -267,7 +285,7 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
         Say "* Existing Hogman pen(s) found on this computer -- installing $destPath and running update"
         $installed = $false
         if (-not [string]::IsNullOrWhiteSpace($expected)) {
-            if ($expected -notmatch '^[a-zA-Z0-9.:-]+$') {
+            if (-not (Test-SafeHost $expected)) {
                 Die "unexpected host: $expected"
             }
             $rc = Download-AndInstall -CurlExe $curlExe -Arch $arch -FileName $file -DestPath $destPath `
@@ -276,7 +294,7 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
                 -BinUrl "https://$expected/join/dl/$file"
             if ($rc -eq 0) { $installed = $true }
         } else {
-            if (-not [string]::IsNullOrWhiteSpace($firstPenHost)) {
+            if (-not [string]::IsNullOrWhiteSpace($firstPenHost) -and (Test-SafeHost $firstPenHost)) {
                 $rc = Download-AndInstall -CurlExe $curlExe -Arch $arch -FileName $file -DestPath $destPath `
                     -SrcLabel $firstPenHost `
                     -SumsUrl "https://$firstPenHost/join/dl/SHA256SUMS" `
@@ -288,7 +306,8 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
                 $rc = Download-AndInstall -CurlExe $curlExe -Arch $arch -FileName $file -DestPath $destPath `
                     -SrcLabel "GitHub Releases" `
                     -SumsUrl "$ghBase/hogman-SHA256SUMS" `
-                    -BinUrl "$ghBase/$file"
+                    -BinUrl "$ghBase/$file" `
+                    -AllowRedirects
                 if ($rc -eq 0) { $installed = $true }
             }
         }
@@ -335,20 +354,20 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
         if ([string]::IsNullOrWhiteSpace($expected)) {
             Die "short token requires -ExpectedHost; paste the full https://<host>/join#... link instead"
         }
-        if ($expected -notmatch '^[a-zA-Z0-9.:-]+\z') {
+        if (-not (Test-SafeHost $expected)) {
             Die "unexpected host: $expected"
         }
         if ($link -notmatch '^(t=[a-zA-Z0-9._-]+|k=[a-zA-Z0-9._-]+(&for=share)?)\z') {
             Die "that doesn't look like a Hogman invite link (invalid token)"
         }
         $link = "https://$expected/join#$link"
-    } elseif ($link -match '^(c|d|s|i)=(.*)$') {
+    } elseif ($link -match '^(c|d|s|i)=(.*)\z') {
         $codePrefix = $Matches[1]
         $rawCode = $Matches[2]
         if ([string]::IsNullOrWhiteSpace($expected)) {
             Die "short code requires -ExpectedHost; paste the full https://<host>/join#$codePrefix=... link or <pen>/<code> instead"
         }
-        if ($expected -notmatch '^[a-zA-Z0-9.:-]+\z') {
+        if (-not (Test-SafeHost $expected)) {
             Die "unexpected host: $expected"
         }
         $fmtCode = ConvertTo-CanonicalPenCode -Raw $rawCode
@@ -365,7 +384,7 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
                 if ([string]::IsNullOrWhiteSpace($expected)) {
                     Die "short pen code with an explicit host requires -ExpectedHost; paste the full https://<host>/join#c=... link instead"
                 }
-                if ($left -notmatch '^[a-zA-Z0-9.:-]+\z') {
+                if (-not (Test-SafeHost $left)) {
                     Die "the link's address looks wrong: $left"
                 }
                 if ($left.ToLowerInvariant() -ne $expected.ToLowerInvariant()) {
@@ -388,6 +407,9 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
     }
     if ($link -match '^https://([a-zA-Z0-9.:-]+)/join#(c|d|s|i)=([^&\s]+)(?:&fresh=1)?\z') {
         $linkHost = $Matches[1]
+        if (-not (Test-SafeHost $linkHost)) {
+            Die "the link's address looks wrong: $linkHost"
+        }
         $codePrefix = $Matches[2]
         $rawCode = $Matches[3]
         $fmtCode = ConvertTo-CanonicalPenCode -Raw $rawCode
@@ -395,8 +417,11 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
             Die "that doesn't look like a Hogman code (invalid code)"
         }
         $link = "https://$linkHost/join#$codePrefix=$fmtCode"
-    } elseif ($link -match '^https://([a-zA-Z0-9.:-]+)/join#(t|k)=([^&\s]+)(&.*)?$') {
+    } elseif ($link -match '^https://([a-zA-Z0-9.:-]+)/join#(t=[a-zA-Z0-9._-]+|k=[a-zA-Z0-9._-]+(?:&(?:for=share|fresh=1))?)\z') {
         $linkHost = $Matches[1]
+        if (-not (Test-SafeHost $linkHost)) {
+            Die "the link's address looks wrong: $linkHost"
+        }
     } else {
         Die "that doesn't look like a Hogman invite link (expected https://<host>/join#d=..., #s=..., #i=..., #c=..., #t=..., or #k=...)"
     }

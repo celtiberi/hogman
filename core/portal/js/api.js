@@ -2,10 +2,13 @@
 
 export function createApiClient(fetchFn = globalThis.fetch) {
   return async function api(method, path, body) {
+    const upper = String(method || 'GET').toUpperCase();
+    const isMutation = upper === 'POST' || upper === 'PUT' || upper === 'PATCH';
+    const hasPayload = body !== undefined || isMutation;
     const r = await fetchFn('/api' + path, {
-      method,
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
+      method: upper,
+      headers: hasPayload ? { 'Content-Type': 'application/json' } : {},
+      body: hasPayload ? JSON.stringify(body !== undefined ? body : {}) : undefined,
       cache: 'no-store',
     });
     const data = await r.json().catch(() => ({}));
