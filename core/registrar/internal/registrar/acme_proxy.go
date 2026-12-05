@@ -70,12 +70,12 @@ func (s *Service) serverHasClaimedName(d *store.Device) (bool, error) {
 	if err := s.verifyActiveServerDeviceLocked(d); err != nil {
 		return false, err
 	}
-	all, err := s.st.Names()
+	owned, err := s.st.NamesByDevice(d.ID)
 	if err != nil {
 		return false, err
 	}
-	for _, n := range all {
-		if n.RetiredAt == nil && n.MemberID == d.MemberID && n.DeviceID != nil && *n.DeviceID == d.ID {
+	for _, n := range owned {
+		if n.RetiredAt == nil && n.MemberID == d.MemberID {
 			return true, nil
 		}
 	}

@@ -510,13 +510,13 @@ func (s *Service) removeDevice(ctx context.Context, a Actor, id int64, onlyName 
 		if d.Kind != "server" {
 			return conflict("device %d is not a server", id)
 		}
-		allNames, err := s.st.Names()
+		devNames, err := s.st.NamesByDevice(d.ID)
 		if err != nil {
 			return err
 		}
 		foundWant := false
-		for _, n := range allNames {
-			if n.RetiredAt != nil || n.DeviceID == nil || *n.DeviceID != d.ID {
+		for _, n := range devNames {
+			if n.RetiredAt != nil {
 				continue
 			}
 			if n.Name == onlyName {
@@ -683,14 +683,4 @@ func (s *Service) finishSelfDelete(id int64, hsNodeID string) {
 	if err := s.applyPolicy(opCtx); err != nil {
 		logger.Warn("self-delete policy push failed (will retry in sync)", "device_id", id, "err", err)
 	}
-}
-
-// WhoIs maps a mesh source address to the device and member behind it.
-func (s *Service) WhoIs(ip string) (*store.Member, *store.Device, error) {
-	d, err := s.st.DeviceByIP(ip)
-	if err != nil {
-		return nil, nil, err
-	}
-	m, err := s.st.MemberByID(d.MemberID)
-	return m, d, err
 }

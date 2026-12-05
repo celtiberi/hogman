@@ -359,7 +359,7 @@ func TestAuditKickAndSyncClearHSUserIDWithoutRetryLoop(t *testing.T) {
 	}
 }
 
-// TestMintInviteNoteRuneCountI53 verifies server-side MintInvite counts Unicode
+// TestMintInviteNoteRuneCount verifies server-side MintInvite counts Unicode
 // code points (matching portal JS validation without silent truncation).
 func TestMintInviteNoteRuneCount(t *testing.T) {
 	e := newTestEnv(t)

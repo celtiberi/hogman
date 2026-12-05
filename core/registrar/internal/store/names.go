@@ -48,6 +48,24 @@ func (s *Store) queryNames(where string, args ...any) ([]*Name, error) {
 
 func (s *Store) Names() ([]*Name, error) { return s.queryNames(``) }
 
+// NamesByDevice returns all names (active or retired) currently linked to deviceID.
+func (s *Store) NamesByDevice(deviceID int64) ([]*Name, error) {
+	return s.queryNames(`WHERE n.device_id = ?`, deviceID)
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+// NamesUnder returns the exact name base and any subdomain ending in "."+base
+// (active or retired).
+func (s *Store) NamesUnder(base string) ([]*Name, error) {
+	return s.queryNames(`WHERE n.name = ? OR n.name LIKE ? ESCAPE '\'`, base, `%.`+escapeLike(base))
+}
+
 func (s *Store) NameByName(name string) (*Name, error) {
 	ns, err := s.queryNames(`WHERE n.name = ?`, name)
 	if err != nil {
