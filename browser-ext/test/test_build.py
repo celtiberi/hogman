@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -215,6 +216,20 @@ assert.equal(pac.resolveFirefoxProxy("home.prod.pens.hogman.network", routes), u
             ):
                 with self.assertRaises(ValueError, msg=f"expected rejection for {bad!r}"):
                     build.build_staging_target("chrome", bad, dist_root=dist)
+
+    def test_build_target_validates_target_and_staging_checks_popup_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            dist = root / "dist"
+            with self.assertRaises(ValueError):
+                build.build_target("safari", dist_root=dist)
+
+            # Mutated popup.html missing staging markers must fail loudly.
+            src = root / "src"
+            shutil.copytree(build.SRC, src)
+            (src / "shared" / "popup.html").write_text("<html><body>broken</body></html>", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build.build_staging_target("chrome", "pens.staging.example", src_root=src, dist_root=dist)
 
 
 if __name__ == "__main__":

@@ -59,6 +59,9 @@ function makeFakePopupDOM() {
     "override-row",
     "override-text",
     "override-btn",
+    "override-active-row",
+    "override-active-text",
+    "restore-os-proxy-btn",
     "incognito-row",
     "pause",
     "refresh",
@@ -81,7 +84,7 @@ function makeFakePopupDOM() {
       if (selector.includes("#pen-list input[type=checkbox]")) {
         collectMatching(byId["pen-list"], (e) => e.tag === "input" && e.type === "checkbox", out);
       }
-      for (const id of ["refresh", "pause", "override-btn"]) {
+      for (const id of ["refresh", "pause", "override-btn", "restore-os-proxy-btn", "perm-btn"]) {
         if (selector.includes(`#${id}`)) out.push(byId[id]);
       }
       return out;
@@ -319,4 +322,141 @@ test("deleted pens render red deleted pill, leave hint, disabled checkbox, and n
   assert.equal(checkboxes.length, 1);
   assert.equal(checkboxes[0].disabled, true);
   assert.equal(checkboxes[0].checked, false);
+});
+
+test("OS proxy override shows Restore OS proxy banner and clears allowOSProxyOverride when clicked", async () => {
+  const { doc, byId } = makeFakePopupDOM();
+  const storage = { [STORAGE_KEYS.allowOSProxyOverride]: false };
+
+  const api = {
+    runtime: {
+      async sendMessage() {
+        const overriding = Boolean(storage[STORAGE_KEYS.allowOSProxyOverride]);
+        return {
+          state: {
+            browser: "chrome",
+            paused: false,
+            nativeError: "",
+            proxyError: "",
+            conflict: overriding ? "" : "os_proxy",
+            conflictDetail: overriding ? "" : "Corporate PAC",
+            osProxyConflict: true,
+            osProxyKind: "Corporate PAC",
+            allowOSProxyOverride: overriding,
+            incognitoAllowed: true,
+            missingHostPermission: false,
+            entries: [],
+          },
+        };
+      },
+    },
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          for (const k of keys) out[k] = storage[k];
+          return out;
+        },
+        async set(obj) {
+          Object.assign(storage, obj);
+        },
+      },
+    },
+  };
+
+  const ctrl = createPopupController(doc, api);
+  await ctrl.load();
+  assert.equal(byId["override-row"].hidden, false);
+  assert.equal(byId["override-active-row"].hidden, true);
+
+  await byId["override-btn"].onclick();
+  assert.equal(storage[STORAGE_KEYS.allowOSProxyOverride], true);
+  assert.equal(byId["override-row"].hidden, true);
+  assert.equal(byId["override-active-row"].hidden, false);
+  assert.match(byId["override-active-text"].textContent, /Corporate PAC/);
+
+  await byId["restore-os-proxy-btn"].onclick();
+  assert.equal(storage[STORAGE_KEYS.allowOSProxyOverride], false);
+  assert.equal(byId["override-row"].hidden, false);
+  assert.equal(byId["override-active-row"].hidden, true);
+});
+
+test("setControlsDisabled cleans up prevDisabled on pre-disabled controls and live state_updated updates popup", async () => {
+  const { doc, byId } = makeFakePopupDOM();
+  let onMsg = null;
+  let disableObservedDuringPause = false;
+  const api = {
+    runtime: {
+      async sendMessage() {
+        return {
+          state: {
+            browser: "chrome",
+            paused: false,
+            nativeError: "",
+            proxyError: "",
+            conflict: "",
+            conflictDetail: "",
+            incognitoAllowed: true,
+            missingHostPermission: false,
+            entries: [],
+          },
+        };
+      },
+      onMessage: {
+        addListener(fn) {
+          onMsg = fn;
+        },
+      },
+    },
+    storage: {
+      local: {
+        async get() { return {}; },
+        async set() {
+          disableObservedDuringPause = byId.pause.disabled && byId.refresh.disabled;
+        },
+      },
+    },
+  };
+
+  const ctrl = createPopupController(doc, api);
+  await ctrl.load();
+
+  byId["perm-btn"].disabled = true;
+  ctrl.setControlsDisabled(true);
+  assert.equal(byId["perm-btn"].dataset.prevDisabled, "1");
+  ctrl.setControlsDisabled(false);
+  assert.equal(byId["perm-btn"].disabled, true);
+  assert.equal(byId["perm-btn"].dataset.prevDisabled, undefined, "prevDisabled must be deleted even for pre-disabled controls");
+
+  await byId.pause.onclick();
+  assert.equal(disableObservedDuringPause, true, "controls must be disabled during async pause click");
+  assert.equal(byId.pause.disabled, false);
+
+  // Background push updates open popup without manual refresh.
+  assert.equal(typeof onMsg, "function");
+  onMsg({
+    type: "state_updated",
+    state: {
+      browser: "chrome",
+      paused: false,
+      nativeError: "",
+      proxyError: "",
+      conflict: "",
+      conflictDetail: "",
+      incognitoAllowed: true,
+      missingHostPermission: false,
+      entries: [
+        {
+          zone: "pushed.pens.hogman.network",
+          port: 18055,
+          allowedByProfile: true,
+          squatted: false,
+          routeStatus: "active",
+        },
+      ],
+    },
+  });
+  const links = collectMatching(byId["pen-list"], (e) => e.tag === "a");
+  assert.equal(links.length, 1);
+  assert.equal(links[0].textContent, "pushed.pens.hogman.network");
 });
