@@ -164,7 +164,7 @@ func TestOwnerLockoutReserveAndCLIBypassAndGrandfathering(t *testing.T) {
 		t.Fatal("expected owner server key blocked at MaxDevices=2 (reserve is personal-only)")
 	}
 
-	// Owner personal device succeeds using D-16 reserve (+2 -> up to 4 total).
+	// Owner personal device succeeds using owner lockout reserve (+2 -> up to 4 total).
 	for i := 1; i <= registrar.OwnerDeviceReserve; i++ {
 		keyStr, _, err := e.svc.IssueDeviceKey(ctx, aOwner, "owner1", "personal")
 		if err != nil {
@@ -517,7 +517,7 @@ func TestRedTeamRegressionsCapsSyncAndSelfDelete(t *testing.T) {
 	}
 	e.hs.onDeleteNode = nil
 
-	// 4. D-16 per-owner floor on a grandfathered pen well above MaxDevices + 2.
+	// 4. Per-owner personal-device floor on a grandfathered pen well above MaxDevices + 2.
 	e.addDevice(t, "alice", "server", "alice-s1", "100.64.0.11", "")
 	e.addDevice(t, "alice", "server", "alice-s2", "100.64.0.12", "")
 	e.addDevice(t, "alice", "server", "alice-s3", "100.64.0.13", "")
@@ -583,7 +583,7 @@ func TestRedTeamRegressionsCapsSyncAndSelfDelete(t *testing.T) {
 		t.Fatal("deferred pending delete must not pin NeedsFastSync() to 3s loop")
 	}
 
-	// 7. releaseLeafNamesOfDevice retires private=1 random site names (D-21) instead of hard-deleting them.
+	// 7. releaseLeafNamesOfDevice retires private=1 random site names instead of hard-deleting them.
 	_, dPriv := e.addDevice(t, "alice", "server", "alice-priv-srv", "100.64.0.72", "")
 	if _, err := e.st.DB().Exec(`INSERT INTO names (name, member_id, device_id, note, private, created_at) VALUES ('priv-rand-abc', ?, ?, 'secret', 1, ?)`, alice.ID, dPriv.ID, time.Now().Unix()); err != nil {
 		t.Fatal(err)
@@ -601,7 +601,7 @@ func TestRedTeamRegressionsCapsSyncAndSelfDelete(t *testing.T) {
 	}
 }
 
-func TestD60FreePlanCapsSixMembersTwelveDevicesAndOwnerReserve(t *testing.T) {
+func TestFreePlanCapsSixMembersTwelveDevicesAndOwnerReserve(t *testing.T) {
 	e := newTestEnvWithConfig(t, func(c *registrar.Config) {
 		c.MaxMembers = 6
 		c.MaxDevices = 12

@@ -1,6 +1,6 @@
 // Command gen-build-tags generates and verifies the checked-in ts_omit_*
 // Go build-tag files from core/build-tags-allowlist.txt using
-// tailscale.com/feature/featuretags (I-85).
+// tailscale.com/feature/featuretags.
 //
 // Usage (run from core/join):
 //
@@ -26,7 +26,7 @@ import (
 
 // forbiddenAllowlist features must never be enabled in Hogman binaries.
 var forbiddenAllowlist = []featuretags.FeatureTag{
-	"peerapiserver", // I-27: wildcard host TCP listener & packet-filter bypass
+	"peerapiserver", // wildcard host TCP listener & packet-filter bypass
 	"logtail",       // #215: telemetry/log uploads to log.tailscale.com
 	"ssh",
 	"webclient",

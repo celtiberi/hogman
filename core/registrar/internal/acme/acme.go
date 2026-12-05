@@ -81,7 +81,7 @@ type Backend interface {
 // PrecheckBackend is an optional extension of Backend that checks whether
 // challenge-dns will accept a DNS-01 TXT record for fqdn BEFORE creating an
 // ACME order, preventing local rate-limit or free-pool refusals from burning
-// Let's Encrypt failed-authorization limits (I-73).
+// Let's Encrypt failed-authorization limits.
 type PrecheckBackend interface {
 	CheckTXT(ctx context.Context, fqdn string) error
 }
@@ -421,7 +421,7 @@ func clampDuration(d, minD, maxD time.Duration) time.Duration {
 // retryDelayForAttempt classifies a certificate issuance error into a bounded
 // wait duration and non-sensitive HomeCertStatus state so local challenge-dns
 // 429 refusals and CA failed-authorization limits NEVER hammer Let's Encrypt
-// in a 2s/4s/8s retry loop (I-73).
+// in a 2s/4s/8s retry loop.
 func retryDelayForAttempt(err error, fallbackDelay time.Duration, now time.Time) (wait time.Duration, state string, fixedBackoff bool) {
 	var preErr precheckRefusalError
 	if errors.As(err, &preErr) {

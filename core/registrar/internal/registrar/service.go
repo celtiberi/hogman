@@ -347,7 +347,7 @@ type NetworkInfo struct {
 	// Optional UI theme for join-page and portal ("work"); omitted when default.
 	Theme string `json:"theme,omitempty"`
 	// Non-sensitive home.<zone> TLS readiness when the initial cert is not yet
-	// active; omitted once the certificate is ready (I-73).
+	// active; omitted once the certificate is ready.
 	HomeCert *acme.HomeCertStatus `json:"home_cert,omitempty"`
 }
 
@@ -380,7 +380,7 @@ func (s *Service) NetworkInfo() NetworkInfo {
 
 // DeviceLink is the one-time link for a device key. A server key's link is
 // marked for=share: server links only put things in the pen with
-// `hogman share`, they don't join a whole computer (D-11).
+// `hogman share`, they don't join a whole computer.
 func (s *Service) DeviceLink(key, kind string) string {
 	link := fmt.Sprintf("https://%s/join#k=%s", s.cfg.PublicHost, key)
 	if kind == "server" {

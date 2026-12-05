@@ -258,7 +258,7 @@ func (s *Store) SetMemberRoleAudited(id int64, role string, revokeOpenInvites bo
 
 // DemoteOwner gives an owner another role only while some other owner
 // remains, in one statement, so two owners demoting each other at the same
-// moment can never leave the pen with none (there is no recovery: D-16).
+// moment can never leave the pen with none (there is no account recovery).
 func (s *Store) DemoteOwner(id int64, role string) (bool, error) {
 	res, err := s.db.Exec(`UPDATE members SET role = ? WHERE id = ? AND role = 'owner'
 		AND (SELECT count(*) FROM members WHERE role = 'owner' AND status != 'removed' AND id != ?) > 0`,

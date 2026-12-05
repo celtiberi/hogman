@@ -47,7 +47,7 @@ func cStr(p *C.char) string {
 }
 
 // copyStateKey copies a raw byte buffer from C into a mutable Go slice and
-// enforces exact 32-byte length (D-56: reject invalid length, never truncate).
+// enforces exact 32-byte length (reject invalid length, never truncate).
 func copyStateKey(ptr *C.uint8_t, n C.size_t) ([]byte, error) {
 	if ptr == nil || n != C.size_t(mobile.StateKeyLen) {
 		return nil, fmt.Errorf("state_key must be exactly %d bytes (got %d)", mobile.StateKeyLen, uint64(n))

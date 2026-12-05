@@ -432,7 +432,7 @@ test('join-page extension install buttons and copy use same-origin icon and offi
   const chromeURL = 'https://chromewebstore.google.com/detail/hogman/mgokdogedagoejnjmjpmbcmicbmhplkk';
   const firefoxURL = 'https://addons.mozilla.org/firefox/addon/hogman/';
   assert.ok(!html.includes('nothing else to set'), 'join-page must not claim nothing else to set');
-  assert.ok(!html.includes('maxlength='), 'join-page must not use HTML maxlength (D-56: validate instead of truncating)');
+  assert.ok(!html.includes('maxlength='), 'join-page must not use HTML maxlength (validate instead of truncating)');
   assert.ok(!html.includes('Windows support is coming soon'), 'join-page Windows tab must be active');
   assert.ok(!html.includes('Firefox: coming soon'), 'join-page must not say Firefox: coming soon');
   assert.ok(!joinJS.includes('Firefox: coming soon'), 'join.js must not say Firefox: coming soon');
@@ -448,7 +448,7 @@ test('join-page extension install buttons and copy use same-origin icon and offi
   );
   assert.ok(
     html.includes('<img class="ext-btn-icon" src="/join/assets/hogman-icon.webp" width="32" height="32" alt="">'),
-    'join-page extension buttons must use the same-origin D-46 icon with empty alt',
+    'join-page extension buttons must use the same-origin Hogman icon with empty alt',
   );
   assert.ok(html.includes('<p class="note-head" id="expect-head">One-time browser setup (required)</p>'));
   assert.ok(html.includes('<p class="note-head" id="win-expect-head">One-time browser setup (required)</p>'));

@@ -1,14 +1,14 @@
 # Allowlist of tailscale.com/feature/featuretags features kept in Hogman's
-# core/join (hogman CLI / sidecar) and core/registrar binaries (I-85).
+# core/join (hogman CLI / sidecar) and core/registrar binaries.
 #
 # Every other omittable Tailscale feature is automatically omitted via
 # `ts_omit_<feature>` by `core/join/cmd/gen-build-tags`.
 #
-# Security & review rules (#2309):
+# Security & review rules:
 #   - Treat edits to this file like security-sensitive code review.
 #   - Every transitive dependency of a kept feature must also be listed here
 #     explicitly so features cannot sneak in implicitly.
-#   - Never allow `peerapiserver` (I-27) or `logtail` (#215).
+#   - Never allow `peerapiserver` or `logtail`.
 #   - Never remove `bakedroots` (embedded Let's Encrypt CA fallback roots).
 #
 # Regenerate checked-in build-tags.txt files after editing:

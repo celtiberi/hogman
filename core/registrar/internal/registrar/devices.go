@@ -12,10 +12,10 @@ import (
 )
 
 // MaxFirstOwnerKeyTTL caps the extended lifetime allowed for a new pen owner's
-// first personal device key before any device has joined (D-61).
+// first personal device key before any device has joined.
 const MaxFirstOwnerKeyTTL = 7 * 24 * time.Hour
 
-// DeviceKeyOptions customizes CLI-only initial owner key issuance (D-61).
+// DeviceKeyOptions customizes CLI-only initial owner key issuance.
 type DeviceKeyOptions struct {
 	TTL         time.Duration
 	ReplaceOpen bool
@@ -62,7 +62,7 @@ func (s *Service) IssueDeviceKeyRecord(ctx context.Context, a Actor, handle, kin
 
 // IssueDeviceCodeRecord issues a short 12-char Crockford base32 one-time code
 // bound server-side to (member, kind) without minting a Headscale pre-auth key
-// until the code is atomically redeemed via POST /hogman/v1/redeem (#2654/#2656).
+// until the code is atomically redeemed via POST /hogman/v1/redeem.
 func (s *Service) IssueDeviceCodeRecord(ctx context.Context, a Actor, handle, kind string, opts DeviceKeyOptions) (*IssuedDeviceKey, error) {
 	return s.issueDeviceKeyInternal(ctx, a, handle, kind, opts, true)
 }
@@ -95,7 +95,7 @@ func (s *Service) issueDeviceKeyInternal(ctx context.Context, a Actor, handle, k
 		defer unlock()
 		// Sync with Headscale before checking HasJoined so a device that
 		// enrolled moments ago (before registrar serve's periodic sync tick)
-		// is recorded in SQLite and blocks re-issue (D-16 / D-61).
+		// is recorded in SQLite and blocks re-issue.
 		if err := s.Sync(ctx); err != nil {
 			return nil, fmt.Errorf("sync before owner key reissue: %w", err)
 		}
@@ -127,7 +127,7 @@ func (s *Service) issueDeviceKeyInternal(ctx context.Context, a Actor, handle, k
 		return nil, forbidden("extended TTL and open-key replacement are only allowed for the pen owner")
 	}
 	if !a.Is(m) && kind == "personal" {
-		// No account recovery (D-16): a personal key joins a device as that
+		// No account recovery: a personal key joins a device as that
 		// member, so nobody makes one for someone else. The one exception is
 		// the server's own tool giving a member their very first device, which
 		// is how a new pen's owner gets in. Anyone who has ever joined and
@@ -561,7 +561,7 @@ func (s *Service) removeDevice(ctx context.Context, a Actor, id int64, onlyName 
 // SetPolicy cleanup. Because removed_at, leaf-name release, policy_gen bump,
 // and hs_delete_pending = 1 are committed first, portal auth and /api/me deny
 // immediately and syncOnce() durably converges both Headscale node deletion
-// and ACL policy across mutex contention, Headscale outages, or restarts (I-34).
+// and ACL policy across mutex contention, Headscale outages, or restarts.
 func (s *Service) SelfRemoveDevice(a Actor, id int64) error {
 	if a.CLI || a.Member == nil {
 		return forbidden("not a member device")

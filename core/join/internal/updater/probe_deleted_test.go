@@ -21,7 +21,7 @@ import (
 	"hogman/join/internal/ui"
 )
 
-func TestI81MigrateProbesStoppedAndNoServiceDeletedPens(t *testing.T) {
+func TestMigrateProbesStoppedAndNoServiceDeletedPens(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -114,7 +114,7 @@ func TestI81MigrateProbesStoppedAndNoServiceDeletedPens(t *testing.T) {
 	}
 }
 
-func TestI81RunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
+func TestRunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
 	binName, err := PlatformBinaryName(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +276,7 @@ func TestI81RunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
 	}
 }
 
-func TestI81ProbePlanStatusesRunsConcurrently(t *testing.T) {
+func TestProbePlanStatusesRunsConcurrently(t *testing.T) {
 	t.Parallel()
 	plan := &Plan{
 		Pens: []PenTarget{

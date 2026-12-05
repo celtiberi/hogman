@@ -211,7 +211,7 @@ func TestLeaveOnePenOnly(t *testing.T) {
 
 // A sole owner on their last personal device is prompted interactively right
 // away (no --force re-run needed), and refused without --force in non-interactive
-// scripts (I-25).
+// scripts.
 func TestLeaveSoleOwnerInteractiveAndNonInteractive(t *testing.T) {
 	t.Parallel()
 	// Interactive: prompts right away; wrong name or Enter refuses; exact name leaves.
@@ -346,7 +346,7 @@ func TestUninstallRefusesWhenOwner(t *testing.T) {
 }
 
 // Interactive uninstall asks for the exact pen name without requiring --force,
-// and still asks the [y/N] question for the whole removal (I-25).
+// and still asks the [y/N] question for the whole removal.
 func TestUninstallForceOwnerWithTypedName(t *testing.T) {
 	t.Parallel()
 	f := newLeaveFixture(t)
@@ -532,7 +532,7 @@ func TestUninstallWithNoPensAsksAndSweeps(t *testing.T) {
 }
 
 // leaveRiskFromMe allows leaving whenever another owner or another personal
-// device exists, and fails closed on older registrars that omit is_owner (I-25).
+// device exists, and fails closed on older registrars that omit is_owner.
 func TestLeaveRiskFromMe(t *testing.T) {
 	yes, no := true, false
 	one, two := 1, 2

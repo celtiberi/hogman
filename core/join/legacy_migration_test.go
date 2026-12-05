@@ -26,7 +26,7 @@ import (
 	"hogman/join/internal/updater"
 )
 
-func TestI92LegacyPerPenLayoutMigratesToCanonicalAndAllUp(t *testing.T) {
+func TestLegacyPerPenLayoutMigratesToCanonicalAndAllUp(t *testing.T) {
 	base := t.TempDir()
 	canonBin := state.CanonicalBinaryPath(base)
 	if err := os.MkdirAll(filepath.Dir(canonBin), 0o700); err != nil {
@@ -131,7 +131,7 @@ func TestI92LegacyPerPenLayoutMigratesToCanonicalAndAllUp(t *testing.T) {
 	}
 }
 
-func TestI92TimeoutPreservesBothCanonicalAndLegacyJobs(t *testing.T) {
+func TestTimeoutPreservesBothCanonicalAndLegacyJobs(t *testing.T) {
 	base := t.TempDir()
 	canonBin := state.CanonicalBinaryPath(base)
 	if err := os.MkdirAll(filepath.Dir(canonBin), 0o700); err != nil {
@@ -247,15 +247,15 @@ func TestI92TimeoutPreservesBothCanonicalAndLegacyJobs(t *testing.T) {
 	}
 }
 
-func TestI92LegacyAgentHelperProcess(t *testing.T) {
-	if os.Getenv("HOGMAN_I92_LEGACY_AGENT_HELPER") != "1" {
+func TestLegacyAgentHelperProcess(t *testing.T) {
+	if os.Getenv("HOGMAN_LEGACY_AGENT_HELPER") != "1" {
 		return
 	}
 	fmt.Println("READY")
 	time.Sleep(30 * time.Second)
 }
 
-func TestI92StatusLabelsLegacyVsSquatter(t *testing.T) {
+func TestStatusLabelsLegacyVsSquatter(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("real LaunchAgent/systemd job file integration test (covered via HKCU-safe tests in nativehost and platform)")
 	}
@@ -335,8 +335,8 @@ func TestI92StatusLabelsLegacyVsSquatter(t *testing.T) {
 	if err := platform.RewriteAgentService(legacyLiveBin, legacyLiveDir, &state.AgentConfig{Zone: legacyLiveZone}); err != nil {
 		t.Fatalf("RewriteAgentService(legacyLive): %v", err)
 	}
-	cmd := exec.Command(legacyLiveBin, "-test.run=^TestI92LegacyAgentHelperProcess$", "agent", legacyLiveDir)
-	cmd.Env = append(os.Environ(), "HOGMAN_I92_LEGACY_AGENT_HELPER=1")
+	cmd := exec.Command(legacyLiveBin, "-test.run=^TestLegacyAgentHelperProcess$", "agent", legacyLiveDir)
+	cmd.Env = append(os.Environ(), "HOGMAN_LEGACY_AGENT_HELPER=1")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

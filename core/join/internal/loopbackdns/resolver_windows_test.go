@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// TestWindowsCommentedHostsLocalhostResolution verifies I-86 / #2309 on real
+// TestWindowsCommentedHostsLocalhostResolution verifies localhost resolution on real
 // Windows runners: even when the Windows hosts file has localhost commented out
 // and Go runs with the pure-Go resolver (GODEBUG=netdns=go), loopbackdns
 // resolves and dials localhost and *.localhost strictly on 127.0.0.1 / ::1 and

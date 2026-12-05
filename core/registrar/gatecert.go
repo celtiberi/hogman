@@ -13,7 +13,7 @@ import (
 	"hogman/registrar/internal/acme"
 )
 
-// gateCertCmd keeps the host's front-door wildcard certificate (D-18): by
+// gateCertCmd keeps the host's front-door wildcard certificate: by
 // default *.gate.hogman.network, by DNS-01 through the host's challenge DNS
 // server with the host credential (which may write only the gate challenge
 // name). It writes gate.crt and gate.key into GATE_TLS_DIR; a systemd path

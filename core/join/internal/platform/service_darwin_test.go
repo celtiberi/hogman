@@ -19,7 +19,7 @@ import (
 
 // TestDarwinLaunchPlistsPassPlutilLint renders both agent and share LaunchAgent
 // plists with spaces and XML metacharacters in paths and validates them with
-// macOS's real /usr/bin/plutil -lint and JSON round-trip parsing (I-19).
+// macOS's real /usr/bin/plutil -lint and JSON round-trip parsing.
 func TestDarwinLaunchPlistsPassPlutilLint(t *testing.T) {
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "My Folder & Tools", "hogman")
@@ -96,7 +96,7 @@ func TestDarwinLaunchPlistsPassPlutilLint(t *testing.T) {
 
 // TestDarwinSystemProxyReadOnlyNoSudo verifies SetSystemProxy and ClearSystemProxy
 // against real macOS /usr/sbin/networksetup and proves neither invokes sudo or
-// osascript (I-19 / I-26 / D-41).
+// osascript.
 func TestDarwinSystemProxyReadOnlyNoSudo(t *testing.T) {
 	tmp := t.TempDir()
 	marker := filepath.Join(tmp, "elevated")
@@ -129,7 +129,7 @@ func TestDarwinSystemProxyReadOnlyNoSudo(t *testing.T) {
 
 // TestDarwinStopOrphanAgentForDir exercises StopOrphanAgentForDir against real
 // macOS /bin/ps by spawning an orphan-like `hogman-orphan agent <dir>` child
-// and verifying only that matching process is terminated (I-19).
+// and verifying only that matching process is terminated.
 func TestDarwinStopOrphanAgentForDir(t *testing.T) {
 	if os.Getenv("HOGMAN_TEST_ORPHAN_SLEEP") == "1" {
 		time.Sleep(30 * time.Second)

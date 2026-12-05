@@ -377,7 +377,7 @@ func autoProxyState(svc string) (string, bool) {
 
 // SetSystemProxy checks (read-only, no password) whether macOS already points
 // at a Hogman automatic proxy URL and returns clear instructions when any
-// enabled hardware service still needs configuring (D-41).
+// enabled hardware service still needs configuring.
 func SetSystemProxy(c *state.AgentConfig, pens []*state.AgentConfig, note func(string, ...any)) (string, bool, error) {
 	known := state.NormalizePenConfigs(pens, c)
 	stableURL := c.PACURL()
@@ -428,7 +428,7 @@ func SetSystemProxy(c *state.AgentConfig, pens []*state.AgentConfig, note func(s
 
 // ClearSystemProxy checks (read-only, no password) whether macOS still points
 // at a leaving or orphaned Hogman automatic proxy URL and returns clear steps
-// to update or turn it off in System Settings (D-41).
+// to update or turn it off in System Settings.
 func ClearSystemProxy(leaving *state.AgentConfig, remaining []*state.AgentConfig) string {
 	known := state.NormalizePenConfigs(remaining, leaving)
 	nextURL := ""

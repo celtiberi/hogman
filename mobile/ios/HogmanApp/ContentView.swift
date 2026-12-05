@@ -632,6 +632,6 @@ private func defaultIOSDeviceName() -> String {
     let collapsed = String(allowed)
         .split(separator: "-")
         .joined(separator: "-")
-    // Never truncate (D-56): fall back to "iphone" if device name exceeds 32 chars.
+    // Never truncate: fall back to "iphone" if device name exceeds 32 chars.
     return (!collapsed.isEmpty && collapsed.count <= 32) ? collapsed : "iphone"
 }

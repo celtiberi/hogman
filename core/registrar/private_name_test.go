@@ -129,7 +129,7 @@ func TestPrivateNameHTTPFlowRetryAndPermanentRetirement(t *testing.T) {
 		t.Fatalf("unexpected directory entry for named blog: %+v (ok=%v)", d, ok)
 	}
 
-	// D-21: releasing a private name permanently retires it (never recycled),
+	// Releasing a private name permanently retires it (never recycled),
 	// removes it from /api/directory, and frees the member's active quota.
 	rec = doMeshReq(h, "DELETE", "/api/names/"+label1, "100.64.0.11", "", nil)
 	if rec.Code != http.StatusOK {
@@ -140,7 +140,7 @@ func TestPrivateNameHTTPFlowRetryAndPermanentRetirement(t *testing.T) {
 		t.Fatalf("expected retired row for %q, got err=%v", label1, err)
 	}
 	if row.RetiredAt == nil {
-		t.Fatalf("expected %q to have RetiredAt set after release (D-21)", label1)
+		t.Fatalf("expected %q to have RetiredAt set after release", label1)
 	}
 	if row.Note != "" {
 		t.Fatalf("expected retired note cleared, got %q", row.Note)

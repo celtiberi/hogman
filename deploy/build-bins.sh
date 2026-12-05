@@ -32,7 +32,7 @@ echo "building the join tool (6 platforms, version $version) and the registrar (
 # hogman-gomod and hogman-gocache (no concurrent writers to shared volumes, no
 # CPU/RAM oversubscription). core/join runs first so core/registrar reuses
 # its compiled linux/amd64 and linux/arm64 tailscale/gvisor/certmagic objects
-# under the identical allowlist-generated build-tags.txt (I-85).
+# under the identical allowlist-generated build-tags.txt.
 JOIN_TS_TAGS="$(tr -d '\r\n' < "$src/core/join/build-tags.txt")"
 REGISTRAR_TS_TAGS="$(tr -d '\r\n' < "$src/core/registrar/build-tags.txt")"
 [[ "$JOIN_TS_TAGS" =~ ^[a-z0-9_,]+$ ]] || { echo "invalid core/join/build-tags.txt" >&2; exit 1; }

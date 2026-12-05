@@ -130,7 +130,7 @@ check "the directory shows the share's note" share_dir_note
 notes_listed() { match "notes.*running" join_tool dave-laptop share list; }
 check "share list shows it running" notes_listed
 only_proxy_tcp_listen() {
-  # I-27: with ts_omit_peerapiserver, hogman agent + share must ONLY listen on
+  # With ts_omit_peerapiserver, hogman agent + share must ONLY listen on
   # the agent's 127.0.0.1:<proxyPort> socket — zero wildcard or extra TCP listeners.
   # Ignore Docker's built-in container DNS listener on 127.0.0.11 (0B00007F).
   local want_hex
@@ -145,7 +145,7 @@ only_proxy_tcp_listen() {
     fi
   '
 }
-check "hogman agent and share only open 127.0.0.1:<proxy> TCP listener (I-27)" only_proxy_tcp_listen
+check "hogman agent and share only open 127.0.0.1:<proxy> TCP listener" only_proxy_tcp_listen
 DAVE_LAPTOP_IP="$(ip_of dave-laptop)"
 check "bob's laptop cannot reach dave's tsnet laptop over the mesh (443)" not port_open bob-tools "$DAVE_LAPTOP_IP" 443
 NOTES_IP="$(ip_of notes)"
@@ -165,13 +165,13 @@ check "... and gives the name back" no_match notes $H name list
 check "... and removes its server" retry 10 not notes_device
 check "bob can't load it any more" retry 15 not fetch notes.$ZONE "notes from dave"
 
-# Server links only put something in the pen with share (D-11): joining a
+# Server links only put something in the pen with share: joining a
 # whole computer with one is refused before the link is used, and the same
 # link then works with share.
 dc up -d dave-server dave-server-tools
 retry 20 run dave-server test -s /etc/ssl/certs/ca-certificates.crt
 
-# Second-device link minted from an existing member's portal (I-21): verifies
+# Second-device link minted from an existing member's portal: verifies
 # device-link enrollment survives the transient ACL sync window, actually
 # reaches https://home.$ZONE/api/me through its own local proxy, and loses
 # access cleanly when removed via DELETE /api/devices/:id.
@@ -216,10 +216,10 @@ check "members load https://app.$ZONE" retry 30 fetch app.$ZONE "app from a serv
 out="$(join_tool dave-server share stop app 2>&1)"; rc=$?
 check "and it stops cleanly (exit $rc)" grep -q "app.$ZONE is down" <<<"$out"
 
-# Opt-in private site name (I-17 Part 2): random 12-char hostname in DNS/cert,
+# Opt-in private site name: random 12-char hostname in DNS/cert,
 # friendly --note stays inside the pen, discoverable via /api/directory both
 # through a local hogman proxy (no browser) and from a tag:server device, and
-# permanently retired on stop (D-21).
+# permanently retired on stop.
 step "Private site names (--private-name) and headless /api/directory discovery"
 PRIV_LINK="$($H device key dave server | awk '/^link:/ {print $2}')"
 out="$(join_tool dave-server share --private-name 8080 "$PRIV_LINK" --note "Cooler 3 - North Bay" --background 2>&1)"; rc=$?
@@ -250,5 +250,5 @@ priv_listed() {
 check "share list --json shows private=true and note" priv_listed
 out="$(join_tool dave-server share stop "$PRIV_LABEL" 2>&1)"; rc=$?
 check "share stop retires the private name (exit $rc)" grep -q "private name is retired" <<<"$out"
-check "retired private label stays retired in registrar (D-21)" match "${PRIV_LABEL}.*retired" $H name list
+check "retired private label stays retired in registrar" match "${PRIV_LABEL}.*retired" $H name list
 

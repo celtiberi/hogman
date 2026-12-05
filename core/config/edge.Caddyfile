@@ -72,7 +72,7 @@ http://{$PUBLIC_HOST} {
 	}
 	# Expose only the Tailscale control/relay routes clients need and the
 	# health endpoint used by monitoring; keep Headscale's admin REST API,
-	# Swagger UI, auth/register pages, and everything else returning 404 (D-19).
+	# Swagger UI, auth/register pages, and everything else returning 404.
 	@control path /ts2021 /key /derp /derp/probe /derp/latency-check /bootstrap-dns /machine/ping-response /health
 	handle @control {
 		reverse_proxy headscale:8080 {

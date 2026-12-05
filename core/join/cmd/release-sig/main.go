@@ -1,7 +1,7 @@
 // Command release-sig signs and verifies celtiberi/hogman client release
 // manifests (hogman-SHA256SUMS and /join/dl/SHA256SUMS) using the exact same
 // dual Ed25519 + FIPS 204 ML-DSA-87 verifier and pinned public keyrings
-// compiled into `hogman update` (D-43, D-70 Track 2).
+// compiled into `hogman update`.
 package main
 
 import (

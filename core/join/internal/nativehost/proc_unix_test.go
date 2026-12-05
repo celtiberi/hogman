@@ -144,7 +144,7 @@ func TestRestartRunningStopsTargetNativeHostOnly(t *testing.T) {
 	_, otherHostDone := startUnixHelperProc(t, otherHost)
 
 	// Simulate an atomic binary upgrade on disk while targetHost is still executing
-	// the old unlinked inode in memory (the exact I-91 failure mode).
+	// the old unlinked inode in memory.
 	if err := fsutil.CopyExecutableAtomic(self, targetCanon); err != nil {
 		t.Fatalf("atomic upgrade copy: %v", err)
 	}

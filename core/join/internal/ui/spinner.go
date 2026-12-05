@@ -188,7 +188,7 @@ func formatSpinnerLine(glyph, msg string, elapsed time.Duration, termWidth int) 
 	}
 	line := "  " + glyph + " " + msg + suffix
 	maxRunes := termWidth - 1
-	// D-56: never truncate labels or identifiers with ellipsis; if the full
+	// Never truncate labels or identifiers with ellipsis; if the full
 	// label does not fit on one terminal row, omit it and show only the frame
 	// and elapsed time.
 	if maxRunes > 0 && utf8.RuneCountInString(line) > maxRunes {

@@ -73,7 +73,7 @@ var valueFlags = map[string]bool{
 
 // splitFlags pulls known "--name value", "--name=value", and boolean flags out
 // of args, wherever they appear. Unknown "--..." flags and value flags missing
-// their value fail closed with a usage error (I-75).
+// their value fail closed with a usage error.
 func splitFlags(args []string) (pos []string, flags map[string]string, err error) {
 	flags = map[string]string{}
 	for i := 0; i < len(args); i++ {

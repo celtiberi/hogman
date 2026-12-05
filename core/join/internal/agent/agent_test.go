@@ -559,7 +559,7 @@ func TestAgentStatusSetsEnrolledOnLiveStatusOverride(t *testing.T) {
 	}
 }
 
-func TestAgentStatusRequiresClientProofI28(t *testing.T) {
+func TestAgentStatusRequiresClientProof(t *testing.T) {
 	t.Parallel()
 	cfg := &state.AgentConfig{Zone: "bobo.pens.example.com", DNSServer: "100.64.0.1", ProxyAddr: "127.0.0.1:18123"}
 	a := New(cfg, nil)

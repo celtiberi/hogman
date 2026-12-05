@@ -173,7 +173,7 @@ func TestDownloadVerifiedBinary(t *testing.T) {
 	if err != nil || gotHex != wantHex {
 		t.Fatalf("FetchVerifiedSHA256URL: (%q, %v), want %q", gotHex, err, wantHex)
 	}
-	// Production FetchExpectedSHA256URL must refuse test-key-signed manifest (D-43).
+	// Production FetchExpectedSHA256URL must refuse test-key-signed manifest.
 	if _, err := updater.FetchExpectedSHA256URL(client, srv.URL+"/join/dl/SHA256SUMS", binName); err == nil {
 		t.Fatal("FetchExpectedSHA256URL unexpectedly accepted manifest signed by untrusted key")
 	}
@@ -249,7 +249,7 @@ func TestResolveUpdatePlan(t *testing.T) {
 	cfgBase := filepath.Join(root, "hogman")
 	sharesDir := filepath.Join(root, "hogman-shares")
 
-	// Default with 0 pens resolves to immutable GitHub Releases (I-4).
+	// Default with 0 pens resolves to immutable GitHub Releases.
 	p0, err := updater.ResolvePlan(nil, "", cfgBase, sharesDir)
 	if err != nil {
 		t.Fatalf("0-pen default update plan failed: %v", err)

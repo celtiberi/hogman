@@ -156,7 +156,7 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 	}
 	// Probe all non-squatted, non-deleted pens in parallel (including up pens,
 	// so a running local agent whose pen was deleted server-side is caught
-	// immediately instead of waiting for its next background poll — I-97).
+	// immediately instead of waiting for its next background poll).
 	probed := make([]penapi.PenStatus, len(pens))
 	hasProbe := make([]bool, len(pens))
 	if probe != nil {
@@ -214,7 +214,7 @@ func doctorCheckPens(configBase string, pens []nativehost.PenEntry, cfgByZone ma
 		case p.Up:
 			// Override an up pen ONLY on a confirmed pinned-TLS 410 deleted
 			// tombstone so offline hosts or transient network failures never
-			// false-fail a live pen (I-97).
+			// false-fail a live pen.
 			if hasProbe[i] && probed[i].Kind == penapi.PenStatusDeleted {
 				checks = append(checks, doctorCheck{
 					Name:   "pen:" + p.Zone,

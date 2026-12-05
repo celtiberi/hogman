@@ -546,7 +546,7 @@ func (m *CertManager) Close() {
 
 // IssuedSerialsFilename stores an append-only history of leaf certificate
 // serials obtained by shares using this ACME storage directory (0600), so
-// `hogman audit-certs` recognizes previous renewals in CT logs (#2839 C1).
+// `hogman audit-certs` recognizes previous renewals in CT logs.
 const IssuedSerialsFilename = "issued-serials"
 
 func (m *CertManager) recordIssuedSerial(ctx context.Context, ident, storageCertPath string) {

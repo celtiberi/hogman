@@ -181,7 +181,7 @@ func TestMeshServerNamesItself(t *testing.T) {
 	want(200, "DELETE", "/api/names/x.blog", "100.64.0.11", "")
 	want(403, "DELETE", "/api/devices/"+id(srvB), "100.64.0.11", "")   // not another server
 	want(403, "DELETE", "/api/devices/"+id(laptop), "100.64.0.11", "") // nor the laptop
-	want(202, "DELETE", "/api/devices/"+id(srvA), "100.64.0.11", "")   // itself: accepted async (I-34)
+	want(202, "DELETE", "/api/devices/"+id(srvA), "100.64.0.11", "")   // itself: accepted async
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()
 	e.svc.WaitBackground(waitCtx)
@@ -564,11 +564,11 @@ func TestNameDirectoryNoteAndMigration(t *testing.T) {
 		t.Fatalf("server claim with note: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// D-56: notes exceeding 140 runes must be rejected on claim (never silently truncated),
+	// Notes exceeding 140 runes must be rejected on claim (never silently truncated),
 	// while exactly 140 multi-byte UTF-8 runes are accepted intact.
 	tooLongNote := strings.Repeat("é", 141)
 	if _, err := e.svc.Claim(cli, "bob", "blog", bobSrv.ID, &tooLongNote); err == nil {
-		t.Fatal("claim with 141-rune note succeeded, want rejection (D-56)")
+		t.Fatal("claim with 141-rune note succeeded, want rejection")
 	}
 	exactNote := strings.Repeat("é", 140)
 	if _, err := e.svc.Claim(cli, "bob", "blog", bobSrv.ID, &exactNote); err != nil {
@@ -733,7 +733,7 @@ func TestRemoveDeviceFreesItsNames(t *testing.T) {
 	}
 }
 
-// D-16 / I-22: owners and admins are told how many owners the pen has so the
+// Owners and admins are told how many owners the pen has so the
 // dashboard never reports "0 owners" to an admin; plain members do not get the
 // field at all.
 func TestOwnerCount(t *testing.T) {
@@ -868,7 +868,7 @@ func TestNetworkInfoTheme(t *testing.T) {
 	}
 }
 
-func TestNetworkInfoHomeCertStatusI73(t *testing.T) {
+func TestNetworkInfoHomeCertStatus(t *testing.T) {
 	e := newTestEnv(t)
 
 	// Default (ready / unset): home_cert MUST be omitted from /hogman/v1/network.
@@ -1259,7 +1259,7 @@ func TestDirectoryManagementAndUpdateNote(t *testing.T) {
 	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.13", `{}`, js); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing note field = %d, want 400", rec.Code)
 	}
-	// D-56: >140 runes must be rejected, not silently truncated.
+	// Notes over 140 runes must be rejected, not silently truncated.
 	tooLong := strings.Repeat("a", 141)
 	if rec := doMeshReq(h, "PATCH", "/api/names/photos", "100.64.0.13", fmt.Sprintf(`{"note":%q}`, tooLong), js); rec.Code != http.StatusBadRequest {
 		t.Fatalf(">140 rune note = %d, want 400 body=%s", rec.Code, rec.Body.String())

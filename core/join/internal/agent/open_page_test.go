@@ -240,7 +240,7 @@ func TestOpenHandoffRejectsDNSRebindingCrossSiteAndBadConfig(t *testing.T) {
 	}
 }
 
-func TestOpenHandoffPACFirstForNonHostedZonesI76(t *testing.T) {
+func TestOpenHandoffPACFirstForNonHostedZones(t *testing.T) {
 	for _, zone := range []string{
 		"demo.pens.example.test",
 		"pen.custom.example",

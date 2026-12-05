@@ -131,7 +131,7 @@ func TestProbeStatusMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("squatter reflecting client proof fails closed and never sees raw token (I-28)", func(t *testing.T) {
+	t.Run("squatter reflecting client proof fails closed and never sees raw token", func(t *testing.T) {
 		t.Parallel()
 		var tok string
 		var sawRawToken bool
@@ -166,7 +166,7 @@ func TestProbeStatusMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("real agent mutual auth end-to-end (I-28)", func(t *testing.T) {
+	t.Run("real agent mutual auth end-to-end", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		tok, err := state.WriteStatusToken(dir)

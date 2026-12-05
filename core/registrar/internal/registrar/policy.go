@@ -16,8 +16,8 @@ import (
 //
 // Mesh policy is intentionally IPv4-only (100.64.0.0/10 holds 4.19M addresses
 // per pen): omitting IPv6 shrinks the policy JSON ~4x, halves every peer's
-// WireGuard packet-filter entries, and leaves mesh IPv6 default-denied (D-11).
-// During a renew_only wake (I-7 Part 2), only active owner/admin personal
+// WireGuard packet-filter entries, and leaves mesh IPv6 default-denied.
+// During a renew_only wake, only active owner/admin personal
 // devices can reach tag:infra (DNS 53 + portal 443); regular members, server
 // devices, and all shares are excluded from the Headscale netmap.
 func (s *Service) buildPolicy() (string, bool, error) {
@@ -73,7 +73,7 @@ func (s *Service) buildPolicy() (string, bool, error) {
 	// The pen's own services: DNS and the home page (HTTPS).
 	grants := []grant{{Src: infraSrc, Dst: []string{"tag:infra"}, IP: []string{"53", "443"}}}
 	if !renewOnly && len(servers) > 0 {
-		// HTTPS only (D-11): active personal devices (and tag:infra) reach servers
+		// HTTPS only: active personal devices (and tag:infra) reach servers
 		// on 443. Server devices are isolated from each other by default.
 		grants = append(grants, grant{Src: serverSrc, Dst: servers, IP: []string{"443"}})
 	}

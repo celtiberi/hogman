@@ -87,7 +87,7 @@ test("sanitizeNativeSnapshot enforces hosted zones, integer port bounds, and squ
   assert.equal(isValidHogmanPort(0), false);
 });
 
-test("computeEffectiveRoutes is allowlist-by-default per profile (D-19)", () => {
+test("computeEffectiveRoutes is allowlist-by-default per profile", () => {
   const pens = [
     { zone: "farm2.pens.hogman.network", port: 25148, up: true, squatted: false },
     { zone: "work.pens.hogman.network", port: 25149, up: true, squatted: false },

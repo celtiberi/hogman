@@ -1021,7 +1021,7 @@ func TestStoreConcurrentSubprocesses(t *testing.T) {
 	}
 }
 
-// D-16: no account recovery. Nobody makes a personal device key for someone
+// No account recovery: nobody makes a personal device key for someone
 // else, except the server's tool for a member's very first device.
 func TestNoAccountRecoveryKeys(t *testing.T) {
 	e := newTestEnv(t)
@@ -1061,7 +1061,7 @@ func TestNoAccountRecoveryKeys(t *testing.T) {
 }
 
 // H7 (audit 2026-11): two owners demoting each other at the same moment must
-// never leave the pen with no owner, because there is no recovery (D-16).
+// never leave the pen with no owner, because there is no account recovery.
 func TestOwnersCannotAllBeDemoted(t *testing.T) {
 	for round := 0; round < 20; round++ {
 		e := newTestEnv(t)

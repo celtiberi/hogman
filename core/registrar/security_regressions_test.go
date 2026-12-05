@@ -360,8 +360,8 @@ func TestAuditKickAndSyncClearHSUserIDWithoutRetryLoop(t *testing.T) {
 }
 
 // TestMintInviteNoteRuneCountI53 verifies server-side MintInvite counts Unicode
-// code points (matching portal JS validation without silent truncation, I-53 / D-56).
-func TestMintInviteNoteRuneCountI53(t *testing.T) {
+// code points (matching portal JS validation without silent truncation).
+func TestMintInviteNoteRuneCount(t *testing.T) {
 	e := newTestEnv(t)
 	cli := registrar.Actor{CLI: true}
 	note256 := strings.Repeat("é", 256)

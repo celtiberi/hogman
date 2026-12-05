@@ -76,7 +76,7 @@ services:
       headscale: { condition: service_healthy }
 
   # --- Core mesh node, authoritative DNS, portal, and registrar -------------
-  # Single unprivileged, read-only, zero-capability container (I-15):
+  # Single unprivileged, read-only, zero-capability container:
   #   tsnet   core (tag:infra) on the mesh — authoritative DNS (:53 UDP/TCP)
   #           and https://home.<zone>:443 (portal static files + /api/* with
   #           direct WireGuard peer identity via WhoIs, no X-Forwarded-For).

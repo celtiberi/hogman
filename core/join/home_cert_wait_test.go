@@ -10,7 +10,7 @@ import (
 	"hogman/join/internal/penapi"
 )
 
-func TestHomeCertWaitFormattingAndNetworkDecodeI73(t *testing.T) {
+func TestHomeCertWaitFormattingAndNetworkDecode(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {

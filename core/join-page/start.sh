@@ -159,7 +159,7 @@ fi
 
 # If run with no link or arguments on a machine that already has pens (and not
 # explicitly pinned to a brand-new pen host via HOGMAN_EXPECTED_HOST), install
-# ~/hogman and run `hogman update` instead of asking for an invite link (I-9).
+# ~/hogman and run `hogman update` instead of asking for an invite link.
 if [ "$link_stdin" != 1 ] && [ -z "$link" ] && [ $# -eq 0 ] && [ "$has_pens" = 1 ] && { [ -z "${HOGMAN_EXPECTED_HOST:-}" ] || [ "$host_in_pens" = 1 ]; }; then
   say "• Existing Hogman pen(s) found on this computer — installing ~/hogman and running update"
   installed=0

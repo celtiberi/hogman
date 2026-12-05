@@ -81,7 +81,7 @@ func TestDeletedRunningAgentSurfacesEverywhereAndKeepsFiles(t *testing.T) {
 		t.Fatalf("status pen = %+v, want deleted=true up=false port=0 state=%q", stOut.Pens[0], wantStatus)
 	}
 
-	// 3. hogman doctor reports fail (rep.OK == false) with leave hint even when no external probe is supplied (I-97).
+	// 3. hogman doctor reports fail (rep.OK == false) with leave hint even when no external probe is supplied.
 	rep := runDoctor(cfgBase, sharesDir, "/usr/local/bin/hogman")
 	var found *doctorCheck
 	for i := range rep.Checks {
@@ -103,7 +103,7 @@ func TestDeletedRunningAgentSurfacesEverywhereAndKeepsFiles(t *testing.T) {
 	}
 }
 
-func TestI97DoctorProbesUpPensInParallelAndFailsOnlyOnConfirmedDelete(t *testing.T) {
+func TestDoctorProbesUpPensInParallelAndFailsOnlyOnConfirmedDelete(t *testing.T) {
 	cfgBase := t.TempDir()
 	sharesDir := t.TempDir()
 

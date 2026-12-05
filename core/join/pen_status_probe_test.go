@@ -80,11 +80,11 @@ func TestProbePenStatus(t *testing.T) {
 		t.Fatalf("503 sleeping JSON -> %+v, want Sleeping since=1795000000", st)
 	}
 
-	// 503 legacy D-35 HTML fallback -> Sleeping.
+	// 503 legacy HTML fallback -> Sleeping.
 	code, ct, body = http.StatusServiceUnavailable, "text/html", `<!doctype html><h1>This pen is asleep</h1>`
 	st = penapi.ProbePenStatus(ts.URL, "", caPEM, 2*time.Second)
 	if st.Kind != penapi.PenStatusSleeping {
-		t.Fatalf("503 D-35 HTML -> %+v, want Sleeping", st)
+		t.Fatalf("503 legacy HTML -> %+v, want Sleeping", st)
 	}
 
 	// 503 generic gateway error -> Unreachable.
@@ -454,7 +454,7 @@ func TestLeaveDeletedSleepingAndUnreachableViaProbe(t *testing.T) {
 		t.Fatalf("interactive sleeping left = %+v, want 1", *left)
 	}
 
-	// 4. Unreachable pen (404): refuses without --force with #2110 copy.
+	// 4. Unreachable pen (404): refuses without --force with clear unreachable copy.
 	r, left, _ = mkRunner(true, nil)
 	err = r.leaveCmd([]string{"unk.pens.example.test"}, options{})
 	if err == nil || !strings.Contains(err.Error(), "Couldn't reach unk.pens.example.test right now") ||

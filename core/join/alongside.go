@@ -111,7 +111,7 @@ func reenrollExistingPen(dir string, existing *state.AgentConfig, n *penapi.Netw
 // joined the control plane (an unspent authkey is still on disk and the agent
 // reported a definite rejection). Once the device has enrolled on the server
 // (authkey removed by the agent), never log it out on a follow-up check failure
-// so the user never ends up with an orphaned device on the server (I-21).
+// so the user never ends up with an orphaned device on the server.
 func shouldRollbackFreshJoin(freshJoin bool, dir string, err error) bool {
 	if !freshJoin || err == nil {
 		return false

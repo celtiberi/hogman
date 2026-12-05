@@ -39,8 +39,8 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 
 // TestCLIStrictFlagsAndArgsI75 ensures every registrar CLI subcommand rejects
 // unknown flags, missing flag values, and unexpected extra positional arguments
-// with KindInvalid (non-zero exit) instead of silently ignoring them (I-75).
-func TestCLIStrictFlagsAndArgsI75(t *testing.T) {
+// with KindInvalid (non-zero exit) instead of silently ignoring them.
+func TestCLIStrictFlagsAndArgs(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	cliActor := registrar.Actor{CLI: true}
@@ -131,7 +131,7 @@ func TestCLIStrictFlagsAndArgsI75(t *testing.T) {
 
 // TestCLIDeviceKeysJSONI75 verifies `registrar device keys --json` reports only
 // metadata (no key secrets) and reflects `--replace-open` revoking older open keys.
-func TestCLIDeviceKeysJSONI75(t *testing.T) {
+func TestCLIDeviceKeysJSON(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	cliActor := registrar.Actor{CLI: true}
@@ -216,7 +216,7 @@ func TestCLIDeviceKeysJSONI75(t *testing.T) {
 	}
 }
 
-// TestCLIDeviceCancel verifies `registrar device cancel <id>` (#2678):
+// TestCLIDeviceCancel verifies `registrar device cancel <id>`:
 // revokes an open key in Headscale + SQLite, writes an audit entry, prints no
 // secret, rejects already-cancelled/unknown/invalid IDs and extra flags.
 func TestCLIDeviceCancel(t *testing.T) {

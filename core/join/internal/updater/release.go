@@ -251,8 +251,8 @@ func fetchBoundedReleaseFile(client *http.Client, urlStr, label string, maxBytes
 
 // FetchVerifiedSHA256URL downloads a SHA256SUMS manifest together with its
 // companion Ed25519 (.sig) and ML-DSA-87 (.mldsa87.sig) signatures, enforces
-// strict AND verification against the supplied keyrings and context (D-43,
-// D-70 Track 2), and only then parses the requested binary's SHA-256 digest.
+// strict AND verification against the supplied keyrings and context, and only
+// then parses the requested binary's SHA-256 digest.
 func FetchVerifiedSHA256URL(client *http.Client, urlStr, binName string, edKeys []ed25519.PublicKey, pqKeys []*mldsa.PublicKey, sigCtx string) (string, error) {
 	if strings.ContainsAny(urlStr, "?#") {
 		return "", link.Errorf("refusing SHA256SUMS URL with query or fragment: %q", urlStr)

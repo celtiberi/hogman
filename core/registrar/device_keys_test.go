@@ -18,8 +18,8 @@ import (
 	"hogman/registrar/internal/store"
 )
 
-func TestI65DefaultDeviceKeyTTLAndMeMetadata(t *testing.T) {
-	// Default setup() without DEVICE_KEY_TTL uses 7d (168h), matching invites and D-61.
+func TestDefaultDeviceKeyTTLAndMeMetadata(t *testing.T) {
+	// Default setup() without DEVICE_KEY_TTL uses 7d (168h), matching invites.
 	dir := t.TempDir()
 	keyFile := filepath.Join(dir, "hs.key")
 	if err := os.WriteFile(keyFile, []byte("test-key\n"), 0o600); err != nil {
@@ -96,7 +96,7 @@ func TestI65DefaultDeviceKeyTTLAndMeMetadata(t *testing.T) {
 	}
 }
 
-func TestI65PendingListMetadataOnlyAndRoleScoping(t *testing.T) {
+func TestPendingListMetadataOnlyAndRoleScoping(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	e := newTestEnvWithConfig(t, func(c *registrar.Config) {
 		c.DeviceKeyTTL = 7 * 24 * time.Hour
@@ -219,7 +219,7 @@ func TestI65PendingListMetadataOnlyAndRoleScoping(t *testing.T) {
 	}
 }
 
-func TestI65CancelUniform404AuditExpiryAndCapFreeing(t *testing.T) {
+func TestCancelUniform404AuditExpiryAndCapFreeing(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	e := newTestEnvWithConfig(t, func(c *registrar.Config) {
 		c.DeviceKeyTTL = 7 * 24 * time.Hour
@@ -412,7 +412,7 @@ func TestI65CancelUniform404AuditExpiryAndCapFreeing(t *testing.T) {
 	wantUniform404("expired owner key", "100.64.0.10", rootKeyID)
 }
 
-func TestI65CancelVsJoinConcurrencyAndCancelledKeyNeverJoins(t *testing.T) {
+func TestCancelVsJoinConcurrencyAndCancelledKeyNeverJoins(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	e := newTestEnvWithConfig(t, func(c *registrar.Config) {
 		c.DeviceKeyTTL = 7 * 24 * time.Hour

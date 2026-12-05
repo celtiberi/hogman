@@ -251,7 +251,7 @@ test('renderPenDelete gates submit on pen name match and keeps button disabled o
   byId['pen-delete-open'].onclick();
   assert.equal(byId['pen-delete-go'].disabled, true);
 
-  // Oversize pasted confirmation (>63 code points) shows an explicit error instead of silently truncating (I-53 / D-56).
+  // Oversize pasted confirmation (>63 code points) shows an explicit error instead of silently truncating.
   byId['pen-delete-input'].value = 'a'.repeat(70);
   byId['pen-delete-input'].oninput();
   assert.equal(byId['pen-delete-err'].hidden, false);
@@ -368,7 +368,7 @@ test('renderDirectory provides Copy URL to all members and inline Edit note + pr
   const form = findByTag(items[1], 'form');
   const input = findByTag(form, 'input');
   assert.equal(input.value, 'Old note');
-  assert.equal(input.maxLength, undefined, 'note input must not use maxLength (D-56)');
+  assert.equal(input.maxLength, undefined, 'note input must not use maxLength');
   input.value = 'Summer trip';
   await form.onsubmit({ preventDefault() {} });
   assert.deepEqual(apiCalls[0], {
@@ -406,7 +406,7 @@ test('portal share_commands.js stays byte-for-byte identical to join-page comman
   for (const id of ['host-name', 'host-target', 'host-note']) {
     const m = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
     assert.ok(m, `missing #${id} input in core/portal/index.html`);
-    assert.ok(!/maxlength=/i.test(m[0]), `#${id} must not use HTML maxlength (D-56)`);
+    assert.ok(!/maxlength=/i.test(m[0]), `#${id} must not use HTML maxlength`);
   }
 
   // 5-view left-sidebar app shell structure: views and nav links in exact order, no duplicate Devices/Pending lists.
@@ -725,7 +725,7 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   await byId['host-copy'].onclick();
   assert.equal(copied, byId['host-cmd'].textContent);
 
-  // Switch to Mac/Linux + remote mode: CTA visible, command box hidden, ZERO API calls before explicit click (#2070).
+  // Switch to Mac/Linux + remote mode: CTA visible, command box hidden, ZERO API calls before explicit click.
   osBtns[0].onclick();
   modeBtns[1].onclick();
   assert.equal(byId['host-remote-cta'].hidden, false);
@@ -747,7 +747,7 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   assert.equal(byId['host-existing-cmd'].textContent, `~/hogman share photos ~/Photos --note='Bob\u2019s trips' --code demo/k7m4-p9x2-q3w1`);
   assert.equal(byId['host-stdin-link-wrap'].hidden, true);
 
-  // Checking "Keep the one-time key out of shell history" removes secret from command and reveals setup link (#2070).
+  // Checking "Keep the one-time key out of shell history" removes secret from command and reveals setup link.
   byId['host-stdin'].checked = true;
   byId['host-stdin'].onchange();
   assert.ok(byId['host-cmd'].textContent.includes('--link-stdin share photos ~/Photos'));
@@ -762,7 +762,7 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   assert.ok(!byId['host-cmd'].textContent.includes('k7m4-p9x2-q3w1'));
   osBtns[0].onclick();
 
-  // "Generate a fresh command" revokes ONLY key #101 before minting key #102 (#2070, #2093).
+  // "Generate a fresh command" revokes ONLY key #101 before minting key #102.
   byId['host-stdin'].checked = false;
   byId['host-stdin'].onchange();
   await byId['host-fresh-cmd'].onclick();
@@ -811,7 +811,7 @@ test('createHostBuilderSection enforces explicit click minting, --link-stdin tog
   section.refresh();
 });
 
-test('portal and join-page HTML/JS contain zero maxlength/maxLength (I-53 / D-56)', () => {
+test('portal and join-page HTML/JS contain zero maxlength/maxLength', () => {
   const dirs = [
     new URL('../../portal/', import.meta.url),
     new URL('../../join-page/', import.meta.url),
@@ -832,7 +832,7 @@ test('portal and join-page HTML/JS contain zero maxlength/maxLength (I-53 / D-56
     for (const f of files) {
       checked++;
       const src = fs.readFileSync(f, 'utf8');
-      assert.doesNotMatch(src, /\bmaxlength\b/i, `${f.pathname} must not use maxlength/maxLength (I-53 / D-56)`);
+      assert.doesNotMatch(src, /\bmaxlength\b/i, `${f.pathname} must not use maxlength/maxLength`);
     }
   }
   assert.ok(checked >= 5);
@@ -1506,7 +1506,7 @@ test('formatAuditDetail and createAuditSection format raw Unix expires_at timest
   assert.ok(!rowJSON.includes('1796482843'), `raw Unix epoch leaked into rendered audit row: ${rowJSON}`);
 });
 
-test('closed pen-code card hides headroom note when remaining_capacity >= 100 and shows tight device/member caps (#2812)', async () => {
+test('closed pen-code card hides headroom note when remaining_capacity >= 100 and shows tight device/member caps', async () => {
   const penIds = [
     'pen-code-card', 'pen-code-title', 'pen-code-badge', 'pen-code-intro',
     'pen-code-closed', 'pen-code-closed-cap', 'pen-code-open-form', 'pen-code-ttl',

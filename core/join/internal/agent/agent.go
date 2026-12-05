@@ -128,7 +128,7 @@ func Run(dir string) error {
 		a.up = true
 		logger.Info("agent online", "zone", c.Zone, "ips", strings.Join(a.ips, ", "))
 		// A computer joins as a personal device only. Things that serve the pen
-		// are shares, each a device of its own (D-11): nothing on this computer
+		// are shares, each a device of its own: nothing on this computer
 		// is ever exposed to the pen. If the pen made this a server (an old,
 		// unmarked server link), report it; joinAlongside refuses and leaves.
 		if st.Self != nil && st.Self.Tags != nil {
@@ -601,7 +601,7 @@ var errPort = errors.New("this proxy only carries HTTPS (port 443) to the pen")
 
 var errDeleted = errors.New("pen was deleted")
 
-// webPort: Hogman carries HTTPS to pen names and nothing else (D-11).
+// webPort: Hogman carries HTTPS to pen names and nothing else.
 func webPort(hostport string) bool {
 	_, port, err := net.SplitHostPort(hostport)
 	return err == nil && port == "443"
