@@ -379,16 +379,33 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          quiet,
 	}
-	go func() { _ = tlsSrv.ServeTLS(ln443, "", "") }()
+	srvErr := make(chan error, 1)
+	go func() {
+		if err := tlsSrv.ServeTLS(ln443, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			srvErr <- err
+		}
+		close(srvErr)
+	}()
 	defer tlsSrv.Close()
 	state.WriteShareStatus(dir, "up", "")
 	sp.Stop()
 	if ready != nil {
 		ready(c)
 	}
-	<-ctx.Done()
-	state.WriteShareStatus(dir, "stopped", "")
-	return nil
+	select {
+	case <-ctx.Done():
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = tlsSrv.Shutdown(shutCtx)
+		shutCancel()
+		state.WriteShareStatus(dir, "stopped", "")
+		return nil
+	case err := <-srvErr:
+		if err != nil {
+			return fail(err)
+		}
+		state.WriteShareStatus(dir, "stopped", "")
+		return nil
+	}
 }
 
 // RunProcess is the background process entrypoint (`__share-run DIR`).

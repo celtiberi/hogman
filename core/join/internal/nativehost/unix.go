@@ -3,6 +3,8 @@
 package nativehost
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -85,8 +87,9 @@ func InstallBinary(canonicalBin, hostPath string) error {
 	if filepath.Dir(canonicalBin) != filepath.Dir(hostPath) {
 		target = canonicalBin
 	}
-	tmp := hostPath + ".tmp"
-	_ = os.Remove(tmp)
+	var rb [6]byte
+	_, _ = rand.Read(rb[:])
+	tmp := fmt.Sprintf("%s.tmp.%d.%s", hostPath, os.Getpid(), hex.EncodeToString(rb[:]))
 	if err := os.Symlink(target, tmp); err != nil {
 		return err
 	}
@@ -144,7 +147,7 @@ func WriteUnixManifests(goos, home, hostPath string, chromeIDs, firefoxIDs []str
 			continue
 		}
 		dst := filepath.Join(t.dir, HostName+".json")
-		if err := os.WriteFile(dst, data, 0o644); err != nil {
+		if err := fsutil.WriteFileAtomic(dst, data, 0o644); err != nil {
 			if note != nil {
 				note("could not register %s browser manifest (%v)", t.browser, err)
 			}

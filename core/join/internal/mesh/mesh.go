@@ -10,6 +10,7 @@ import (
 
 	// Enable WebSocket-DERP fallback when a middlebox blocks
 	// Upgrade: DERP (useproxy remains pruned in core/build-tags-allowlist.txt).
+	"tailscale.com/envknob"
 	_ "tailscale.com/feature/derpwebsocket"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
@@ -20,6 +21,12 @@ import (
 	"hogman/join/internal/peerstatus"
 	"hogman/join/internal/state"
 )
+
+func init() {
+	// Disable Tailscale logtail uploads at package init so any binary or test
+	// importing internal/mesh directly never dials log.tailscale.com.
+	envknob.SetNoLogsNoSupport()
+}
 
 // ErrDeviceRemoved is returned by UpNode when an already-enrolled device is
 // rejected by Headscale and asked to re-authenticate (NeedsLogin).

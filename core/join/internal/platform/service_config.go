@@ -277,6 +277,74 @@ func ParseWindowsRunBinary(cmdLine string) string {
 	return s
 }
 
+// ParseWindowsRunArgs splits a Windows HKCU Run command line into argv tokens
+// following Win32 CommandLineToArgvW double-quote and backslash rules.
+func ParseWindowsRunArgs(cmdLine string) []string {
+	var args []string
+	i := 0
+	n := len(cmdLine)
+	for i < n {
+		for i < n && (cmdLine[i] == ' ' || cmdLine[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		var b strings.Builder
+		inQuotes := false
+		for i < n {
+			ch := cmdLine[i]
+			if !inQuotes && (ch == ' ' || ch == '\t') {
+				break
+			}
+			if ch == '\\' {
+				bs := 0
+				for i < n && cmdLine[i] == '\\' {
+					bs++
+					i++
+				}
+				if i < n && cmdLine[i] == '"' {
+					b.WriteString(strings.Repeat(`\`, bs/2))
+					if bs%2 == 1 {
+						b.WriteByte('"')
+						i++
+					} else {
+						inQuotes = !inQuotes
+						i++
+					}
+					continue
+				}
+				b.WriteString(strings.Repeat(`\`, bs))
+				continue
+			}
+			if ch == '"' {
+				inQuotes = !inQuotes
+				i++
+				continue
+			}
+			b.WriteByte(ch)
+			i++
+		}
+		if tok := strings.TrimSpace(b.String()); tok != "" {
+			args = append(args, tok)
+		}
+	}
+	return args
+}
+
+// ParseWindowsRunAgentDir extracts the state directory from a Windows HKCU Run
+// command line (`"...hogman.exe" __start-detached agent "<dir>"`,
+// `"...hogman.exe" __start-detached share "<dir>"`, or legacy `agent`/`__share-run`).
+func ParseWindowsRunAgentDir(cmdLine string) string {
+	args := ParseWindowsRunArgs(cmdLine)
+	for i := 1; i+1 < len(args); i++ {
+		if args[i] == "agent" || args[i] == "share" || args[i] == "__share-run" {
+			return strings.TrimSpace(args[i+1])
+		}
+	}
+	return ""
+}
+
 // IsKnownLegacyHogmanBinary reports whether binPath's filename matches a known
 // Hogman client binary name (hogman, hogman.exe, hogman-join, hogman-join.exe).
 func IsKnownLegacyHogmanBinary(binPath string) bool {

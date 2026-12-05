@@ -389,16 +389,21 @@ func loadLocalShareCertInfo(zone, sharesDir string) (map[string]*localShareCertI
 			}
 		}
 
-		if foundLeaf || len(info.knownSerials) > 0 {
+		if len(info.knownSerials) > 0 {
 			out[fqdn] = info
-			continue
 		}
-		reason := "no local certificate file found"
-		if readErr != "" {
-			reason = readErr
+		if !foundLeaf {
+			reason := "no local certificate file found"
+			if readErr != "" {
+				reason = readErr
+			}
+			scope := "checked hostname and issuer only"
+			if len(info.knownSerials) > 0 {
+				scope = "checked historical serials only; current leaf certificate could not be verified"
+			}
+			warnings = append(warnings, fmt.Sprintf("%s: local certs unreadable (%s); %s",
+				penapi.SanitizeAPIErrorMsg(fqdn), penapi.SanitizeAPIErrorMsg(reason), scope))
 		}
-		warnings = append(warnings, fmt.Sprintf("%s: local certs unreadable (%s); checked hostname and issuer only",
-			penapi.SanitizeAPIErrorMsg(fqdn), penapi.SanitizeAPIErrorMsg(reason)))
 	}
 	sort.Strings(warnings)
 	return out, warnings
@@ -494,6 +499,9 @@ func ctCheckRedirect(req *http.Request, via []*http.Request) error {
 	if !strings.EqualFold(req.URL.Scheme, "https") {
 		return errors.New("refusing non-HTTPS redirect from CT log")
 	}
+	if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		return fmt.Errorf("refusing cross-host redirect from CT log to %s", req.URL.Host)
+	}
 	return nil
 }
 
@@ -513,11 +521,16 @@ func (r *auditCertsRunner) queryCTLog(ctx context.Context, zone string) ([]ctLog
 
 	hc := r.ctClient
 	if hc == nil {
+		var tr *http.Transport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = dt.Clone()
+		} else {
+			tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+		}
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		hc = &http.Client{
-			Timeout: ctQueryTimeout,
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-			},
+			Timeout:       ctQueryTimeout,
+			Transport:     tr,
 			CheckRedirect: ctCheckRedirect,
 		}
 	}
@@ -649,21 +662,33 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 			var localMatchPtr *bool
 			serialMismatch := false
 			priorRenewal := false
-			if isLocalShare && normSerial != "" {
-				matched := li.knownSerials[normSerial]
-				localMatchPtr = &matched
-				if !expired && !matched {
-					// Only unmatched active certs issued strictly before
-					// the earliest known cert for this share (earliest CT entry matching
-					// issued-serials history, or the current leaf cert when no earlier
-					// history exists) are treated as soft likely prior renewals. Unparseable
-					// not_before or not_before >= cutoff fails hard, catching rogue certs
-					// issued between two recorded renewals.
-					cutoff := earliestKnownNotBefore[dnsName]
-					if hasNB && !cutoff.IsZero() && nb.Before(cutoff) {
-						priorRenewal = true
-					} else {
+			if isLocalShare {
+				if normSerial == "" {
+					// Fail closed: an active CT entry for a local share that
+					// lacks a parseable serial cannot be verified against local
+					// CertMagic serials.
+					if !expired {
+						matched := false
+						localMatchPtr = &matched
 						serialMismatch = true
+					}
+				} else {
+					matched := li.knownSerials[normSerial]
+					localMatchPtr = &matched
+					if !expired && !matched {
+						// Only unmatched active certs issued strictly before the
+						// earliest known cert for this share (earliest CT entry
+						// matching issued-serials history, or the current leaf cert
+						// when no earlier history exists) are treated as soft likely
+						// prior renewals. Unparseable not_before or
+						// not_before >= cutoff fails hard, catching rogue certs
+						// issued between two recorded renewals.
+						cutoff := earliestKnownNotBefore[dnsName]
+						if hasNB && !cutoff.IsZero() && nb.Before(cutoff) {
+							priorRenewal = true
+						} else {
+							serialMismatch = true
+						}
 					}
 				}
 			}
@@ -808,8 +833,8 @@ func extractCTEntryNames(e ctLogEntry) []string {
 			}
 		}
 	}
-	if len(out) == 0 && strings.TrimSpace(e.CommonName) != "" {
-		out = append(out, strings.TrimSpace(e.CommonName))
+	if cn := strings.TrimSpace(e.CommonName); cn != "" {
+		out = append(out, cn)
 	}
 	return out
 }

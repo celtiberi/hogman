@@ -4,12 +4,15 @@ package platform
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/windows/registry"
 
 	"hogman/join/internal/agent"
+	"hogman/join/internal/fsutil"
 	"hogman/join/internal/state"
 )
 
@@ -88,11 +91,34 @@ func RewriteShareService(bin, dir string, c *state.ShareConfig) error {
 	return setWindowsRunValue(WindowsShareRunValueName(c), cmd)
 }
 
+// windowsRunOwnership checks whether the HKCU Run value valName belongs to dir.
+// Prevents an alternate config base from deleting or clobbering another config
+// base's live Windows autostart entry for the same pen or share.
+func windowsRunOwnership(valName, dir string) (owned bool, foreignDir string) {
+	raw := getWindowsRunValue(valName)
+	if raw == "" {
+		return false, ""
+	}
+	loadedDir := ParseWindowsRunAgentDir(raw)
+	if loadedDir != "" {
+		if fsutil.SameFilePath(loadedDir, dir) || strings.EqualFold(filepath.Clean(loadedDir), filepath.Clean(dir)) {
+			return true, ""
+		}
+		return false, loadedDir
+	}
+	return true, ""
+}
+
 // StartAgentService registers an unprivileged HKCU Run entry (unless noService
 // is true) and launches the agent detached with no console window. A
 // --no-service join never stops or rewrites login autostart entries.
 func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
 	if noService {
+		StopDetached(dir)
+		return StartDetached(bin, dir)
+	}
+	if owned, foreignDir := windowsRunOwnership(WindowsRunValueName(c.Zone), dir); !owned && foreignDir != "" {
+		emitNote(note, "leaving existing %s login autostart alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
 		StopDetached(dir)
 		return StartDetached(bin, dir)
 	}
@@ -109,6 +135,10 @@ func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, no
 // Windows login autostart entry unless noService is true (used during updates).
 func StartExistingBinary(bin, dir string, c *state.AgentConfig, noService bool, note func(string, ...any)) error {
 	if !noService {
+		if owned, foreignDir := windowsRunOwnership(WindowsRunValueName(c.Zone), dir); !owned && foreignDir != "" {
+			emitNote(note, "leaving existing %s login autostart alone (belongs to %s); running in the background until restart", c.Zone, foreignDir)
+			return StartDetached(bin, dir)
+		}
 		if err := RewriteAgentService(bin, dir, c); err != nil {
 			emitNote(note, "could not update Windows login autostart for %s (%v); running in the background until restart", c.Zone, err)
 		}
@@ -117,7 +147,12 @@ func StartExistingBinary(bin, dir string, c *state.AgentConfig, noService bool, 
 }
 
 func StopAgent(dir string, c *state.AgentConfig) {
-	deleteWindowsRunValue(WindowsRunValueName(c.Zone))
+	valName := WindowsRunValueName(c.Zone)
+	if owned, foreignDir := windowsRunOwnership(valName, dir); owned {
+		deleteWindowsRunValue(valName)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s login autostart alone (belongs to %s)\n", c.Zone, foreignDir)
+	}
 	StopDetached(dir)
 }
 
@@ -138,8 +173,12 @@ func StopOrphanAgentForDir(string) {}
 
 func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noService bool, note func(string, ...any)) (bool, int, error) {
 	managed := false
+	valName := WindowsShareRunValueName(c)
+	existed := hasWindowsRunValue(valName)
 	if !noService {
-		if err := RewriteShareService(bin, dir, c); err != nil {
+		if owned, foreignDir := windowsRunOwnership(valName, dir); !owned && foreignDir != "" {
+			emitNote(note, "leaving existing %s share login autostart alone (belongs to %s); running in the background until restart", c.FQDN(), foreignDir)
+		} else if err := RewriteShareService(bin, dir, c); err != nil {
 			emitNote(note, "could not register Windows login autostart (%v); running in the background until restart", err)
 		} else {
 			managed = true
@@ -148,8 +187,8 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 	}
 	pid, err := SpawnDetached(filepath.Join(dir, "share.log"), bin, "__share-run", dir)
 	if err != nil {
-		if managed {
-			deleteWindowsRunValue(WindowsShareRunValueName(c))
+		if managed && !existed {
+			deleteWindowsRunValue(valName)
 		}
 		return false, 0, err
 	}
@@ -157,7 +196,13 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 }
 
 func StopShareService(c *state.ShareConfig) {
-	deleteWindowsRunValue(WindowsShareRunValueName(c))
+	valName := WindowsShareRunValueName(c)
+	dir := state.ShareDir(c.Zone, c.Name)
+	if owned, foreignDir := windowsRunOwnership(valName, dir); owned {
+		deleteWindowsRunValue(valName)
+	} else if foreignDir != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "  leaving existing %s share login autostart alone (belongs to %s)\n", c.FQDN(), foreignDir)
+	}
 }
 
 func SetSystemProxy(c *state.AgentConfig, pens []*state.AgentConfig, _ func(string, ...any)) (string, bool, error) {

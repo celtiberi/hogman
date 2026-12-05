@@ -83,6 +83,14 @@ func validateStartArgs(name, what string, o StartOptions) (cleanName, target str
 	if err != nil {
 		return "", "", false, "", err
 	}
+	if uh := strings.TrimSpace(o.UpstreamHost); uh != "" {
+		if !strings.HasPrefix(target, "unix://") {
+			return "", "", false, "", link.Errorf("--upstream-host is only supported for unix:// share targets")
+		}
+		if strings.ContainsAny(uh, " \t\r\n/\\@") || strings.Contains(uh, "://") {
+			return "", "", false, "", link.Errorf("invalid --upstream-host %q (expected a bare hostname or host:port)", uh)
+		}
+	}
 	if o.Background && o.Foreground {
 		return "", "", false, "", link.Errorf("cannot combine --background and --foreground")
 	}
@@ -155,9 +163,6 @@ func resolveStartConfig(name, what, rawLink, target string, folder bool, explici
 		}
 	}
 	if uh := strings.TrimSpace(o.UpstreamHost); uh != "" {
-		if strings.ContainsAny(uh, " \t\r\n/\\@") || strings.Contains(uh, "://") {
-			return nil, "", link.Errorf("invalid --upstream-host %q (expected a bare hostname or host:port)", uh)
-		}
 		cfg.UpstreamHost = uh
 	}
 	return cfg, key, nil
@@ -189,7 +194,7 @@ func bootstrapPrivateShareDir(cfg *state.ShareConfig, key string, o StartOptions
 		_ = os.RemoveAll(stagingDir)
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(stagingDir, "authkey"), []byte(key), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(stagingDir, "authkey"), []byte(key), 0o600); err != nil {
 		_ = os.RemoveAll(stagingDir)
 		return "", err
 	}
@@ -275,7 +280,7 @@ func prepareNamedShareDir(cfg *state.ShareConfig, key, rawLink, explicitDir stri
 		return "", false, err
 	}
 	if key != "" {
-		if err := os.WriteFile(filepath.Join(dir, "authkey"), []byte(key), 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(dir, "authkey"), []byte(key), 0o600); err != nil {
 			return "", false, err
 		}
 	}

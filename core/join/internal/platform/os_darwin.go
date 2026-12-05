@@ -13,4 +13,9 @@ func tailscaleInstallHelp() string {
 	return "Install Tailscale from the Mac App Store or https://tailscale.com/download/mac, open it once, then run this again."
 }
 
-func OpenURL(u string) { _, _ = Run("/usr/bin/open", u) }
+func OpenURL(u string) {
+	if !isSafeOpenURL(u) {
+		return
+	}
+	_, _ = Run("/usr/bin/open", u)
+}

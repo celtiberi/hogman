@@ -362,6 +362,56 @@ func printDryRun(plan *Plan, st *updateAssessment, statuses map[string]penapi.Pe
 	}
 }
 
+func checkSharedBinaryDowngrade(plan *Plan, st *updateAssessment, configBase, selfPath, verifiedSrc, binName string) error {
+	if plan == nil {
+		return nil
+	}
+	willUpdateCanonical := st.canonicalNeedsUpdate || (st.selfNeedsUpdate && fsutil.SameFilePath(selfPath, st.canonicalBin))
+	if !willUpdateCanonical {
+		return nil
+	}
+	if _, err := os.Stat(st.canonicalBin); err != nil {
+		return nil
+	}
+
+	if !plan.FromRelease {
+		if otherPens := PensOutsidePlan(configBase, plan.Pens); len(otherPens) > 0 {
+			curVer := QueryBinaryVersion(st.canonicalBin)
+			if curVer == "" {
+				return link.Errorf("refusing to replace shared binary %s from %s while other pens (%s) share it: could not verify the existing binary version.\n"+
+					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
+					st.canonicalBin, plan.Host, strings.Join(otherPens, ", "))
+			}
+			newVer := QueryBinaryVersion(verifiedSrc)
+			if newVer == "" {
+				return link.Errorf("refusing to replace shared binary %s (%s) from %s while other pens (%s) share it: could not verify the downloaded %s version.\n"+
+					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
+					st.canonicalBin, curVer, plan.Host, strings.Join(otherPens, ", "), binName)
+			}
+			if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
+				return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) from %s while other pens (%s) share it.\n"+
+					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
+					st.canonicalBin, curVer, newVer, plan.Host, strings.Join(otherPens, ", "))
+			}
+		}
+	}
+
+	// Whenever verifiedSrc is the running CLI binary (regardless of plan.FromRelease),
+	// refuse to let an older running binary downgrade a newer canonical binary,
+	// matching EnsureCanonicalBinary's invariant.
+	if fsutil.SameFilePath(verifiedSrc, selfPath) {
+		curVer := QueryBinaryVersion(st.canonicalBin)
+		newVer := QueryBinaryVersion(verifiedSrc)
+		if curVer != "" && newVer != "" {
+			if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
+				return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) with older running %s",
+					st.canonicalBin, curVer, newVer, binName)
+			}
+		}
+	}
+	return nil
+}
+
 func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath, binName, binURL, wantHex string, o Options, u *ui.UI) error {
 	if st.selfNeedsUpdate {
 		if err := CheckDirWritable(filepath.Dir(selfPath)); err != nil {
@@ -384,9 +434,16 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 
 	verifiedSrc := selfPath
 	if st.selfNeedsUpdate {
-		tmpDir, err := os.MkdirTemp("", "hogman-update-*")
+		// Stage downloads beside the writable target binary (never /tmp, which
+		// may be mounted noexec) so QueryBinaryVersion can verify the downloaded
+		// executable before replacing either selfPath or the shared canonical binary.
+		stagingParent := filepath.Dir(selfPath)
+		if st.canonicalNeedsUpdate {
+			stagingParent = filepath.Dir(st.canonicalBin)
+		}
+		tmpDir, err := os.MkdirTemp(stagingParent, ".hogman-update-*")
 		if err != nil {
-			return err
+			return link.WrapErrorf(err, "cannot create update staging directory in %s: %v", stagingParent, err)
 		}
 		defer os.RemoveAll(tmpDir)
 		dlClient, err := HTTPClient(o.ControlCA, plan.ControlCA, plan.Host, 5*time.Minute)
@@ -413,6 +470,13 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 			return err
 		}
 		u.Note("checksum verified (%s)", wantHex)
+	}
+
+	if err := checkSharedBinaryDowngrade(plan, st, configBase, selfPath, verifiedSrc, binName); err != nil {
+		return err
+	}
+
+	if st.selfNeedsUpdate {
 		if err := StageAndVerify(verifiedSrc, selfPath, wantHex); err != nil {
 			return link.Errorf("could not replace %s: %v", selfPath, err)
 		}
@@ -422,17 +486,6 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 	nhTargetChanged := st.selfNeedsUpdate && (fsutil.SameFilePath(selfPath, st.canonicalBin) || fsutil.SameFilePath(selfPath, st.nhBin))
 
 	if st.canonicalNeedsUpdate {
-		if !plan.FromRelease {
-			if otherPens := PensOutsidePlan(configBase, plan.Pens); len(otherPens) > 0 {
-				curVer := QueryBinaryVersion(st.canonicalBin)
-				newVer := QueryBinaryVersion(verifiedSrc)
-				if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
-					return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) from %s while other pens (%s) share it.\n"+
-						"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
-						st.canonicalBin, curVer, newVer, plan.Host, strings.Join(otherPens, ", "))
-				}
-			}
-		}
 		if err := StageAndVerify(verifiedSrc, st.canonicalBin, wantHex); err != nil {
 			return link.Errorf("could not update %s: %v", st.canonicalBin, err)
 		}

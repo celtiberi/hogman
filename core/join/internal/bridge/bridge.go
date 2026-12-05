@@ -89,29 +89,18 @@ func Run(ctx context.Context, sockPath, targetAddr string, maxConns int, onReady
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return link.Errorf("cannot create socket directory %s: %v", parent, err)
 	}
-	// Remove an old stale socket ONLY if it is actually a socket (never follow
-	// symlinks or delete a regular file).
-	if fi, err := os.Lstat(sockPath); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeSocket == 0 {
-			return link.Errorf("refusing to overwrite non-socket path %s", sockPath)
-		}
-		if err := os.Remove(sockPath); err != nil {
-			return link.Errorf("cannot remove stale socket %s: %v", sockPath, err)
-		}
-	}
-
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := ListenPrivateUnixSocket(sockPath)
 	if err != nil {
-		return link.Errorf("cannot listen on Unix socket %s: %v", sockPath, err)
+		return err
 	}
-	if err := os.Chmod(sockPath, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
-		return link.Errorf("cannot chmod Unix socket %s: %v", sockPath, err)
-	}
+	boundFI, boundErr := os.Lstat(sockPath)
 	defer func() {
 		_ = ln.Close()
-		_ = os.Remove(sockPath)
+		if boundErr == nil {
+			if curFI, err := os.Lstat(sockPath); err == nil && os.SameFile(boundFI, curFI) {
+				_ = os.Remove(sockPath)
+			}
+		}
 	}()
 
 	go func() {

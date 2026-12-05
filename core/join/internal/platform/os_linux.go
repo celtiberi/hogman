@@ -2,6 +2,7 @@ package platform
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 )
 
@@ -28,7 +29,18 @@ func tailscaleInstallHelp() string {
 }
 
 func OpenURL(u string) {
-	if p := LinuxSystemTool("xdg-open"); p != "" {
-		_, _ = Run(p, u)
+	if !isSafeOpenURL(u) {
+		return
+	}
+	p := LinuxSystemTool("xdg-open")
+	if p == "" {
+		return
+	}
+	// Spawn detached so hogman join never hangs waiting for a newly launched
+	// browser process to exit.
+	cmd := exec.Command(p, u)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+	if err := cmd.Start(); err == nil {
+		go func() { _ = cmd.Wait() }()
 	}
 }

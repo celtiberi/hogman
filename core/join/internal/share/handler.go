@@ -241,6 +241,7 @@ func NewHandlerWithResolver(c *state.ShareConfig, resolve PeerResolver) (http.Ha
 	tr.MaxResponseHeaderBytes = 64 << 10
 	tr.MaxConnsPerHost = 128
 	tr.MaxIdleConnsPerHost = 32
+	tr.ResponseHeaderTimeout = 60 * time.Second
 
 	var targetURL *url.URL
 	var rewriteHost string
@@ -249,7 +250,6 @@ func NewHandlerWithResolver(c *state.ShareConfig, resolve PeerResolver) (http.Ha
 		if err != nil {
 			return nil, nil, Permanent(err)
 		}
-		tr.ResponseHeaderTimeout = 60 * time.Second
 		tr.DialContext = bridge.UnixSocketDialContext(sockPath)
 		rewriteHost = strings.TrimSpace(c.UpstreamHost)
 		if rewriteHost == "" {

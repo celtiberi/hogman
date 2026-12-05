@@ -326,12 +326,13 @@ func runCLI(args []string, h cliHandlers) int {
 	}
 	root := newRootCmd(h)
 	root.SetArgs(normalizeSingleDashFlags(root, args))
-	err := root.Execute()
+	cmd, err := root.ExecuteC()
 	if err == nil {
 		return 0
 	}
-	// Hidden __share-run keeps its exact exit-code contract for launchd/systemd.
-	if len(args) >= 1 && args[0] == "__share-run" {
+	// Hidden __share-run keeps its exact exit-code contract for launchd/systemd
+	// even when global flags precede the subcommand name.
+	if cmd != nil && cmd.Name() == "__share-run" {
 		if share.IsPermanent(err) {
 			fmt.Fprintf(h.errOut, "%s (permanent failure; stopping automatic restarts)\n", err.Error())
 		} else {
@@ -339,7 +340,7 @@ func runCLI(args []string, h cliHandlers) int {
 		}
 		return share.ExitCode(err)
 	}
-	if len(args) >= 1 && args[0] == "agent" {
+	if cmd != nil && cmd.Name() == "agent" {
 		fmt.Fprintln(h.errOut, err.Error())
 		return 1
 	}
