@@ -322,33 +322,6 @@ registrar_mesh_ip() {
 }
 has_registrar_mesh_ip() { [ -n "$(registrar_mesh_ip)" ]; }
 
-# Ensure any legacy core-mesh container for this compose project is completely
-# stopped and removed before copying tailscaled.state into registrar/tsnet
-# (never run both nodes with the same key simultaneously).
-stop_legacy_core_mesh() {
-  local proj="${COMPOSE_PROJECT_NAME:-hogman}" cid
-  cid="$(docker ps -aq --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.service=core-mesh" 2>/dev/null || true)"
-  if [ -n "$cid" ]; then
-    docker rm -f $cid >/dev/null 2>&1 || true
-  fi
-  cid="$(docker ps -q --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.service=core-mesh" 2>/dev/null || true)"
-  [ -z "$cid" ] || die "legacy core-mesh container is still running; refusing to start registrar with copied state"
-}
-
-migrate_legacy_tailscale_state() {
-  # Copy (never move) legacy data/mesh/core/tailscaled.state into data/registrar/tsnet/
-  # so the pen preserves its exact Headscale node ID and CORE_MESH_IP, and keeps
-  # data/mesh/core/ intact for rollback.
-  if [ -f "$DATA/mesh/core/tailscaled.state" ] && [ ! -f "$DATA/registrar/tsnet/tailscaled.state" ]; then
-    stop_legacy_core_mesh
-    mkdir -p "$DATA/registrar/tsnet"
-    chmod 700 "$DATA/registrar/tsnet"
-    ( umask 077; cp "$DATA/mesh/core/tailscaled.state" "$DATA/registrar/tsnet/tailscaled.state" )
-    chmod 600 "$DATA/registrar/tsnet/tailscaled.state"
-    own_runtime_files
-  fi
-}
-
 # Releases ship the join tool and the registrar already compiled (prebuilt/,
 # checked by install.sh against the release's checksums), so a small server
 # does not spend half an hour compiling. Without prebuilt/, build from source.
@@ -484,7 +457,6 @@ cmd_up() {
     wait_for "headscale" 60 hs health
     HEADSCALE_CONFIG_CHANGED=false
   else
-    migrate_legacy_tailscale_state
     render_headscale
   fi
 
@@ -493,7 +465,6 @@ cmd_up() {
     # have an edge container; profiled services are not removed as orphans.
     dc --profile standalone rm -sf edge >/dev/null 2>&1 || true
   fi
-  stop_legacy_core_mesh
   local hs_cid_before=""
   hs_cid_before="$(dc ps -q headscale 2>/dev/null || true)"
   dc up -d "$REGISTRAR_BUILD_FLAG" --remove-orphans
@@ -512,6 +483,15 @@ cmd_up() {
   fi
   if [ -d "$DATA/coredns" ]; then
     rm -rf "$DATA/coredns"
+  fi
+  # I-18: remove leftover pre-I-15 core-mesh duplicate key state and empty
+  # retired directories once the embedded registrar is up and healthy.
+  if [ -s "$DATA/registrar/tsnet/tailscaled.state" ]; then
+    rm -rf "$DATA/mesh/core" "$DATA/mesh/core.env"
+    local legacy_dir
+    for legacy_dir in "$DATA/portal" "$DATA/caddy-admin" "$DATA/api" "$DATA/mesh"; do
+      [ -d "$legacy_dir" ] && rmdir "$legacy_dir" 2>/dev/null || true
+    done
   fi
   info "Up. Control server: https://$PUBLIC_HOST   Portal (on the mesh): https://home.$ZONE"
   if ! reg member list 2>/dev/null | awk 'NR>1 && $3=="owner" {found=1} END {exit !found}'; then

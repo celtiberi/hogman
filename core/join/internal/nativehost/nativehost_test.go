@@ -24,13 +24,30 @@ import (
 
 var nextTestPort atomic.Int32
 
+func init() {
+	span := state.PortMax - (state.PortMin + 500) + 1
+	seed := (os.Getpid()*997 + int(time.Now().UnixNano()&0x7fffffff)) % span
+	if seed < 0 {
+		seed = -seed
+	}
+	nextTestPort.Store(int32(seed))
+}
+
+func nextCandidatePort() int {
+	span := state.PortMax - (state.PortMin + 500) + 1
+	off := int(nextTestPort.Add(1)-1) % span
+	if off < 0 {
+		off += span
+	}
+	return state.PortMin + 500 + off
+}
+
 func listenInHogmanRange(t *testing.T) (net.Listener, int) {
 	t.Helper()
 	span := state.PortMax - (state.PortMin + 500) + 1
-	startOff := int(nextTestPort.Add(1)-1) % span
 	for i := 0; i < span; i++ {
-		port := state.PortMin + 500 + ((startOff + i) % span)
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		port := nextCandidatePort()
+		ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
 			t.Cleanup(func() { _ = ln.Close() })
 			return ln, port
@@ -38,6 +55,31 @@ func listenInHogmanRange(t *testing.T) (net.Listener, int) {
 	}
 	t.Fatal("no free port in Hogman range")
 	return nil, 0
+}
+
+// unusedPortInHogmanRange reserves a unique port in the Hogman range that no
+// other parallel test in this package will reuse and verifies nothing answers
+// on 127.0.0.1:<port> once closed (guarding against macOS wildcard listeners).
+func unusedPortInHogmanRange(t *testing.T) int {
+	t.Helper()
+	span := state.PortMax - (state.PortMin + 500) + 1
+	for i := 0; i < span; i++ {
+		port := nextCandidatePort()
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		ln, err := net.Listen("tcp4", addr)
+		if err != nil {
+			continue
+		}
+		_ = ln.Close()
+		conn, err := net.DialTimeout("tcp4", addr, 100*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			continue
+		}
+		return port
+	}
+	t.Fatal("no unused port in Hogman range")
+	return 0
 }
 
 func TestIsBinary(t *testing.T) {
@@ -145,8 +187,7 @@ func TestCollectPensStrictValidationAndSquatDetection(t *testing.T) {
 	defer legSrv.Close()
 
 	// 4. Stopped agent (no listener on port) + custom non-hosted zone.
-	ln3, port3 := listenInHogmanRange(t)
-	_ = ln3.Close()
+	port3 := unusedPortInHogmanRange(t)
 	zone3 := "club.example.org"
 	dir3 := filepath.Join(base, zone3)
 	if err := os.MkdirAll(dir3, 0o700); err != nil {
@@ -292,8 +333,7 @@ func TestServeListWatchCachingAndPrivacy(t *testing.T) {
 	}
 
 	time.Sleep(100 * time.Millisecond)
-	ln, port := listenInHogmanRange(t)
-	_ = ln.Close()
+	port := unusedPortInHogmanRange(t)
 	newZone := "newpen.pens.hogman.network"
 	newDir := filepath.Join(base, newZone)
 	if err := os.MkdirAll(newDir, 0o700); err != nil {

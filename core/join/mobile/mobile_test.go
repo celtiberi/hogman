@@ -11,12 +11,16 @@ import (
 	"time"
 
 	"github.com/tailscale/wireguard-go/tun"
+	"tailscale.com/derp/derphttp"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/key"
 	"tailscale.com/types/views"
 )
 
 func TestParseLinkValidationAndCaps(t *testing.T) {
+	if !derphttp.HookUpgradeWebsocket.IsSet() {
+		t.Fatal("derphttp.HookUpgradeWebsocket must be registered in mobile engine (I-87 Part A)")
+	}
 	c := NewController()
 
 	inv, err := c.ParseLink("https://bobo.gate.example.com/join#t=secret123")

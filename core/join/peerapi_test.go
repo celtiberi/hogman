@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"hogman/join/internal/updater"
+	"tailscale.com/derp/derphttp"
 	"tailscale.com/feature/buildfeatures"
 	"tailscale.com/feature/featuretags"
 )
@@ -22,6 +23,9 @@ func TestPeerAPIServerDisabled(t *testing.T) {
 	}
 	if _, _, err := updater.PinnedReleaseKeyrings(); err != nil {
 		t.Fatalf("pinned release keyrings invalid: %v", err)
+	}
+	if !derphttp.HookUpgradeWebsocket.IsSet() {
+		t.Fatal("derphttp.HookUpgradeWebsocket must be registered (I-87 Part A)")
 	}
 }
 
