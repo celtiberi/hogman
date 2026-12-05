@@ -544,14 +544,80 @@ func (m *CertManager) Close() {
 	})
 }
 
+// IssuedSerialsFilename stores an append-only history of leaf certificate
+// serials obtained by shares using this ACME storage directory (0600), so
+// `hogman audit-certs` recognizes previous renewals in CT logs (#2839 C1).
+const IssuedSerialsFilename = "issued-serials"
+
+func (m *CertManager) recordIssuedSerial(ctx context.Context, ident, storageCertPath string) {
+	if m.cfg.StorageDir == "" || m.storage == nil {
+		return
+	}
+	raw, err := m.storage.Load(ctx, storageCertPath)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var leaf *x509.Certificate
+	for len(raw) > 0 {
+		var blk *pem.Block
+		blk, raw = pem.Decode(raw)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil || c.IsCA || c.SerialNumber == nil {
+			return
+		}
+		leaf = c
+		break
+	}
+	if leaf == nil {
+		return
+	}
+	fqdn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ident), "."))
+	serial := strings.TrimLeft(strings.ToLower(leaf.SerialNumber.Text(16)), "0")
+	if serial == "" {
+		serial = "0"
+	}
+	if fqdn == "" {
+		return
+	}
+	histPath := filepath.Join(m.cfg.StorageDir, IssuedSerialsFilename)
+	line := fqdn + " " + serial
+	// Best-effort dedup before appending; never block or fail certificate issuance.
+	if existing, err := os.ReadFile(histPath); err == nil {
+		for _, l := range strings.Split(string(existing), "\n") {
+			if strings.TrimSpace(l) == line {
+				return
+			}
+		}
+	}
+	f, err := os.OpenFile(histPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(line + "\n")
+	_ = f.Close()
+}
+
 func (m *CertManager) TLSConfig() *tls.Config {
 	return m.primaryCfg.TLSConfig()
 }
 
 func (m *CertManager) newManagedConfig(caURL string, withEAB bool) (*certmagic.Config, *certmagic.ACMEIssuer) {
 	var cfg *certmagic.Config
-	onEvent := func(_ context.Context, event string, data map[string]any) error {
-		if event == "cert_failed" {
+	onEvent := func(ctx context.Context, event string, data map[string]any) error {
+		switch event {
+		case "cert_obtained":
+			ident, _ := data["identifier"].(string)
+			certPath, _ := data["certificate_path"].(string)
+			if ident != "" && certPath != "" {
+				m.recordIssuedSerial(ctx, ident, certPath)
+			}
+		case "cert_failed":
 			renewal, _ := data["renewal"].(bool)
 			errVal, _ := data["error"].(error)
 			if renewal && caURL == m.cfg.PrimaryCA && m.fallbackCfg != nil && ShouldFailoverACME(errVal) {

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"hogman/join/internal/agent"
+	"hogman/join/internal/share"
 	"hogman/join/internal/state"
 	"hogman/join/internal/ui"
 )
@@ -76,7 +77,7 @@ func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {
 		},
 	}
 
-	rep := evaluateCTAudit(zone, "crt.sh", now, known, nil, entries, false)
+	rep := evaluateCTAudit(zone, "crt.sh", now, known, nil, nil, entries, false)
 	if !rep.OK || rep.UnexpectedCount != 0 {
 		t.Fatalf("clean audit failed: %+v", rep)
 	}
@@ -93,7 +94,7 @@ func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {
 	}
 
 	// Now include expired certs explicitly.
-	repWithExp := evaluateCTAudit(zone, "crt.sh", now, known, nil, entries, true)
+	repWithExp := evaluateCTAudit(zone, "crt.sh", now, known, nil, nil, entries, true)
 	if len(repWithExp.Expired) != 1 || repWithExp.Expired[0].Name != "retired."+zone {
 		t.Fatalf("includeExpired=true expired = %+v, want retired.%s", repWithExp.Expired, zone)
 	}
@@ -132,7 +133,7 @@ func TestEvaluateCTAuditClassificationAndSanitization(t *testing.T) {
 		},
 	)
 
-	badRep := evaluateCTAudit(zone, "crt.sh", now, known, nil, badEntries, false)
+	badRep := evaluateCTAudit(zone, "crt.sh", now, known, nil, nil, badEntries, false)
 	if badRep.OK || badRep.UnexpectedCount != 5 {
 		t.Fatalf("bad audit = OK:%v unexpected:%d (findings=%+v), want OK:false unexpected:5",
 			badRep.OK, badRep.UnexpectedCount, badRep.Findings)
@@ -468,8 +469,37 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 		t.Fatalf("expected 'local share cert verified' in output:\n%s", outOK)
 	}
 
-	// 2. Rogue active Let's Encrypt cert for the SAME local share hostname with a
-	// different serial MUST be flagged separately from the legitimate cert (#2839).
+	// 1b. #2839 C1: An older, still-unexpired, unmatched cert issued BEFORE the
+	// local current cert's not_before (2026-11-01) is reported as a soft
+	// "likely a previous renewal" note without failing the run.
+	ctBody = `[
+		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"04a1b2c3d4e5f60718293a4b5c6d7e8f","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
+		{"id":8,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"abcdef1122334455","not_before":"2026-09-20T00:00:00","not_after":"2026-12-19T00:00:00"}
+	]`
+	outPrior, err := runAudit(false)
+	if err != nil {
+		t.Fatalf("prior-renewal cert caused false alarm: %v\n%s", err, outPrior)
+	}
+	if !strings.Contains(outPrior, "likely a previous renewal") || !strings.Contains(outPrior, "crt.sh#8") {
+		t.Fatalf("expected soft prior-renewal note in output:\n%s", outPrior)
+	}
+
+	// 1c. #2839 C1(a): When that older serial IS recorded in acme/issued-serials,
+	// it is verified directly instead of reported as unverified.
+	histPath := filepath.Join(sharesDir, "acme", share.IssuedSerialsFilename)
+	if err := os.WriteFile(histPath, []byte(shareFQDN+" abcdef1122334455\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outHist, err := runAudit(false)
+	if err != nil {
+		t.Fatalf("issued-serials history match failed: %v\n%s", err, outHist)
+	}
+	if strings.Contains(outHist, "likely a previous renewal") {
+		t.Fatalf("expected history-matched serial to be verified, got:\n%s", outHist)
+	}
+
+	// 2. Rogue active Let's Encrypt cert issued AT OR AFTER our current cert's
+	// not_before with an unknown serial MUST fail hard separately from the legit cert (#2839).
 	ctBody = `[
 		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"04a1b2c3d4e5f60718293a4b5c6d7e8f","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
 		{"id":77,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"99999999999999999999999999999999","not_before":"2026-12-02T00:00:00","not_after":"2027-03-02T00:00:00"}
@@ -498,5 +528,41 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 	}
 	if rep.Findings[1].Unexpected || rep.Findings[1].LocalSerialMatch == nil || !*rep.Findings[1].LocalSerialMatch {
 		t.Fatalf("second finding should be verified local cert: %+v", rep.Findings[1])
+	}
+
+	// 3. #2839 C2: When a local share's certificate storage cannot be read/found,
+	// audit-certs loudly warns instead of silently weakening verification.
+	missingShareDir := filepath.Join(sharesDir, zone, "blind")
+	if err := os.MkdirAll(missingShareDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&state.ShareConfig{
+		Zone:        zone,
+		Name:        "blind",
+		LoginServer: cfg.LoginServer,
+		Target:      "http://127.0.0.1:8081",
+	}).Save(missingShareDir); err != nil {
+		t.Fatal(err)
+	}
+	ctBody = `[
+		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"04a1b2c3d4e5f60718293a4b5c6d7e8f","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"}
+	]`
+	outWarn, err := runAudit(false)
+	if err != nil {
+		t.Fatalf("audit with unreadable share cert failed unexpectedly: %v\n%s", err, outWarn)
+	}
+	if !strings.Contains(outWarn, "blind."+zone+": local certs unreadable") || !strings.Contains(outWarn, "checked hostname and issuer only") {
+		t.Fatalf("expected explicit C2 warning for unreadable local share certs:\n%s", outWarn)
+	}
+	jsonWarn, err := runAudit(true)
+	if err != nil {
+		t.Fatalf("json mode with unreadable share err: %v", err)
+	}
+	var repWarn certAuditReport
+	if err := json.Unmarshal([]byte(jsonWarn), &repWarn); err != nil {
+		t.Fatal(err)
+	}
+	if len(repWarn.LocalCertWarnings) != 1 || !strings.Contains(repWarn.LocalCertWarnings[0], "blind."+zone) {
+		t.Fatalf("LocalCertWarnings = %+v, want 1 warning for blind.%s", repWarn.LocalCertWarnings, zone)
 	}
 }

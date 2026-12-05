@@ -21,6 +21,7 @@ import (
 	"hogman/join/internal/agent"
 	"hogman/join/internal/loopbackdns"
 	"hogman/join/internal/penapi"
+	"hogman/join/internal/share"
 	"hogman/join/internal/state"
 	"hogman/join/internal/ui"
 	"hogman/join/internal/updater"
@@ -61,6 +62,7 @@ type certAuditFinding struct {
 	ExpectedIssuer   bool     `json:"expected_issuer"`
 	LocalShare       bool     `json:"local_share,omitempty"`
 	LocalSerialMatch *bool    `json:"local_serial_match,omitempty"`
+	PriorRenewal     bool     `json:"prior_renewal,omitempty"`
 	Unexpected       bool     `json:"unexpected"`
 	Reasons          []string `json:"reasons,omitempty"`
 	NotBefore        string   `json:"not_before,omitempty"`
@@ -71,16 +73,17 @@ type certAuditFinding struct {
 
 // certAuditReport is the structured result of `hogman audit-certs`.
 type certAuditReport struct {
-	OK              bool               `json:"ok"`
-	Zone            string             `json:"zone"`
-	Source          string             `json:"source"`
-	CheckedAt       string             `json:"checked_at"`
-	KnownNames      []string           `json:"known_names"`
-	ActiveChecked   int                `json:"active_checked"`
-	ExpiredCount    int                `json:"expired_count"`
-	UnexpectedCount int                `json:"unexpected_count"`
-	Findings        []certAuditFinding `json:"findings"`
-	Expired         []certAuditFinding `json:"expired,omitempty"`
+	OK                bool               `json:"ok"`
+	Zone              string             `json:"zone"`
+	Source            string             `json:"source"`
+	CheckedAt         string             `json:"checked_at"`
+	KnownNames        []string           `json:"known_names"`
+	LocalCertWarnings []string           `json:"local_cert_warnings,omitempty"`
+	ActiveChecked     int                `json:"active_checked"`
+	ExpiredCount      int                `json:"expired_count"`
+	UnexpectedCount   int                `json:"unexpected_count"`
+	Findings          []certAuditFinding `json:"findings"`
+	Expired           []certAuditFinding `json:"expired,omitempty"`
 }
 
 type auditCertsRunner struct {
@@ -205,7 +208,7 @@ func (r *auditCertsRunner) run(args []string, o options) error {
 	}
 
 	known := buildKnownPenHostnames(zone, dirNames, r.sharesDir())
-	localSerials := loadLocalShareCertSerials(zone, r.sharesDir())
+	localInfo, localWarnings := loadLocalShareCertInfo(zone, r.sharesDir())
 
 	src := r.ctSource()
 	// Always disclose on stderr which external public CT service is queried
@@ -224,7 +227,7 @@ func (r *auditCertsRunner) run(args []string, o options) error {
 		return errorf("could not query %s for %s: %v", src, zone, err)
 	}
 
-	rep := evaluateCTAudit(zone, src, r.clock(), known, localSerials, entries, o.includeExpired)
+	rep := evaluateCTAudit(zone, src, r.clock(), known, localInfo, localWarnings, entries, o.includeExpired)
 	if o.jsonOut {
 		return r.ui.WriteJSON(rep)
 	}
@@ -299,16 +302,29 @@ func buildKnownPenHostnames(zone string, dirNames []string, sharesDir string) []
 	return out
 }
 
-// loadLocalShareCertSerials scans locally stored CertMagic certificates for
-// shares configured on this device in zone and returns a map of normalized
-// FQDN -> set of normalized lowercase hex leaf serial numbers (#2839).
-func loadLocalShareCertSerials(zone, sharesDir string) map[string]map[string]bool {
-	out := map[string]map[string]bool{}
+// localShareCertInfo holds verified local CertMagic certificate state for one
+// share configured on this computer (#2839 C1).
+type localShareCertInfo struct {
+	knownSerials     map[string]bool // current leaf cert(s) + issued-serials history
+	currentNotBefore time.Time       // newest current leaf cert NotBefore (UTC)
+}
+
+// loadLocalShareCertInfo scans locally stored CertMagic certificates and
+// append-only issued-serials history for shares configured on this device in
+// zone. Any local share whose certificate files cannot be read (e.g. owned by
+// another service user or missing) is reported explicitly in warnings (#2839 C2)
+// rather than silently weakening verification.
+func loadLocalShareCertInfo(zone, sharesDir string) (map[string]*localShareCertInfo, []string) {
+	out := map[string]*localShareCertInfo{}
+	var warnings []string
 	if sharesDir == "" {
-		return out
+		return out, nil
 	}
 	suffix := "." + zone
-	sharedCertsRoot := filepath.Join(sharesDir, "acme", "certificates")
+	sharedACMEDir := filepath.Join(sharesDir, "acme")
+	sharedCertsRoot := filepath.Join(sharedACMEDir, "certificates")
+	sharedHistory := readIssuedSerialHistory(filepath.Join(sharedACMEDir, share.IssuedSerialsFilename))
+
 	for _, dir := range state.AllSharesIn(sharesDir, zone) {
 		sc, err := state.LoadShare(dir)
 		if err != nil {
@@ -318,31 +334,107 @@ func loadLocalShareCertSerials(zone, sharesDir string) map[string]map[string]boo
 		if fqdn == "" || !strings.HasSuffix(fqdn, suffix) || strings.HasPrefix(fqdn, "*.") {
 			continue
 		}
-		patterns := []string{
-			filepath.Join(sharedCertsRoot, "*", fqdn, "*.crt"),
-			filepath.Join(dir, "acme", "certificates", "*", fqdn, "*.crt"),
+		info := &localShareCertInfo{knownSerials: map[string]bool{}}
+		for s := range sharedHistory[fqdn] {
+			info.knownSerials[s] = true
 		}
-		for _, pat := range patterns {
-			matches, _ := filepath.Glob(pat)
-			for _, certPath := range matches {
-				serial, ok := readLeafCertSerial(certPath, fqdn)
-				if !ok {
+		for s := range readIssuedSerialHistory(filepath.Join(dir, "acme", share.IssuedSerialsFilename))[fqdn] {
+			info.knownSerials[s] = true
+		}
+
+		var readErr string
+		foundLeaf := false
+		certDirs := []string{
+			sharedCertsRoot,
+			filepath.Join(dir, "acme", "certificates"),
+		}
+		for _, root := range certDirs {
+			issuers, err := os.ReadDir(root)
+			if err != nil {
+				if !os.IsNotExist(err) && readErr == "" {
+					readErr = err.Error()
+				}
+				continue
+			}
+			for _, iss := range issuers {
+				if !iss.IsDir() {
 					continue
 				}
-				if out[fqdn] == nil {
-					out[fqdn] = map[string]bool{}
+				siteDir := filepath.Join(root, iss.Name(), fqdn)
+				entries, err := os.ReadDir(siteDir)
+				if err != nil {
+					if !os.IsNotExist(err) && readErr == "" {
+						readErr = err.Error()
+					}
+					continue
 				}
-				out[fqdn][serial] = true
+				for _, ent := range entries {
+					if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".crt") {
+						continue
+					}
+					certPath := filepath.Join(siteDir, ent.Name())
+					serial, notBefore, rerr := readLeafCertMeta(certPath, fqdn)
+					if rerr != nil {
+						if readErr == "" {
+							readErr = rerr.Error()
+						}
+						continue
+					}
+					foundLeaf = true
+					info.knownSerials[serial] = true
+					if !notBefore.IsZero() && notBefore.After(info.currentNotBefore) {
+						info.currentNotBefore = notBefore.UTC()
+					}
+				}
 			}
 		}
+
+		if foundLeaf || len(info.knownSerials) > 0 {
+			out[fqdn] = info
+			continue
+		}
+		reason := "no local certificate file found"
+		if readErr != "" {
+			reason = readErr
+		}
+		warnings = append(warnings, fmt.Sprintf("%s: local certs unreadable (%s); checked hostname and issuer only",
+			penapi.SanitizeAPIErrorMsg(fqdn), penapi.SanitizeAPIErrorMsg(reason)))
+	}
+	sort.Strings(warnings)
+	return out, warnings
+}
+
+func readIssuedSerialHistory(path string) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 || len(raw) > 2*1024*1024 {
+		return out
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		fqdn := normalizeDNSName(fields[0])
+		serial := normalizeHexSerial(fields[1])
+		if fqdn == "" || serial == "" {
+			continue
+		}
+		if out[fqdn] == nil {
+			out[fqdn] = map[string]bool{}
+		}
+		out[fqdn][serial] = true
 	}
 	return out
 }
 
-func readLeafCertSerial(certPath, wantFQDN string) (string, bool) {
+func readLeafCertMeta(certPath, wantFQDN string) (string, time.Time, error) {
 	raw, err := os.ReadFile(certPath)
-	if err != nil || len(raw) == 0 || len(raw) > 256*1024 {
-		return "", false
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if len(raw) == 0 || len(raw) > 256*1024 {
+		return "", time.Time{}, errors.New("certificate file empty or exceeds 256 KiB")
 	}
 	for len(raw) > 0 {
 		var blk *pem.Block
@@ -355,19 +447,21 @@ func readLeafCertSerial(certPath, wantFQDN string) (string, bool) {
 		}
 		cert, err := x509.ParseCertificate(blk.Bytes)
 		if err != nil {
-			return "", false
+			return "", time.Time{}, err
 		}
-		// Only inspect the leaf certificate matching this share's hostname.
 		if cert.IsCA || cert.SerialNumber == nil {
-			return "", false
+			return "", time.Time{}, errors.New("first PEM block is not a leaf certificate")
 		}
 		if err := cert.VerifyHostname(wantFQDN); err != nil {
-			return "", false
+			return "", time.Time{}, err
 		}
 		s := normalizeHexSerial(cert.SerialNumber.Text(16))
-		return s, s != ""
+		if s == "" {
+			return "", time.Time{}, errors.New("empty certificate serial")
+		}
+		return s, cert.NotBefore.UTC(), nil
 	}
-	return "", false
+	return "", time.Time{}, errors.New("no PEM certificate block found")
 }
 
 func normalizeHexSerial(raw string) string {
@@ -471,7 +565,8 @@ type ctAggKey struct {
 	issuer         string
 	expired        bool
 	serialMismatch bool
-	serial         string // populated only when serialMismatch is true so rogue certs stay distinct
+	priorRenewal   bool
+	serial         string // populated when serialMismatch or priorRenewal so distinct certs stay separate
 }
 
 type ctAggState struct {
@@ -480,7 +575,7 @@ type ctAggState struct {
 	hasAfter bool
 }
 
-func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, localSerials map[string]map[string]bool, entries []ctLogEntry, includeExpired bool) certAuditReport {
+func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, localInfo map[string]*localShareCertInfo, localWarnings []string, entries []ctLogEntry, includeExpired bool) certAuditReport {
 	knownSet := make(map[string]bool, len(knownNames))
 	for _, n := range knownNames {
 		knownSet[normalizeDNSName(n)] = true
@@ -517,15 +612,25 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 
 			sanName := penapi.SanitizeAPIErrorMsg(dnsName)
 			isKnown := knownSet[dnsName]
-			localSet := localSerials[dnsName]
-			isLocalShare := len(localSet) > 0
+			li := localInfo[dnsName]
+			isLocalShare := li != nil && len(li.knownSerials) > 0
 			var localMatchPtr *bool
 			serialMismatch := false
+			priorRenewal := false
 			if isLocalShare && normSerial != "" {
-				matched := localSet[normSerial]
+				matched := li.knownSerials[normSerial]
 				localMatchPtr = &matched
 				if !expired && !matched {
-					serialMismatch = true
+					// #2839 C1: if the unmatched active cert was issued strictly before
+					// the local current cert's not_before, it is likely a previous
+					// renewal from before issued-serials history existed — report it
+					// distinctly as a soft unverified note rather than a hard failure.
+					// Unparseable not_before or not_before >= currentNotBefore fails hard.
+					if hasNB && !li.currentNotBefore.IsZero() && nb.Before(li.currentNotBefore) {
+						priorRenewal = true
+					} else {
+						serialMismatch = true
+					}
 				}
 			}
 
@@ -540,14 +645,18 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 			if serialMismatch {
 				reasons = append(reasons, "serial_mismatch")
 			}
+			if priorRenewal {
+				reasons = append(reasons, "unverified_prior_renewal")
+			}
 
 			k := ctAggKey{
 				name:           sanName,
 				issuer:         sanIssuer,
 				expired:        expired,
 				serialMismatch: serialMismatch,
+				priorRenewal:   priorRenewal,
 			}
-			if serialMismatch {
+			if serialMismatch || priorRenewal {
 				k.serial = normSerial
 			}
 			cur, ok := agg[k]
@@ -561,6 +670,7 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 					ExpectedIssuer:   expectedIss,
 					LocalShare:       isLocalShare,
 					LocalSerialMatch: localMatchPtr,
+					PriorRenewal:     priorRenewal,
 					Unexpected:       unexpected,
 					Reasons:          reasons,
 					LatestID:         e.ID,
@@ -622,25 +732,32 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 			if fs[i].Unexpected != fs[j].Unexpected {
 				return fs[i].Unexpected
 			}
+			if fs[i].PriorRenewal != fs[j].PriorRenewal {
+				return fs[i].PriorRenewal
+			}
 			if fs[i].Name != fs[j].Name {
 				return fs[i].Name < fs[j].Name
 			}
-			return fs[i].Issuer < fs[j].Issuer
+			if fs[i].Issuer != fs[j].Issuer {
+				return fs[i].Issuer < fs[j].Issuer
+			}
+			return fs[i].SerialNumber < fs[j].SerialNumber
 		})
 	}
 	sortFindings(active)
 	sortFindings(expired)
 
 	rep := certAuditReport{
-		OK:              unexpectedCount == 0,
-		Zone:            zone,
-		Source:          source,
-		CheckedAt:       now.UTC().Format(time.RFC3339),
-		KnownNames:      knownNames,
-		ActiveChecked:   len(active),
-		ExpiredCount:    len(expired),
-		UnexpectedCount: unexpectedCount,
-		Findings:        active,
+		OK:                unexpectedCount == 0,
+		Zone:              zone,
+		Source:            source,
+		CheckedAt:         now.UTC().Format(time.RFC3339),
+		KnownNames:        knownNames,
+		LocalCertWarnings: localWarnings,
+		ActiveChecked:     len(active),
+		ExpiredCount:      len(expired),
+		UnexpectedCount:   unexpectedCount,
+		Findings:          active,
 	}
 	if includeExpired {
 		rep.Expired = expired
@@ -768,6 +885,12 @@ func printCertAuditReport(u *ui.UI, rep certAuditReport, includeExpired bool) {
 	}
 	u.Say("Certificate Transparency audit for %s (source: %s)", rep.Zone, rep.Source)
 	u.Say("Pen directory: %d known hostnames (home.%s + %d share(s))", len(rep.KnownNames), rep.Zone, shareCount)
+	if len(rep.LocalCertWarnings) > 0 {
+		u.Say("")
+		for _, w := range rep.LocalCertWarnings {
+			u.Say("! %s", w)
+		}
+	}
 	if len(rep.Findings) == 0 {
 		u.Say("No active certificates found in %s for %s.", rep.Source, rep.Zone)
 	} else {
@@ -822,6 +945,14 @@ func printFindingLine(u *ui.UI, f certAuditFinding, expired bool) {
 		}
 	}
 	if !f.Unexpected {
+		if f.PriorRenewal {
+			ref := ""
+			if f.LatestID > 0 {
+				ref = fmt.Sprintf(", crt.sh#%d", f.LatestID)
+			}
+			u.Say("  ~ %-42s (unverified: likely a previous renewal; %s, %s%s)", f.Name, issuerLabel, expLabel, ref)
+			return
+		}
 		if f.LocalSerialMatch != nil && *f.LocalSerialMatch {
 			u.Say("  %s %-42s (%s, local share cert verified, %s)", icon, f.Name, issuerLabel, expLabel)
 			return
