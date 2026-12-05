@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/celtiberi/hogman/core/join/internal/releasesig"
 	"github.com/celtiberi/hogman/core/join/internal/state"
 	"github.com/celtiberi/hogman/core/join/internal/ui"
 	"github.com/celtiberi/hogman/core/join/internal/updater"
@@ -131,7 +132,7 @@ func TestDownloadVerifiedBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := []byte(wantHex + "  " + binName + "\n")
-	edSig, pqEnv, err := updater.SignDualManifest(manifest, edPriv, pqPriv, updater.ReleaseSigContext)
+	edSig, pqEnv, err := releasesig.SignDualManifest(manifest, edPriv, pqPriv, releasesig.ReleaseSigContext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +363,7 @@ func TestGitHubReleaseFlowAndRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := []byte(wantHex + "  " + binName + "\n")
-	edSig, pqEnv, err := updater.SignDualManifest(manifest, edPriv, pqPriv, updater.ReleaseSigContext)
+	edSig, pqEnv, err := releasesig.SignDualManifest(manifest, edPriv, pqPriv, releasesig.ReleaseSigContext)
 	if err != nil {
 		t.Fatal(err)
 	}

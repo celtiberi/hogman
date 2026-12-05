@@ -271,7 +271,7 @@ func FetchVerifiedSHA256URL(client *http.Client, urlStr, binName string, edKeys 
 	if err != nil {
 		return "", err
 	}
-	if err := VerifyDualManifestSignature(data, edSig, pqEnv, edKeys, pqKeys, sigCtx); err != nil {
+	if err := releasesig.VerifyDualManifestSignature(data, edSig, pqEnv, edKeys, pqKeys, sigCtx); err != nil {
 		return "", clierr.Errorf("release manifest signature verification failed: %v (refusing update)", err)
 	}
 	return ParseSHA256SUMS(data, binName)

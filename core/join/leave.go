@@ -335,11 +335,6 @@ func firstZoneOr(ts []leaveTarget, def string) string {
 	return def
 }
 
-func (r *leaveRunner) checkCanLeave(t leaveTarget, o options) error {
-	_, err := r.checkCanLeaveWithRisk(t, o)
-	return err
-}
-
 func (r *leaveRunner) checkCanLeaveWithRisk(t leaveTarget, o options) (leaveRisk, error) {
 	var risk leaveRisk
 	checkSpin := r.ui.Spin("Checking %s", t.zone)

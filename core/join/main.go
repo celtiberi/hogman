@@ -19,9 +19,7 @@ import (
 	"github.com/celtiberi/hogman/core/join/internal/nativehost"
 	"github.com/celtiberi/hogman/core/join/internal/penapi"
 	"github.com/celtiberi/hogman/core/join/internal/platform"
-	"github.com/celtiberi/hogman/core/join/internal/state"
 	"github.com/celtiberi/hogman/core/join/internal/ui"
-	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 var version = "dev"
@@ -193,12 +191,4 @@ func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u 
 		}
 		return en, err
 	}
-}
-
-func ensureCanonicalBinary(configBase string) (string, error) {
-	return updater.EnsureCanonicalBinary(configBase, version, ui.Default().Note)
-}
-
-func installedBinary(_ string) (string, error) {
-	return ensureCanonicalBinary(state.ConfigBase())
 }

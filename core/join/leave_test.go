@@ -586,11 +586,11 @@ func TestLegacyTailscalePenNeedsForce(t *testing.T) {
 	t.Parallel()
 	f := newLeaveFixture(t)
 	lt := leaveTarget{zone: "old.pens.example.network", legacyTS: true}
-	if err := f.r.checkCanLeave(lt, options{}); err == nil || !strings.Contains(err.Error(), "--force") {
+	if _, err := f.r.checkCanLeaveWithRisk(lt, options{}); err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("legacy pen without --force: %v", err)
 	}
 	f.typed["old.pens.example.network"] = "old.pens.example.network"
-	if err := f.r.checkCanLeave(lt, options{force: true}); err != nil {
+	if _, err := f.r.checkCanLeaveWithRisk(lt, options{force: true}); err != nil {
 		t.Fatalf("legacy pen with --force and name: %v", err)
 	}
 }

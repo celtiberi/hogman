@@ -47,6 +47,49 @@ func LoadPenTargets(configBase string) []PenTarget {
 	return pens
 }
 
+// NormalizePenKey normalizes a user-supplied pen selector: a join link (with or
+// without its key), a control host, a full pen zone, or a short pen label.
+func NormalizePenKey(arg string) string {
+	arg = strings.TrimSpace(arg)
+	if strings.Contains(arg, "://") {
+		return link.HostOf(arg)
+	}
+	arg = strings.ToLower(arg)
+	if i := strings.IndexAny(arg, "/#?"); i >= 0 {
+		arg = arg[:i]
+	}
+	return strings.TrimSuffix(arg, ".")
+}
+
+// MatchPenTargets selects local pens matching key by full zone, control host,
+// or first zone label (e.g. "meadow" for "meadow.pens.hogman.network").
+func MatchPenTargets(pens []PenTarget, key string) []PenTarget {
+	var out []PenTarget
+	for _, p := range pens {
+		host := ""
+		if p.Cfg != nil {
+			host = link.HostOf(p.Cfg.LoginServer)
+		}
+		short := !strings.Contains(key, ".") && strings.HasPrefix(p.Zone, key+".")
+		if key == p.Zone || (host != "" && key == host) || short {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ZoneList formats pen target zones as a comma-separated list (or "none").
+func ZoneList(pens []PenTarget) string {
+	if len(pens) == 0 {
+		return "none"
+	}
+	zones := make([]string, len(pens))
+	for i, p := range pens {
+		zones[i] = p.Zone
+	}
+	return strings.Join(zones, ", ")
+}
+
 func LoadLocalTargets(configBase, sharesDir string) ([]PenTarget, []ShareTargetDir) {
 	pens := LoadPenTargets(configBase)
 	var shares []ShareTargetDir
