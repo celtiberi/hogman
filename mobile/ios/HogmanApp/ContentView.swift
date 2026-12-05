@@ -103,7 +103,7 @@ struct ContentView: View {
                                 Text("No pens enrolled on this device yet.")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(HogmanPalette.ink)
-                                Text("Scan a QR code from home.<pen> or paste an invite or device link to join.")
+                                Text("Scan a QR code from home.<pen> or paste a join link or pen/code to join.")
                                     .font(.footnote)
                                     .foregroundColor(HogmanPalette.muted)
                             }
@@ -328,105 +328,139 @@ private struct JoinPenSheet: View {
     let onJoined: (PenMeta) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var rawLink = ""
     @State private var pasteChangeCount: Int?
     @State private var parsed: ParsedLink?
     @State private var parseErr: String?
     @State private var handle = ""
+    @State private var handleRequiredByServer = false
     @State private var deviceName = defaultIOSDeviceName()
     @State private var submitErr: String?
     @State private var submitting = false
     @State private var showScanner = false
 
+    private var showsHandleField: Bool {
+        guard let kind = parsed?.kind else { return false }
+        return kind == "invite" || kind == "pen_code" || (kind == "code" && handleRequiredByServer)
+    }
+
+    private var parsedSummary: String? {
+        guard let parsed else { return nil }
+        switch parsed.kind {
+        case "invite":
+            return "Invite link for \(parsed.host)"
+        case "pen_code":
+            return "Pen join code for \(parsed.host)"
+        case "code":
+            return "Join code for \(parsed.host)"
+        default:
+            return "One-time device link for \(parsed.host)"
+        }
+    }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 12) {
-                        Button("Scan QR") {
-                            showScanner = true
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(submitting)
-
-                        Button("Paste link") {
-                            let count = UIPasteboard.general.changeCount
-                            if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-                               !clip.isEmpty {
-                                rawLink = clip
-                                pasteChangeCount = count
-                                submitErr = nil
-                            } else {
-                                submitErr = "Clipboard is empty."
+        ZStack {
+            NavigationStack {
+                Form {
+                    Section {
+                        HStack(spacing: 12) {
+                            Button("Scan QR") {
+                                showScanner = true
                             }
+                            .buttonStyle(.bordered)
+                            .disabled(submitting)
+
+                            Button("Paste link") {
+                                let count = UIPasteboard.general.changeCount
+                                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   !clip.isEmpty {
+                                    rawLink = clip
+                                    pasteChangeCount = count
+                                    submitErr = nil
+                                } else {
+                                    submitErr = "Clipboard is empty."
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(submitting)
                         }
-                        .buttonStyle(.bordered)
-                        .disabled(submitting)
+
+                        TextField("Join link or pen/code", text: $rawLink)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .disabled(submitting)
+                            .onChange(of: rawLink) { newVal in
+                                validate(newVal)
+                            }
+
+                        if let summary = parsedSummary {
+                            Text(summary)
+                                .font(.caption)
+                                .foregroundColor(HogmanPalette.ok)
+                        } else if let parseErr {
+                            Text(parseErr)
+                                .font(.caption)
+                                .foregroundColor(HogmanPalette.danger)
+                        }
                     }
 
-                    TextField("Join or invite link", text: $rawLink)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(submitting)
-                        .onChange(of: rawLink) { newVal in
-                            validate(newVal)
+                    if showsHandleField {
+                        Section("Member handle") {
+                            TextField("e.g. alice", text: $handle)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .disabled(submitting)
                         }
-
-                    if let parsed {
-                        Text(parsed.kind == "invite" ? "Invite link for \(parsed.host)" : "One-time device link for \(parsed.host)")
-                            .font(.caption)
-                            .foregroundColor(HogmanPalette.ok)
-                    } else if let parseErr {
-                        Text(parseErr)
-                            .font(.caption)
-                            .foregroundColor(HogmanPalette.danger)
                     }
-                }
 
-                if parsed?.kind == "invite" {
-                    Section("Member handle") {
-                        TextField("e.g. alice", text: $handle)
+                    Section("Device name") {
+                        TextField("iphone", text: $deviceName)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .disabled(submitting)
                     }
-                }
 
-                Section("Device name") {
-                    TextField("iphone", text: $deviceName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    if let submitErr {
+                        Section {
+                            Text(submitErr)
+                                .font(.caption)
+                                .foregroundColor(HogmanPalette.danger)
+                        }
+                    }
+                }
+                .navigationTitle("Join a pen")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            rawLink = ""
+                            clearClipboardIfUnchanged()
+                            dismiss()
+                        }
                         .disabled(submitting)
-                }
-
-                if let submitErr {
-                    Section {
-                        Text(submitErr)
-                            .font(.caption)
-                            .foregroundColor(HogmanPalette.danger)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(submitting ? "Joining…" : "Join") {
+                            submit()
+                        }
+                        .disabled(
+                            submitting
+                                || parsed == nil
+                                || (showsHandleField && handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        )
                     }
                 }
             }
-            .navigationTitle("Join a pen")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        clearClipboardIfUnchanged()
-                        dismiss()
-                    }
-                    .disabled(submitting)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(submitting ? "Joining…" : "Join") {
-                        submit()
-                    }
-                    .disabled(submitting || parsed == nil || (parsed?.kind == "invite" && handle.trimmingCharacters(in: .whitespaces).isEmpty))
-                }
+
+            if scenePhase != .active {
+                HogmanPalette.bg
+                    .ignoresSafeArea()
             }
         }
         .preferredColorScheme(.dark)
         .onDisappear {
+            rawLink = ""
             clearClipboardIfUnchanged()
         }
         .fullScreenCover(isPresented: $showScanner) {
@@ -446,6 +480,7 @@ private struct JoinPenSheet: View {
 
     private func validate(_ text: String) {
         submitErr = nil
+        handleRequiredByServer = false
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             parsed = nil
@@ -481,8 +516,19 @@ private struct JoinPenSheet: View {
             do {
                 let meta = try await manager.join(rawLink: linkCopy, handle: handleCopy, deviceName: devCopy)
                 clearClipboardIfUnchanged()
+                rawLink = ""
                 submitting = false
                 onJoined(meta)
+            } catch let err as HogmanError {
+                if case .handleRequired(let msg) = err {
+                    handleRequiredByServer = true
+                    submitting = false
+                    submitErr = msg
+                } else {
+                    clearClipboardIfUnchanged()
+                    submitting = false
+                    submitErr = err.localizedDescription
+                }
             } catch {
                 clearClipboardIfUnchanged()
                 submitting = false

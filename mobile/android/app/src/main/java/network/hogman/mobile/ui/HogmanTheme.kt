@@ -15,7 +15,6 @@ object HogmanColors {
     val Accent = Color(0xFFFFC233)
     val AccentHot = Color(0xFFFF6A1A)
     val Ok = Color(0xFF8FD16A)
-    val OkBg = Color(0xFF142A18)
     val WarnBg = Color(0xFF2E2210)
     val Danger = Color(0xFFFF7A7A)
     val DangerBg = Color(0xFF311319)

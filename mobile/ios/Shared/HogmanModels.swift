@@ -3,14 +3,22 @@ import Foundation
 public struct ApiEnvelope<T: Decodable>: Decodable {
     public let ok: Bool
     public let error: String?
+    public let errorCode: String?
     public let data: T?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case error
+        case errorCode = "error_code"
+        case data
+    }
 }
 
 public struct EmptyData: Decodable {}
 
 public struct ParsedLink: Decodable, Equatable, Sendable {
     public let host: String
-    public let kind: String // "invite" (#t=) or "device" (#k=)
+    public let kind: String // "device" (#k=/#d=), "invite" (#t=/#i=), "pen_code" (#c=), or "code" (<pen>/<code>)
     public let forShare: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -96,6 +104,7 @@ public struct TunnelStatus: Decodable, Equatable, Sendable {
 
 public enum HogmanError: LocalizedError, Equatable {
     case core(String)
+    case handleRequired(String)
     case invalidResponse
     case keychain(OSStatus)
     case storage(String)
@@ -103,6 +112,7 @@ public enum HogmanError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .core(let msg): return msg
+        case .handleRequired(let msg): return msg
         case .invalidResponse: return "Invalid response from Hogman core."
         case .keychain(let status): return "Keychain error (\(status))."
         case .storage(let msg): return msg
@@ -121,10 +131,6 @@ public enum HogmanValidation {
         guard trimmed.hasSuffix("/32") else { return nil }
         let ip = String(trimmed.dropLast(3))
         return isInCgnat10064(ip) ? ip : nil
-    }
-
-    public static func isValidIPv4(_ ip: String) -> Bool {
-        parseIPv4Octets(ip) != nil
     }
 
     public static func isInCgnat10064(_ ip: String) -> Bool {

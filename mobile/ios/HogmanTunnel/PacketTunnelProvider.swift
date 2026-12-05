@@ -13,15 +13,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let monitorQueue = DispatchQueue(label: "network.hogman.mobile.pathmonitor")
     private var pathMonitor: NWPathMonitor?
     private var statusTimer: DispatchSourceTimer?
+    private var startTimeoutTimer: DispatchSourceTimer?
+    private var pendingStartCompletion: ((Error?) -> Void)?
     private var attachedFD = false
     private var expectedZone: String?
     private var tearingDown = false
     private let stateLock = NSLock()
 
+    private func completeStartIfPending(_ error: Error?) {
+        stateLock.lock()
+        let cb = pendingStartCompletion
+        pendingStartCompletion = nil
+        let timer = startTimeoutTimer
+        startTimeoutTimer = nil
+        stateLock.unlock()
+        timer?.cancel()
+        cb?(error)
+    }
+
     override func startTunnel(
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        HogmanCoreBridge.assertReleaseCoreBuild()
         guard let proto = protocolConfiguration as? NETunnelProviderProtocol,
               let rawZone = proto.providerConfiguration?["zone"] as? String else {
             completionHandler(HogmanError.core("Missing pen zone in VPN configuration."))
@@ -45,10 +59,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         attachedFD = false
         expectedZone = zone
         tearingDown = false
+        pendingStartCompletion = completionHandler
         stateLock.unlock()
 
         startPathMonitor()
         startStatusWatchdog()
+
+        // Bound initial Headscale auth + route confirmation so iOS never hangs
+        // indefinitely in .connecting if the pen is unreachable.
+        let timeout = DispatchSource.makeTimerSource(queue: monitorQueue)
+        timeout.schedule(deadline: .now() + .seconds(30))
+        timeout.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.failAndCancelTunnel("Timed out connecting to \(zone).")
+        }
+        stateLock.lock()
+        startTimeoutTimer = timeout
+        stateLock.unlock()
+        timeout.resume()
 
         do {
             _ = try HogmanCoreBridge.startTunnel(
@@ -60,11 +88,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard let self else { return -2 }
                 return self.applyNetworkSettings(cfg)
             }
-            completionHandler(nil)
         } catch {
             stopStatusWatchdog()
             stopPathMonitor()
-            completionHandler(error)
+            completeStartIfPending(error)
         }
     }
 
@@ -80,6 +107,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         expectedZone = nil
         tearingDown = true
         stateLock.unlock()
+        completeStartIfPending(HogmanError.core("Tunnel stopped before connecting."))
         completionHandler()
     }
 
@@ -97,6 +125,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 try HogmanCoreBridge.leave(dataDir: dataDir, zone: zone, force: force)
                 let ok = #"{"ok":true}"#.data(using: .utf8)
                 completionHandler?(ok)
+                // Apple does not invoke stopTunnel(with:) after cancelTunnelWithError(_:);
+                // tear down monitors, Go engine, and DEK explicitly before cancelling.
+                stopStatusWatchdog()
+                stopPathMonitor()
+                HogmanCoreBridge.stopTunnel()
+                completeStartIfPending(nil)
                 cancelTunnelWithError(nil)
             } catch {
                 let errObj: [String: Any] = ["ok": false, "error": error.localizedDescription]
@@ -179,6 +213,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         stateLock.lock()
         attachedFD = true
         stateLock.unlock()
+        // Signal iOS .connected only once initial network settings and utun are live.
+        completeStartIfPending(nil)
         return dupFD
     }
 
@@ -230,7 +266,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self else { return }
             self.stopStatusWatchdog()
             self.stopPathMonitor()
-            self.cancelTunnelWithError(HogmanError.core(reason))
+            // Apple does not invoke stopTunnel(with:) after cancelTunnelWithError(_:);
+            // stop the Go engine and zero the DEK explicitly before cancelling.
+            HogmanCoreBridge.stopTunnel()
+            let err = HogmanError.core(reason)
+            self.completeStartIfPending(err)
+            self.cancelTunnelWithError(err)
         }
     }
 

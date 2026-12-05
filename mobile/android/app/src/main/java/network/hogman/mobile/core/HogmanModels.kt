@@ -5,12 +5,12 @@ import org.json.JSONObject
 
 sealed interface ApiResult<out T> {
     data class Ok<T>(val data: T) : ApiResult<T>
-    data class Err(val message: String) : ApiResult<Nothing>
+    data class Err(val message: String, val errorCode: String = "") : ApiResult<Nothing>
 }
 
 data class ParsedLink(
     val host: String,
-    val kind: String, // "invite" (#t=) or "device" (#k=)
+    val kind: String, // "device" (#k=/#d=), "invite" (#t=/#i=), "pen_code" (#c=), or "code" (<pen>/<code>)
     val forShare: Boolean,
 )
 
@@ -71,7 +71,10 @@ object HogmanModels {
     fun decodePenList(rawJson: String): ApiResult<List<PenMeta>> {
         val env = parseEnvelope(rawJson) ?: return ApiResult.Err("invalid native JSON response")
         if (!env.optBoolean("ok", false)) {
-            return ApiResult.Err(env.optString("error", "unknown error"))
+            return ApiResult.Err(
+                message = env.optString("error", "unknown error"),
+                errorCode = env.optString("error_code", ""),
+            )
         }
         val arr = env.optJSONArray("data") ?: return ApiResult.Ok(emptyList())
         val out = ArrayList<PenMeta>(arr.length())
@@ -103,7 +106,10 @@ object HogmanModels {
     fun decodeUnit(rawJson: String): ApiResult<Unit> {
         val env = parseEnvelope(rawJson) ?: return ApiResult.Err("invalid native JSON response")
         if (!env.optBoolean("ok", false)) {
-            return ApiResult.Err(env.optString("error", "unknown error"))
+            return ApiResult.Err(
+                message = env.optString("error", "unknown error"),
+                errorCode = env.optString("error_code", ""),
+            )
         }
         return ApiResult.Ok(Unit)
     }
@@ -240,7 +246,10 @@ object HogmanModels {
     private fun <T> decodeObjectEnvelope(rawJson: String, decode: (JSONObject) -> T): ApiResult<T> {
         val env = parseEnvelope(rawJson) ?: return ApiResult.Err("invalid native JSON response")
         if (!env.optBoolean("ok", false)) {
-            return ApiResult.Err(env.optString("error", "unknown error"))
+            return ApiResult.Err(
+                message = env.optString("error", "unknown error"),
+                errorCode = env.optString("error_code", ""),
+            )
         }
         val data = env.optJSONObject("data") ?: return ApiResult.Err("missing response data")
         return ApiResult.Ok(decode(data))

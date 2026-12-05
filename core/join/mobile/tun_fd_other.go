@@ -10,6 +10,8 @@ import (
 
 var errTUNFDUnsupported = errors.New("TUN file descriptors are unsupported on this platform")
 
+func closeRawFD(int) {}
+
 func openTUNFromFD(_, _ int) (tun.Device, error) {
 	return nil, errTUNFDUnsupported
 }

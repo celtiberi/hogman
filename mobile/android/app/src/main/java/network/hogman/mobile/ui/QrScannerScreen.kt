@@ -42,6 +42,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 fun QrScannerScreen(
@@ -82,9 +83,18 @@ fun QrScannerScreen(
         if (hasCameraPermission && cameraError == null) {
             val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
             val delivered = remember { AtomicBoolean(false) }
+            val disposed = remember { AtomicBoolean(false) }
+            val cameraProviderRef = remember { AtomicReference<ProcessCameraProvider?>(null) }
 
             DisposableEffect(Unit) {
-                onDispose { analyzerExecutor.shutdown() }
+                onDispose {
+                    disposed.set(true)
+                    try {
+                        cameraProviderRef.getAndSet(null)?.unbindAll()
+                    } catch (_: Throwable) {
+                    }
+                    analyzerExecutor.shutdown()
+                }
             }
 
             AndroidView(
@@ -96,6 +106,11 @@ fun QrScannerScreen(
                         {
                             try {
                                 val provider = providerFuture.get()
+                                if (disposed.get()) {
+                                    provider.unbindAll()
+                                    return@addListener
+                                }
+                                cameraProviderRef.set(provider)
                                 val preview = Preview.Builder().build().also {
                                     it.surfaceProvider = previewView.surfaceProvider
                                 }
@@ -110,12 +125,17 @@ fun QrScannerScreen(
                                     )
                                 }
                                 analysis.setAnalyzer(analyzerExecutor) { proxy ->
-                                    decodeQr(reader, proxy)?.let { text ->
-                                        if (delivered.compareAndSet(false, true)) {
-                                            previewView.post { onScanned(text) }
+                                    try {
+                                        if (!disposed.get() && !delivered.get()) {
+                                            decodeQr(reader, proxy)?.let { text ->
+                                                if (delivered.compareAndSet(false, true)) {
+                                                    previewView.post { onScanned(text) }
+                                                }
+                                            }
                                         }
+                                    } finally {
+                                        proxy.close()
                                     }
-                                    proxy.close()
                                 }
                                 provider.unbindAll()
                                 provider.bindToLifecycle(
@@ -125,7 +145,9 @@ fun QrScannerScreen(
                                     analysis,
                                 )
                             } catch (t: Throwable) {
-                                cameraError = t.message ?: "Could not open camera."
+                                if (!disposed.get()) {
+                                    cameraError = t.message ?: "Could not open camera."
+                                }
                             }
                         },
                         ContextCompat.getMainExecutor(ctx),
@@ -185,15 +207,41 @@ fun QrScannerScreen(
 
 private fun decodeQr(reader: MultiFormatReader, image: ImageProxy): String? {
     val plane = image.planes.firstOrNull() ?: return null
-    val buf = plane.buffer
-    val bytes = ByteArray(buf.remaining())
-    buf.get(bytes)
     val width = image.width
     val height = image.height
+    if (width <= 0 || height <= 0) return null
+    val rowStride = plane.rowStride
+    val pixelStride = plane.pixelStride
+    if (rowStride < width || pixelStride <= 0) return null
+
+    val buf = plane.buffer
+    val remaining = buf.remaining()
+    val yBytes = ByteArray(width * height)
+    if (pixelStride == 1 && rowStride == width && remaining >= yBytes.size) {
+        buf.get(yBytes, 0, yBytes.size)
+    } else {
+        val raw = ByteArray(remaining)
+        buf.get(raw)
+        for (row in 0 until height) {
+            val rowStart = row * rowStride
+            if (rowStart >= raw.size) return null
+            if (pixelStride == 1) {
+                if (raw.size - rowStart < width) return null
+                System.arraycopy(raw, rowStart, yBytes, row * width, width)
+            } else {
+                val lastOffset = rowStart + (width - 1) * pixelStride
+                if (lastOffset >= raw.size) return null
+                val dstRow = row * width
+                for (col in 0 until width) {
+                    yBytes[dstRow + col] = raw[rowStart + col * pixelStride]
+                }
+            }
+        }
+    }
     return try {
         val source = PlanarYUVLuminanceSource(
-            bytes,
-            plane.rowStride,
+            yBytes,
+            width,
             height,
             0,
             0,

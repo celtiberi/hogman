@@ -27,6 +27,6 @@ The debug APK is written to `mobile/android/app/build/outputs/apk/debug/app-debu
 ## Security & Networking Notes
 
 - **Split-tunnel `/32` routes only:** `HogmanVpnService` routes only active `tag:infra` and `tag:server` peer `/32` IPv4 addresses plus `100.100.100.100/32`. Regular internet traffic never enters the VPN.
-- **Non-cloneable device keys:** The 32-byte state DEK is wrapped by a non-exportable Android Keystore AES-256-GCM key and stored under `noBackupFilesDir`. Cloud backups and device-to-device transfers are explicitly excluded in `AndroidManifest.xml`, `data_extraction_rules.xml`, and `backup_rules.xml`.
+- **Non-cloneable device keys:** The 32-byte state DEK is wrapped by a non-exportable Android Keystore AES-256-GCM key with versioned AAD binding and stored under `noBackupFilesDir`. Cloud backups and device-to-device transfers are explicitly excluded in `AndroidManifest.xml`, `data_extraction_rules.xml`, and `backup_rules.xml`.
 - **Android Private DNS:** Pinning Android Private DNS to a specific DoT hostname bypasses `VpnService` DNS; the app detects strict Private DNS and warns the user to use Automatic or Off while connected.
-- **No custom URL scheme:** Join links (`#t=` / `#k=`) are entered via in-app QR scan (CameraX + ZXing, no Play Services) or the explicit Paste button.
+- **No custom URL scheme:** Join links (`#i=`, `#d=`, `#c=`, bare `<pen>/<code>`, and legacy `#t=` / `#k=`) are entered via in-app QR scan (CameraX + ZXing, no Play Services) or the explicit Paste button.

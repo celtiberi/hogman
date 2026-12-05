@@ -181,6 +181,14 @@ func hogman_leave(
 	return C.CString(defaultCtrl.LeaveJSON(cStr(dataDir), key, cStr(zone), force != 0))
 }
 
+//export hogman_is_debug_build
+func hogman_is_debug_build() C.int {
+	if mobile.IsDebugBuild() {
+		return 1
+	}
+	return 0
+}
+
 //export hogman_free
 func hogman_free(ptr *C.char) {
 	if ptr != nil {

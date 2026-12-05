@@ -20,6 +20,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import network.hogman.mobile.R
@@ -51,7 +52,11 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
 
     private val underlyingLinks = ConcurrentHashMap<Network, LinkProperties>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var pollFuture: ScheduledFuture<*>? = null
+
+    @Volatile
+    private var defaultNetwork: Network? = null
 
     @Volatile
     private var activeZone: String? = null
@@ -68,16 +73,20 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
         when (intent?.action) {
             ACTION_CONNECT -> {
                 val zone = intent.getStringExtra(EXTRA_ZONE)?.trim().orEmpty()
-                if (zone.isEmpty()) {
+                if (!HogmanModels.isValidZone(zone)) {
+                    // Satisfy startForegroundService() contract before stopping so Android 12+
+                    // never throws ForegroundServiceDidNotStartInTimeException.
+                    startForegroundWithText("Stopping…")
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 startForegroundWithText("Connecting to $zone…")
-                worker.execute { connectInternal(zone) }
+                postWorker { connectInternal(zone) }
             }
 
             ACTION_DISCONNECT -> {
-                worker.execute { disconnectInternal(clearError = true) }
+                postWorker { disconnectInternal(clearError = true) }
             }
 
             else -> {
@@ -90,11 +99,19 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
     }
 
     override fun onRevoke() {
-        worker.execute {
+        postWorker {
             TunnelStateStore.setError("VPN permission was revoked by Android.")
             disconnectInternal(clearError = false)
         }
         super.onRevoke()
+    }
+
+    private fun postWorker(block: () -> Unit) {
+        if (worker.isShutdown) return
+        try {
+            worker.execute(block)
+        } catch (_: RejectedExecutionException) {
+        }
     }
 
     override fun onDestroy() {
@@ -231,7 +248,7 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
 
                     "removed", "error" -> {
                         // Fail-safe teardown: never leave Android pointed at a dead VPN DNS stub.
-                        worker.execute {
+                        postWorker {
                             val errMsg = st.error.ifBlank {
                                 if (st.state == "removed") {
                                     "This device was removed from the pen."
@@ -246,7 +263,7 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
 
                     "disconnected" -> {
                         if (activeZone != null) {
-                            worker.execute { disconnectInternal(clearError = false) }
+                            postWorker { disconnectInternal(clearError = false) }
                         }
                     }
                 }
@@ -288,6 +305,42 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
                 pushUnderlyingNetworkUpdate(linkChanged = true)
             }
         }
+        val defaultCb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = cm.getNetworkCapabilities(network) ?: return
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+                defaultNetwork = network
+                cm.getLinkProperties(network)?.let { underlyingLinks[network] = it }
+                pushUnderlyingNetworkUpdate(linkChanged = true)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+                defaultNetwork = network
+                cm.getLinkProperties(network)?.let { underlyingLinks[network] = it }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val caps = cm.getNetworkCapabilities(network) ?: return
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+                defaultNetwork = network
+                underlyingLinks[network] = linkProperties
+                pushUnderlyingNetworkUpdate(linkChanged = false)
+            }
+
+            override fun onLost(network: Network) {
+                if (defaultNetwork == network) {
+                    defaultNetwork = null
+                    pushUnderlyingNetworkUpdate(linkChanged = true)
+                }
+            }
+        }
+        defaultNetworkCallback = defaultCb
+        try {
+            cm.registerDefaultNetworkCallback(defaultCb)
+        } catch (_: Throwable) {
+        }
+
         networkCallback = cb
         try {
             cm.registerNetworkCallback(request, cb)
@@ -296,19 +349,41 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
     }
 
     private fun unregisterNetworkMonitor() {
-        val cb = networkCallback ?: return
-        networkCallback = null
         val cm = getSystemService(ConnectivityManager::class.java)
-        try {
-            cm?.unregisterNetworkCallback(cb)
-        } catch (_: Throwable) {
+        val cb = networkCallback
+        networkCallback = null
+        if (cb != null) {
+            try {
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Throwable) {
+            }
         }
+        val dcb = defaultNetworkCallback
+        defaultNetworkCallback = null
+        if (dcb != null) {
+            try {
+                cm?.unregisterNetworkCallback(dcb)
+            } catch (_: Throwable) {
+            }
+        }
+        defaultNetwork = null
         underlyingLinks.clear()
     }
 
     @Suppress("DEPRECATION")
     private fun seedUnderlyingLinks(cm: ConnectivityManager) {
         underlyingLinks.clear()
+        defaultNetwork = null
+        cm.activeNetwork?.let { active ->
+            val caps = cm.getNetworkCapabilities(active)
+            if (caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                defaultNetwork = active
+                cm.getLinkProperties(active)?.let { underlyingLinks[active] = it }
+            }
+        }
         for (net in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(net) ?: continue
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
@@ -344,11 +419,24 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
     }
 
     private fun selectBestUnderlyingLink(cm: ConnectivityManager?): LinkProperties? {
+        defaultNetwork?.let { net ->
+            val caps = cm?.getNetworkCapabilities(net)
+            val lp = underlyingLinks[net] ?: cm?.getLinkProperties(net)
+            if (lp != null &&
+                (caps == null || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) &&
+                lp.dnsServers.isNotEmpty()
+            ) {
+                return lp
+            }
+        }
         if (underlyingLinks.isEmpty()) return null
         var best: LinkProperties? = null
         var bestScore = -1
         for ((net, lp) in underlyingLinks.entries) {
             val caps = cm?.getNetworkCapabilities(net)
+            if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                continue
+            }
             var score = 0
             if (caps != null) {
                 if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 10
@@ -449,9 +537,14 @@ class HogmanVpnService : VpnService(), TunnelCallbackTarget {
         private const val SPLIT_DNS_STUB_IP = "100.100.100.100"
 
         fun connect(context: Context, zone: String) {
+            val trimmed = zone.trim()
+            if (!HogmanModels.isValidZone(trimmed)) {
+                TunnelStateStore.setError("Invalid pen name.")
+                return
+            }
             val intent = Intent(context, HogmanVpnService::class.java).apply {
                 action = ACTION_CONNECT
-                putExtra(EXTRA_ZONE, zone)
+                putExtra(EXTRA_ZONE, trimmed)
             }
             context.startForegroundService(intent)
         }

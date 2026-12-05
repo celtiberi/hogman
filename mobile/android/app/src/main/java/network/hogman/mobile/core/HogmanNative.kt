@@ -1,5 +1,7 @@
 package network.hogman.mobile.core
 
+import network.hogman.mobile.BuildConfig
+
 interface TunnelCallbackTarget {
     fun protectFd(fd: Int): Int
     fun onTunnelReconfig(reconfigUtf8: ByteArray): Int
@@ -9,37 +11,43 @@ object HogmanNative {
     init {
         System.loadLibrary("hogman")
         System.loadLibrary("hogman_jni")
+        if (!BuildConfig.DEBUG && nativeIsDebugBuild()) {
+            throw IllegalStateException("Refusing to run debug libhogman core in a release Android build")
+        }
     }
 
     @JvmStatic
-    private external fun nativeParseLink(rawLink: String): ByteArray?
+    private external fun nativeIsDebugBuild(): Boolean
+
+    @JvmStatic
+    private external fun nativeParseLink(rawLinkUtf8: ByteArray): ByteArray?
 
     @JvmStatic
     private external fun nativeJoin(
-        dataDir: String,
+        dataDirUtf8: ByteArray,
         stateKey: ByteArray,
-        rawLink: String,
-        handle: String,
-        deviceName: String,
-        controlCAPEM: String,
+        rawLinkUtf8: ByteArray,
+        handleUtf8: ByteArray,
+        deviceNameUtf8: ByteArray,
+        controlCAPEMUtf8: ByteArray,
     ): ByteArray?
 
     @JvmStatic
-    private external fun nativeListPens(dataDir: String): ByteArray?
+    private external fun nativeListPens(dataDirUtf8: ByteArray): ByteArray?
 
     @JvmStatic
     private external fun nativeStartTunnel(
-        dataDir: String,
+        dataDirUtf8: ByteArray,
         stateKey: ByteArray,
-        zone: String,
+        zoneUtf8: ByteArray,
         mtu: Int,
-        upstreamDNSJSON: String,
+        upstreamDNSJSONUtf8: ByteArray,
         callbackTarget: TunnelCallbackTarget,
     ): ByteArray?
 
     @JvmStatic
     private external fun nativeUpdateNetwork(
-        upstreamDNSJSON: String,
+        upstreamDNSJSONUtf8: ByteArray,
         linkChanged: Boolean,
     ): ByteArray?
 
@@ -51,11 +59,13 @@ object HogmanNative {
 
     @JvmStatic
     private external fun nativeLeave(
-        dataDir: String,
+        dataDirUtf8: ByteArray,
         stateKey: ByteArray,
-        zone: String,
+        zoneUtf8: ByteArray,
         force: Boolean,
     ): ByteArray?
+
+    private fun utf8(s: String): ByteArray = s.toByteArray(Charsets.UTF_8)
 
     private fun decodeUtf8(raw: ByteArray?): String =
         if (raw == null) {
@@ -65,7 +75,7 @@ object HogmanNative {
         }
 
     fun parseLink(rawLink: String): ApiResult<ParsedLink> =
-        HogmanModels.decodeParsedLink(decodeUtf8(nativeParseLink(rawLink)))
+        HogmanModels.decodeParsedLink(decodeUtf8(nativeParseLink(utf8(rawLink))))
 
     fun join(
         dataDir: String,
@@ -76,11 +86,20 @@ object HogmanNative {
         controlCAPEM: String = "",
     ): ApiResult<PenMeta> =
         HogmanModels.decodePenMeta(
-            decodeUtf8(nativeJoin(dataDir, stateKey, rawLink, handle, deviceName, controlCAPEM)),
+            decodeUtf8(
+                nativeJoin(
+                    utf8(dataDir),
+                    stateKey,
+                    utf8(rawLink),
+                    utf8(handle),
+                    utf8(deviceName),
+                    utf8(controlCAPEM),
+                ),
+            ),
         )
 
     fun listPens(dataDir: String): ApiResult<List<PenMeta>> =
-        HogmanModels.decodePenList(decodeUtf8(nativeListPens(dataDir)))
+        HogmanModels.decodePenList(decodeUtf8(nativeListPens(utf8(dataDir))))
 
     fun startTunnel(
         dataDir: String,
@@ -91,11 +110,20 @@ object HogmanNative {
         callbackTarget: TunnelCallbackTarget,
     ): ApiResult<TunnelStatus> =
         HogmanModels.decodeTunnelStatus(
-            decodeUtf8(nativeStartTunnel(dataDir, stateKey, zone, mtu, upstreamDNSJSON, callbackTarget)),
+            decodeUtf8(
+                nativeStartTunnel(
+                    utf8(dataDir),
+                    stateKey,
+                    utf8(zone),
+                    mtu,
+                    utf8(upstreamDNSJSON),
+                    callbackTarget,
+                ),
+            ),
         )
 
     fun updateNetwork(upstreamDNSJSON: String, linkChanged: Boolean): ApiResult<Unit> =
-        HogmanModels.decodeUnit(decodeUtf8(nativeUpdateNetwork(upstreamDNSJSON, linkChanged)))
+        HogmanModels.decodeUnit(decodeUtf8(nativeUpdateNetwork(utf8(upstreamDNSJSON), linkChanged)))
 
     fun status(): TunnelStatus =
         when (val res = HogmanModels.decodeTunnelStatus(decodeUtf8(nativeStatus()))) {
@@ -115,5 +143,5 @@ object HogmanNative {
         zone: String,
         force: Boolean,
     ): ApiResult<Unit> =
-        HogmanModels.decodeUnit(decodeUtf8(nativeLeave(dataDir, stateKey, zone, force)))
+        HogmanModels.decodeUnit(decodeUtf8(nativeLeave(utf8(dataDir), stateKey, utf8(zone), force)))
 }

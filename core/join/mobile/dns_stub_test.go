@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"tailscale.com/net/packet"
@@ -247,28 +249,238 @@ func TestSplitDNSStubHandleInboundPacketMatchesTXIDAndPeer(t *testing.T) {
 		return &p
 	}
 
+	// Build a genuine QR=1 response matching req.
+	var reqMsg dns.Msg
+	if err := reqMsg.Unpack(req); err != nil {
+		t.Fatal(err)
+	}
+	respMsg := new(dns.Msg)
+	respMsg.SetReply(&reqMsg)
+	respWire, err := respMsg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Wrong source IP must NOT match or consume the waiter.
-	if stub.HandleInboundPacket(parseRaw(netip.MustParseAddr("100.64.0.99"), port, req)) {
+	if stub.HandleInboundPacket(parseRaw(netip.MustParseAddr("100.64.0.99"), port, respWire)) {
 		t.Fatal("spoofed source IP must not match pending pen DNS waiter")
 	}
 
+	// QR=0 query packet must NOT match or consume the waiter.
+	if stub.HandleInboundPacket(parseRaw(penDNS, port, req)) {
+		t.Fatal("QR=0 query packet must not match pending pen DNS waiter")
+	}
+
 	// Wrong TXID must NOT match.
-	badTX := append([]byte(nil), req...)
+	badTX := append([]byte(nil), respWire...)
 	badTX[0] ^= 0xff
 	if stub.HandleInboundPacket(parseRaw(penDNS, port, badTX)) {
 		t.Fatal("mismatched TXID must not match pending pen DNS waiter")
 	}
 
-	// Matching penDNS + port + TXID is captured and delivered.
-	if !stub.HandleInboundPacket(parseRaw(penDNS, port, req)) {
+	// Matching penDNS + port + TXID + QR=1 is captured and delivered.
+	if !stub.HandleInboundPacket(parseRaw(penDNS, port, respWire)) {
 		t.Fatal("expected legitimate pen DNS reply to be captured")
 	}
 	select {
 	case got := <-ch:
-		if len(got) != len(req) {
-			t.Fatalf("captured payload len = %d, want %d", len(got), len(req))
+		if len(got) != len(respWire) {
+			t.Fatalf("captured payload len = %d, want %d", len(got), len(respWire))
 		}
 	default:
 		t.Fatal("expected captured DNS reply on channel")
+	}
+}
+
+func TestSplitDNSStubValidationReplyCheckAndMTUCap(t *testing.T) {
+	stub := NewSplitDNSStub("bobo.pens.example.com", nil)
+	defer stub.Close()
+	stub.SetMTU(1280)
+	stub.UpdatePen(netip.MustParseAddr("100.64.0.12"), netip.MustParseAddr("100.64.0.1"), map[netip.Addr]bool{
+		netip.MustParseAddr("100.64.0.1"): true,
+	}, true)
+	stub.UpdateUpstream([]netip.Addr{netip.MustParseAddr("1.1.1.1")})
+
+	// 1. Multi-question query (bypass attempt) must return FORMERR without forwarding.
+	multi := new(dns.Msg)
+	multi.Id = 0x1234
+	multi.Question = []dns.Question{
+		{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET},
+		{Name: "home.bobo.pens.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET},
+	}
+	multiWire, _ := multi.Pack()
+	outMulti, err := stub.ResolveWire(context.Background(), multiWire)
+	if err != nil {
+		t.Fatalf("ResolveWire(multi): %v", err)
+	}
+	var respMulti dns.Msg
+	_ = respMulti.Unpack(outMulti)
+	if respMulti.Rcode != dns.RcodeFormatError {
+		t.Fatalf("multi-question rcode = %d, want FORMERR", respMulti.Rcode)
+	}
+
+	// 2. Non-standard Opcode returns NOTIMP.
+	upd := new(dns.Msg)
+	upd.SetUpdate("example.com.")
+	updWire, _ := upd.Pack()
+	outUpd, err := stub.ResolveWire(context.Background(), updWire)
+	if err != nil {
+		t.Fatalf("ResolveWire(update): %v", err)
+	}
+	var respUpd dns.Msg
+	_ = respUpd.Unpack(outUpd)
+	if respUpd.Rcode != dns.RcodeNotImplemented {
+		t.Fatalf("non-Query opcode rcode = %d, want NOTIMP", respUpd.Rcode)
+	}
+
+	// 3. QR=1 response packet is rejected without echoing.
+	qr1 := new(dns.Msg)
+	qr1.SetQuestion("example.com.", dns.TypeA)
+	qr1.Response = true
+	qr1Wire, _ := qr1.Pack()
+	if _, err := stub.ResolveWire(context.Background(), qr1Wire); err == nil {
+		t.Fatal("expected QR=1 input to be dropped with error")
+	}
+
+	// 4. Spoofed upstream reply with mismatched TXID fails closed with SERVFAIL.
+	stub.forwardUpstream = func(_ context.Context, raw []byte, _ []netip.Addr) ([]byte, error) {
+		var req dns.Msg
+		_ = req.Unpack(raw)
+		spoof := new(dns.Msg)
+		spoof.SetReply(&req)
+		spoof.Id ^= 0x00ff
+		return spoof.Pack()
+	}
+	outSpoof, err := stub.ResolveWire(context.Background(), packQuery(t, "example.com", dns.TypeA))
+	if err != nil {
+		t.Fatalf("ResolveWire(spoofed upstream): %v", err)
+	}
+	var respSpoof dns.Msg
+	_ = respSpoof.Unpack(outSpoof)
+	if respSpoof.Rcode != dns.RcodeServerFailure {
+		t.Fatalf("spoofed upstream TXID rcode = %d, want SERVFAIL", respSpoof.Rcode)
+	}
+
+	// 5. Oversized upstream response (> MTU-28) is truncated cleanly with TC=1.
+	stub.forwardUpstream = func(_ context.Context, raw []byte, _ []netip.Addr) ([]byte, error) {
+		var req dns.Msg
+		_ = req.Unpack(raw)
+		big := new(dns.Msg)
+		big.SetReply(&req)
+		for i := 0; i < 20; i++ {
+			big.Answer = append(big.Answer, &dns.TXT{
+				Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
+				Txt: []string{strings.Repeat("x", 100)},
+			})
+		}
+		return big.Pack()
+	}
+	ednsReq := new(dns.Msg)
+	ednsReq.SetQuestion("example.com.", dns.TypeTXT)
+	ednsReq.SetEdns0(4096, false)
+	ednsWire, _ := ednsReq.Pack()
+	outBig, err := stub.ResolveWire(context.Background(), ednsWire)
+	if err != nil {
+		t.Fatalf("ResolveWire(oversized): %v", err)
+	}
+	if len(outBig) > 1280-ipv4UDPHeaderBytes {
+		t.Fatalf("oversized response len = %d, want <= %d", len(outBig), 1280-ipv4UDPHeaderBytes)
+	}
+	var respBig dns.Msg
+	if err := respBig.Unpack(outBig); err != nil {
+		t.Fatalf("Unpack truncated response: %v", err)
+	}
+	if !respBig.Truncated {
+		t.Fatal("expected TC=1 on MTU-capped DNS response")
+	}
+
+	// 6. Close() returns cleanly even after repeated calls.
+	stub.Close()
+	stub.Close()
+
+	// 7. validDNSReply requires the question section even on NOERROR.
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	emptyQ := new(dns.Msg)
+	emptyQ.Id = q.Id
+	emptyQ.Response = true
+	emptyQ.Rcode = dns.RcodeSuccess
+	if validDNSReply(q, emptyQ) {
+		t.Fatal("validDNSReply accepted NOERROR reply with zero questions")
+	}
+}
+
+func TestExchangeUDPIgnoresSpoofedReplyAndRespectsContextCancel(t *testing.T) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	target := netip.MustParseAddrPort(pc.LocalAddr().String())
+	req := new(dns.Msg)
+	req.SetQuestion("example.com.", dns.TypeA)
+	raw, err := req.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Server sends a spoofed wrong-TXID reply first, then the valid reply.
+	go func() {
+		buf := make([]byte, 2048)
+		n, addr, rerr := pc.ReadFrom(buf)
+		if rerr != nil {
+			return
+		}
+		var q dns.Msg
+		if q.Unpack(buf[:n]) != nil {
+			return
+		}
+		bad := new(dns.Msg)
+		bad.SetReply(&q)
+		bad.Id ^= 0x00ff
+		if b, perr := bad.Pack(); perr == nil {
+			_, _ = pc.WriteTo(b, addr)
+		}
+		good := new(dns.Msg)
+		good.SetReply(&q)
+		good.Answer = []dns.RR{
+			&dns.A{Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("93.184.216.34")},
+		}
+		if g, perr := good.Pack(); perr == nil {
+			_, _ = pc.WriteTo(g, addr)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	reply, err := exchangeDNS(ctx, &net.Dialer{Timeout: time.Second}, target, req, raw, 1252)
+	if err != nil {
+		t.Fatalf("exchangeDNS failed after stray spoofed packet: %v", err)
+	}
+	var parsed dns.Msg
+	if err := parsed.Unpack(reply); err != nil || len(parsed.Answer) != 1 {
+		t.Fatalf("unexpected reply after skipping spoofed packet: err=%v answers=%d", err, len(parsed.Answer))
+	}
+
+	// 2. Context cancellation wakes a silent UDP server immediately (well before deadline).
+	silentPC, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentPC.Close()
+	silentTarget := netip.MustParseAddrPort(silentPC.LocalAddr().String())
+
+	cancelCtx, cancelNow := context.WithTimeout(context.Background(), 5*time.Second)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancelNow()
+	}()
+	start := time.Now()
+	if _, _, err := exchangeUDP(cancelCtx, &net.Dialer{Timeout: 5 * time.Second}, silentTarget, req, raw); err == nil {
+		t.Fatal("expected error when context cancelled during silent UDP read")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("exchangeUDP ignored context cancellation (took %v)", elapsed)
 	}
 }

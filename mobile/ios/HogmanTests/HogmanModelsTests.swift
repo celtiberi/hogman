@@ -124,7 +124,21 @@ final class HogmanModelsTests: XCTestCase {
         XCTAssertEqual(parsed.kind, "invite")
         XCTAssertFalse(parsed.forShare)
 
+        let shortInvite = try HogmanCoreBridge.parseLink("https://bobo.gate.example.com/join#i=2345-6789-abcd")
+        XCTAssertEqual(shortInvite.kind, "invite")
+
+        let shortDevice = try HogmanCoreBridge.parseLink("https://bobo.gate.example.com/join#d=2345-6789-abcd")
+        XCTAssertEqual(shortDevice.kind, "device")
+
+        let penCode = try HogmanCoreBridge.parseLink("https://bobo.gate.example.com/join#c=2345-6789-abcd")
+        XCTAssertEqual(penCode.kind, "pen_code")
+
+        let bareCode = try HogmanCoreBridge.parseLink("bobo.gate.example.com/2345-6789-abcd")
+        XCTAssertEqual(bareCode.host, "bobo.gate.example.com")
+        XCTAssertEqual(bareCode.kind, "code")
+
         XCTAssertThrowsError(try HogmanCoreBridge.parseLink("https://bobo.gate.example.com/join#k=key&for=share"))
+        XCTAssertThrowsError(try HogmanCoreBridge.parseLink("https://bobo.gate.example.com/join#s=2345-6789-abcd"))
         XCTAssertThrowsError(try HogmanCoreBridge.parseLink("hogman://join#t=exampletoken"))
 
         let tmpDir = FileManager.default.temporaryDirectory
@@ -134,5 +148,18 @@ final class HogmanModelsTests: XCTestCase {
 
         let pens = try HogmanCoreBridge.listPens(dataDir: tmpDir.path)
         XCTAssertTrue(pens.isEmpty)
+        XCTAssertFalse(HogmanCoreBridge.isDebugCoreBuild())
+    }
+
+    func testApiEnvelopeDecodesHandleRequiredErrorCode() throws {
+        let json = #"{"ok":false,"error":"choose a handle to join this pen","error_code":"handle_required"}"#
+        let env = try JSONDecoder().decode(ApiEnvelope<PenMeta>.self, from: Data(json.utf8))
+        XCTAssertFalse(env.ok)
+        XCTAssertEqual(env.errorCode, "handle_required")
+        XCTAssertEqual(env.error, "choose a handle to join this pen")
+        XCTAssertEqual(
+            HogmanError.handleRequired("choose a handle").localizedDescription,
+            "choose a handle"
+        )
     }
 }

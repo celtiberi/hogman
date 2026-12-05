@@ -32,6 +32,12 @@ type darwinUnmonitoredTUN struct {
 
 var _ tun.Device = (*darwinUnmonitoredTUN)(nil)
 
+func closeRawFD(fd int) {
+	if fd >= 0 {
+		_ = unix.Close(fd)
+	}
+}
+
 func openTUNFromFD(fd, mtu int) (tun.Device, error) {
 	if fd < 0 {
 		return nil, fmt.Errorf("invalid TUN fd %d", fd)

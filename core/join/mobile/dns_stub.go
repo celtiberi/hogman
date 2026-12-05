@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -23,11 +24,14 @@ import (
 var SplitDNSStubIP = netip.MustParseAddr("100.100.100.100")
 
 const (
-	dnsQueryTimeout     = 3 * time.Second
-	maxDNSWireBytes     = 4096
-	maxConcurrentDNSOps = 64
-	ephemeralPortMin    = 50000
-	ephemeralPortSpan   = 10000
+	dnsQueryTimeout       = 3 * time.Second
+	dnsPerUpstreamTimeout = 1200 * time.Millisecond
+	maxDNSWireBytes       = 4096
+	ipv4UDPHeaderBytes    = 28
+	minDNSUDPBytes        = 512
+	maxConcurrentDNSOps   = 64
+	ephemeralPortMin      = 50000
+	ephemeralPortSpan     = 10000
 )
 
 type penPendingQuery struct {
@@ -55,13 +59,17 @@ type SplitDNSStub struct {
 	peers           map[netip.Addr]bool
 	routesConfirmed bool
 	upstream        []netip.Addr
+	mtu             int
 	tun             *tstun.Wrapper
 	protect         func(fd int) error
 	sem             chan struct{}
+	ctx             context.Context
+	cancel          context.CancelFunc
+	closed          bool
+	wg              sync.WaitGroup
 
 	pendingMu sync.Mutex
 	pending   map[uint16]penPendingQuery
-	nextPort  uint16
 
 	// Optional hooks for deterministic unit testing.
 	forwardPen      func(ctx context.Context, raw []byte, server netip.Addr) ([]byte, error)
@@ -69,17 +77,55 @@ type SplitDNSStub struct {
 }
 
 func NewSplitDNSStub(zone string, protect func(fd int) error) *SplitDNSStub {
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &SplitDNSStub{
-		zone:     strings.ToLower(strings.TrimSuffix(strings.TrimSpace(zone), ".")),
-		peers:    make(map[netip.Addr]bool),
-		protect:  protect,
-		sem:      make(chan struct{}, maxConcurrentDNSOps),
-		pending:  make(map[uint16]penPendingQuery),
-		nextPort: ephemeralPortMin,
+		zone:    strings.ToLower(strings.TrimSuffix(strings.TrimSpace(zone), ".")),
+		peers:   make(map[netip.Addr]bool),
+		mtu:     DefaultTunnelMTU,
+		protect: protect,
+		sem:     make(chan struct{}, maxConcurrentDNSOps),
+		ctx:     ctx,
+		cancel:  cancel,
+		pending: make(map[uint16]penPendingQuery),
 	}
 	s.forwardPen = s.defaultForwardPen
 	s.forwardUpstream = s.defaultForwardUpstream
 	return s
+}
+
+// SetMTU configures the TUN MTU used to cap injected IPv4 UDP DNS responses
+// so replies never exceed a single unfragmented TUN packet.
+func (s *SplitDNSStub) SetMTU(mtu int) {
+	if mtu < MinTunnelMTU || mtu > MaxTunnelMTU {
+		mtu = DefaultTunnelMTU
+	}
+	s.mu.Lock()
+	s.mtu = mtu
+	s.mu.Unlock()
+}
+
+// Close cancels all in-flight DNS queries and waits for HandlePacket workers
+// to exit before the tunnel engine or platform protect callback is torn down.
+func (s *SplitDNSStub) Close() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		s.cancel()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+func (s *SplitDNSStub) maxUDPPayloadLocked() int {
+	mtu := s.mtu
+	if mtu < MinTunnelMTU || mtu > MaxTunnelMTU {
+		mtu = DefaultTunnelMTU
+	}
+	limit := mtu - ipv4UDPHeaderBytes
+	if limit < minDNSUDPBytes {
+		return minDNSUDPBytes
+	}
+	return limit
 }
 
 // AttachTunnel wires the DNS stub directly into tstun's outbound and inbound
@@ -192,18 +238,29 @@ func (s *SplitDNSStub) HandlePacket(p *packet.Parsed, t *tstun.Wrapper) bool {
 	src := p.Src
 	dst := p.Dst
 
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return true
+	}
+	parentCtx := s.ctx
+	s.wg.Add(1)
+	s.mu.RUnlock()
+
 	select {
 	case s.sem <- struct{}{}:
 	default:
+		s.wg.Done()
 		// Bound concurrency under floods; drop cleanly so the caller retries.
 		return true
 	}
 	go func() {
+		defer s.wg.Done()
 		defer func() { <-s.sem }()
-		ctx, cancel := context.WithTimeout(context.Background(), dnsQueryTimeout)
+		ctx, cancel := context.WithTimeout(parentCtx, dnsQueryTimeout)
 		defer cancel()
 		respWire, err := s.ResolveWire(ctx, reqWire)
-		if err != nil || len(respWire) == 0 {
+		if err != nil || len(respWire) == 0 || parentCtx.Err() != nil {
 			return
 		}
 		hdr := packet.UDP4Header{
@@ -227,7 +284,8 @@ func (s *SplitDNSStub) HandleInboundPacket(p *packet.Parsed) bool {
 		return false
 	}
 	payload := p.Payload()
-	if len(payload) < 2 {
+	// Require full 12-byte DNS header with QR=1 (response bit set).
+	if len(payload) < 12 || (payload[2]&0x80) == 0 {
 		return false
 	}
 	s.mu.RLock()
@@ -261,8 +319,9 @@ func (s *SplitDNSStub) HandleInboundPacket(p *packet.Parsed) bool {
 	return true
 }
 
-// ResolveWire resolves a single DNS wire message, enforcing split-DNS routing
-// and strict A-only live-peer allowlisting for pen names.
+// ResolveWire resolves a single DNS wire message, enforcing split-DNS routing,
+// strict single-question standard-query validation, reply verification, MTU-safe
+// UDP sizing, and strict A-only live-peer allowlisting for pen names.
 func (s *SplitDNSStub) ResolveWire(ctx context.Context, raw []byte) ([]byte, error) {
 	if len(raw) == 0 || len(raw) > maxDNSWireBytes {
 		return nil, errors.New("invalid DNS wire message size")
@@ -271,7 +330,14 @@ func (s *SplitDNSStub) ResolveWire(ctx context.Context, raw []byte) ([]byte, err
 	if err := req.Unpack(raw); err != nil {
 		return nil, err
 	}
-	if len(req.Question) == 0 {
+	// Never process or reflect DNS responses (QR=1).
+	if req.Response {
+		return nil, errors.New("ignoring DNS response packet")
+	}
+	if req.Opcode != dns.OpcodeQuery {
+		return packRcode(&req, dns.RcodeNotImplemented)
+	}
+	if len(req.Question) != 1 {
 		return packRcode(&req, dns.RcodeFormatError)
 	}
 	q := req.Question[0]
@@ -283,17 +349,108 @@ func (s *SplitDNSStub) ResolveWire(ctx context.Context, raw []byte) ([]byte, err
 	peers := s.peers
 	routesConfirmed := s.routesConfirmed
 	upstream := s.upstream
+	maxUDP := s.maxUDPPayloadLocked()
 	s.mu.RUnlock()
 
+	maxRespBytes := clientMaxUDPSize(&req, maxUDP)
+
 	if hostInPenDNS(q.Name, zone, loginHost) {
-		return s.resolvePenQuery(ctx, &req, raw, penDNS, peers, routesConfirmed)
+		out, err := s.resolvePenQuery(ctx, &req, raw, penDNS, peers, routesConfirmed)
+		if err != nil {
+			return nil, err
+		}
+		return fitUDPResponse(&req, out, maxRespBytes)
 	}
 	// Non-pen query: forward directly to upstream without logging, counting,
-	// or caching.
+	// or caching. Clamp outbound EDNS0 UDP size so upstream stays within TUN MTU.
 	if len(upstream) == 0 {
 		return packRcode(&req, dns.RcodeServerFailure)
 	}
-	return s.forwardUpstream(ctx, raw, upstream)
+	outRaw := clampQueryEDNS0(&req, raw, maxUDP)
+	replyWire, err := s.forwardUpstream(ctx, outRaw, upstream)
+	if err != nil {
+		return packRcode(&req, dns.RcodeServerFailure)
+	}
+	var resp dns.Msg
+	if err := resp.Unpack(replyWire); err != nil || !validDNSReply(&req, &resp) {
+		return packRcode(&req, dns.RcodeServerFailure)
+	}
+	return fitUDPResponse(&req, replyWire, maxRespBytes)
+}
+
+func validDNSReply(req, resp *dns.Msg) bool {
+	if req == nil || resp == nil || !resp.Response || resp.Id != req.Id {
+		return false
+	}
+	if len(req.Question) != 1 || len(resp.Question) != 1 {
+		return false
+	}
+	rq := req.Question[0]
+	aq := resp.Question[0]
+	return strings.EqualFold(dns.Fqdn(aq.Name), dns.Fqdn(rq.Name)) &&
+		aq.Qtype == rq.Qtype && aq.Qclass == rq.Qclass
+}
+
+func clientMaxUDPSize(req *dns.Msg, maxUDP int) int {
+	limit := minDNSUDPBytes
+	if opt := req.IsEdns0(); opt != nil {
+		if sz := int(opt.UDPSize()); sz > limit {
+			limit = sz
+		}
+	}
+	if limit > maxUDP {
+		return maxUDP
+	}
+	return limit
+}
+
+func clampQueryEDNS0(req *dns.Msg, raw []byte, maxUDP int) []byte {
+	opt := req.IsEdns0()
+	if opt == nil || int(opt.UDPSize()) <= maxUDP {
+		return raw
+	}
+	cp := req.Copy()
+	if cpOpt := cp.IsEdns0(); cpOpt != nil {
+		cpOpt.SetUDPSize(uint16(maxUDP))
+	}
+	if packed, err := cp.Pack(); err == nil {
+		return packed
+	}
+	return raw
+}
+
+// fitUDPResponse ensures a DNS response injected into the TUN never exceeds
+// maxBytes (MTU - IPv4/UDP header), truncating cleanly with TC=1 instead of
+// letting the kernel silently drop an oversized UDP datagram.
+func fitUDPResponse(req *dns.Msg, wire []byte, maxBytes int) ([]byte, error) {
+	if len(wire) <= maxBytes {
+		return wire, nil
+	}
+	var resp dns.Msg
+	if err := resp.Unpack(wire); err != nil {
+		return packRcode(req, dns.RcodeServerFailure)
+	}
+	resp.Truncated = true
+	resp.Extra = nil
+	if packed, err := resp.Pack(); err == nil && len(packed) <= maxBytes {
+		return packed, nil
+	}
+	resp.Ns = nil
+	if packed, err := resp.Pack(); err == nil && len(packed) <= maxBytes {
+		return packed, nil
+	}
+	for len(resp.Answer) > 0 {
+		resp.Answer = resp.Answer[:len(resp.Answer)-1]
+		if packed, err := resp.Pack(); err == nil && len(packed) <= maxBytes {
+			return packed, nil
+		}
+	}
+	trunc := new(dns.Msg)
+	trunc.SetReply(req)
+	trunc.Rcode = resp.Rcode
+	trunc.RecursionAvailable = resp.RecursionAvailable
+	trunc.Truncated = true
+	return trunc.Pack()
 }
 
 func (s *SplitDNSStub) resolvePenQuery(ctx context.Context, req *dns.Msg, raw []byte, penDNS netip.Addr, peers map[netip.Addr]bool, routesConfirmed bool) ([]byte, error) {
@@ -313,7 +470,7 @@ func (s *SplitDNSStub) resolvePenQuery(ctx context.Context, req *dns.Msg, raw []
 		return packRcode(req, dns.RcodeServerFailure)
 	}
 	var resp dns.Msg
-	if err := resp.Unpack(replyWire); err != nil {
+	if err := resp.Unpack(replyWire); err != nil || !validDNSReply(req, &resp) {
 		return packRcode(req, dns.RcodeServerFailure)
 	}
 	resp.Answer = filterPenAOnly(resp.Answer, q.Name, peers)
@@ -360,12 +517,15 @@ func packRcode(req *dns.Msg, rcode int) ([]byte, error) {
 }
 
 func (s *SplitDNSStub) allocPendingPort(txid uint16, server netip.Addr) (uint16, chan []byte, error) {
+	var rb [2]byte
+	_, _ = rand.Read(rb[:])
+	start := int(binary.BigEndian.Uint16(rb[:])) % ephemeralPortSpan
+
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	for i := 0; i < ephemeralPortSpan; i++ {
-		port := ephemeralPortMin + uint16((int(s.nextPort-ephemeralPortMin)+i)%ephemeralPortSpan)
+		port := ephemeralPortMin + uint16((start+i)%ephemeralPortSpan)
 		if _, busy := s.pending[port]; !busy {
-			s.nextPort = ephemeralPortMin + uint16((int(port-ephemeralPortMin)+1)%ephemeralPortSpan)
 			ch := make(chan []byte, 1)
 			s.pending[port] = penPendingQuery{txid: txid, server: server, ch: ch}
 			return port, ch, nil
@@ -425,10 +585,33 @@ func (s *SplitDNSStub) defaultForwardPen(ctx context.Context, raw []byte, server
 }
 
 func (s *SplitDNSStub) defaultForwardUpstream(ctx context.Context, raw []byte, servers []netip.Addr) ([]byte, error) {
+	var req dns.Msg
+	if err := req.Unpack(raw); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	maxUDP := s.maxUDPPayloadLocked()
+	s.mu.RUnlock()
+	maxRespBytes := clientMaxUDPSize(&req, maxUDP)
+
 	d := newProtectedDialer(s.protect)
 	var lastErr error
-	for _, srv := range servers {
-		resp, err := exchangeDNS(ctx, d, netip.AddrPortFrom(srv, 53), raw)
+	for i, srv := range servers {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			break
+		}
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		// Bound each upstream attempt when multiple resolvers are configured so
+		// one unreachable primary never starves secondary resolvers.
+		if len(servers) > 1 && i+1 < len(servers) {
+			attemptCtx, cancel = context.WithTimeout(ctx, dnsPerUpstreamTimeout)
+		}
+		resp, err := exchangeDNS(attemptCtx, d, netip.AddrPortFrom(srv, 53), &req, raw, maxRespBytes)
+		if cancel != nil {
+			cancel()
+		}
 		if err == nil {
 			return resp, nil
 		}
@@ -440,38 +623,61 @@ func (s *SplitDNSStub) defaultForwardUpstream(ctx context.Context, raw []byte, s
 	return nil, lastErr
 }
 
-func exchangeDNS(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, raw []byte) ([]byte, error) {
-	reply, err := exchangeUDP(ctx, dialer, target, raw)
+func exchangeDNS(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, req *dns.Msg, raw []byte, maxRespBytes int) ([]byte, error) {
+	reply, parsed, err := exchangeUDP(ctx, dialer, target, req, raw)
 	if err != nil {
 		return nil, err
 	}
-	// If the UDP response is truncated (TC bit = byte 2 bit 1), retry over TCP.
-	if len(reply) >= 12 && (reply[2]&0x02) != 0 {
+	// If the UDP response is truncated (TC=1), retry over TCP only when the
+	// TCP response can fit within the TUN's UDP payload budget; otherwise keep
+	// the valid truncated UDP reply so the client sees TC=1 cleanly.
+	if parsed.Truncated && maxRespBytes > minDNSUDPBytes {
 		if tcpReply, terr := exchangeTCP(ctx, dialer, target, raw); terr == nil {
-			return tcpReply, nil
+			var tcpParsed dns.Msg
+			if tcpParsed.Unpack(tcpReply) == nil && validDNSReply(req, &tcpParsed) && len(tcpReply) <= maxRespBytes {
+				return tcpReply, nil
+			}
 		}
 	}
 	return reply, nil
 }
 
-func exchangeUDP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, raw []byte) ([]byte, error) {
+func exchangeUDP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, req *dns.Msg, raw []byte) ([]byte, *dns.Msg, error) {
 	conn, err := dialer.DialContext(ctx, "udp", target.String())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer conn.Close()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
 	if _, err := conn.Write(raw); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	buf := make([]byte, maxDNSWireBytes)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return nil, err
+	// Keep reading until a valid reply matching TXID + QR=1 + Question arrives
+	// or the deadline/context expires, so a single stray/spoofed datagram
+	// cannot abort the lookup with SERVFAIL.
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			return nil, nil, err
+		}
+		var parsed dns.Msg
+		if parsed.Unpack(buf[:n]) == nil && validDNSReply(req, &parsed) {
+			out := make([]byte, n)
+			copy(out, buf[:n])
+			return out, &parsed, nil
+		}
 	}
-	return buf[:n], nil
 }
 
 func exchangeTCP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort, raw []byte) ([]byte, error) {
@@ -486,6 +692,10 @@ func exchangeTCP(ctx context.Context, dialer *net.Dialer, target netip.AddrPort,
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
 	framed := make([]byte, 2+len(raw))
 	binary.BigEndian.PutUint16(framed[:2], uint16(len(raw)))
 	copy(framed[2:], raw)
