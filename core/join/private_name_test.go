@@ -14,6 +14,7 @@ import (
 	"github.com/celtiberi/hogman/core/join/internal/share"
 	"github.com/celtiberi/hogman/core/join/internal/state"
 	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func TestCLIPrivateNameShareParsing(t *testing.T) {
@@ -226,7 +227,10 @@ func TestAllSharesInSkipsPendingDirsAndStateDirRejectsMismatch(t *testing.T) {
 	if err := (&state.ShareConfig{Name: "blog", PrivateName: false, Zone: zone}).Save(namedDir); err != nil {
 		t.Fatal(err)
 	}
-	err := share.Start("", "3000", "", share.StartOptions{PrivateName: true, StateDir: namedDir}, ui.Default(), ensureCanonicalBinary)
+	ensureBin := func(configBase string) (string, error) {
+		return updater.EnsureCanonicalBinary(configBase, version, ui.Default().Note)
+	}
+	err := share.Start("", "3000", "", share.StartOptions{PrivateName: true, StateDir: namedDir}, ui.Default(), ensureBin)
 	if err == nil || !strings.Contains(err.Error(), "not --private-name") {
 		t.Fatalf("expected mismatch error for non-private state-dir, got: %v", err)
 	}

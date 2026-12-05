@@ -505,11 +505,8 @@ func UndoFresh(hc *http.Client, node io.Closer, dir string, c *state.ShareConfig
 	return nameOK && devOK
 }
 
-// GiveBackDevice removes the share's own device from the pen.
-func GiveBackDevice(ctx context.Context, hc *http.Client, c *state.ShareConfig) error {
-	return GiveBackDeviceWith(ctx, hc, c, 0, nil)
-}
-
+// GiveBackDeviceWith removes the share's own device from the pen, optionally
+// using a pre-fetched deviceID and NeedsLogin control-plane fallback probe.
 func GiveBackDeviceWith(ctx context.Context, hc *http.Client, c *state.ShareConfig, deviceID int64, checkNeedsLogin func(context.Context) bool) error {
 	res := penapi.DeleteSelfDevice(ctx, hc, c.Zone, deviceID, checkNeedsLogin)
 	switch res.Outcome {

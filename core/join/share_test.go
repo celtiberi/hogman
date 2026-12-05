@@ -21,6 +21,7 @@ import (
 	"github.com/celtiberi/hogman/core/join/internal/share"
 	"github.com/celtiberi/hogman/core/join/internal/state"
 	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func TestShareTarget(t *testing.T) {
@@ -525,7 +526,10 @@ func TestShareForegroundFlagAndConflict(t *testing.T) {
 	if rc != 0 || !gotO.foreground || gotO.background {
 		t.Fatalf("share --foreground: rc=%d o=%+v", rc, gotO)
 	}
-	err := share.Start("blog", "3000", "", share.StartOptions{Background: true, Foreground: true}, ui.Default(), ensureCanonicalBinary)
+	ensureBin := func(configBase string) (string, error) {
+		return updater.EnsureCanonicalBinary(configBase, version, ui.Default().Note)
+	}
+	err := share.Start("blog", "3000", "", share.StartOptions{Background: true, Foreground: true}, ui.Default(), ensureBin)
 	if err == nil || !strings.Contains(err.Error(), "cannot combine --background and --foreground") {
 		t.Fatalf("expected conflict error, got %v", err)
 	}

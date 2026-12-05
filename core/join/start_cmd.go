@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/celtiberi/hogman/core/join/internal/fsutil"
-	"github.com/celtiberi/hogman/core/join/internal/link"
 	"github.com/celtiberi/hogman/core/join/internal/penapi"
 	"github.com/celtiberi/hogman/core/join/internal/platform"
 	"github.com/celtiberi/hogman/core/join/internal/state"
@@ -64,32 +63,6 @@ func (r *startRunner) cfgBase() string {
 	return state.ConfigBase()
 }
 
-func matchStartTargets(pens []updater.PenTarget, key string) []updater.PenTarget {
-	var out []updater.PenTarget
-	for _, p := range pens {
-		host := ""
-		if p.Cfg != nil {
-			host = link.HostOf(p.Cfg.LoginServer)
-		}
-		short := !strings.Contains(key, ".") && strings.HasPrefix(p.Zone, key+".")
-		if key == p.Zone || (host != "" && key == host) || short {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func startZoneList(pens []updater.PenTarget) string {
-	if len(pens) == 0 {
-		return "none"
-	}
-	zones := make([]string, len(pens))
-	for i, p := range pens {
-		zones[i] = p.Zone
-	}
-	return strings.Join(zones, ", ")
-}
-
 func (r *startRunner) run(args []string, o options, restart bool) error {
 	verb := "start"
 	if restart {
@@ -108,13 +81,13 @@ func (r *startRunner) run(args []string, o options, restart bool) error {
 	targets := allPens
 	explicit := len(args) == 1 && strings.TrimSpace(args[0]) != ""
 	if explicit {
-		key := leaveKey(args[0])
-		matched := matchStartTargets(allPens, key)
+		key := updater.NormalizePenKey(args[0])
+		matched := updater.MatchPenTargets(allPens, key)
 		if len(matched) == 0 {
-			return errorf("this computer isn't in a pen called %s (pens here: %s)", key, startZoneList(allPens))
+			return errorf("this computer isn't in a pen called %s (pens here: %s)", key, updater.ZoneList(allPens))
 		}
 		if len(matched) > 1 {
-			return errorf("%s matches more than one pen here (%s); give the full name", key, startZoneList(matched))
+			return errorf("%s matches more than one pen here (%s); give the full name", key, updater.ZoneList(matched))
 		}
 		targets = matched
 	}

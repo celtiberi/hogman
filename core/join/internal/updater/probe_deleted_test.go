@@ -17,6 +17,7 @@ import (
 
 	"github.com/celtiberi/hogman/core/join/internal/fsutil"
 	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/releasesig"
 	"github.com/celtiberi/hogman/core/join/internal/state"
 	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
@@ -147,7 +148,7 @@ func TestRunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
 			_, _ = w.Write(manifest)
 			return true
 		case "/join/dl/SHA256SUMS.sig":
-			edSig, _, serr := SignDualManifest(manifest, edPriv, pqPriv, ReleaseSigContext)
+			edSig, _, serr := releasesig.SignDualManifest(manifest, edPriv, pqPriv, ReleaseSigContext)
 			if serr != nil {
 				http.Error(w, serr.Error(), http.StatusInternalServerError)
 				return true
@@ -155,7 +156,7 @@ func TestRunUpToDateAndDryRunProbeDeletedPens(t *testing.T) {
 			_, _ = w.Write(edSig)
 			return true
 		case "/join/dl/SHA256SUMS.mldsa87.sig":
-			_, pqEnv, serr := SignDualManifest(manifest, edPriv, pqPriv, ReleaseSigContext)
+			_, pqEnv, serr := releasesig.SignDualManifest(manifest, edPriv, pqPriv, ReleaseSigContext)
 			if serr != nil {
 				http.Error(w, serr.Error(), http.StatusInternalServerError)
 				return true

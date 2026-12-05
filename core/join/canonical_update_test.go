@@ -29,19 +29,18 @@ func TestCanonicalBinaryConsolidationAndMigration(t *testing.T) {
 		t.Setenv("AppData", filepath.Join(home, "AppData"))
 	}
 
-	// installedBinary installs once to the canonical <configBase>/bin/ path,
-	// regardless of which pen or share dir is passed.
-	binA, err := installedBinary(state.StateDir("alpha.pens.example.com"))
+	// EnsureCanonicalBinary installs once to the canonical <configBase>/bin/ path.
+	binA, err := updater.EnsureCanonicalBinary(state.ConfigBase(), version, ui.Default().Note)
 	if err != nil {
 		t.Fatal(err)
 	}
-	binB, err := installedBinary(state.StateDir("beta.pens.example.com"))
+	binB, err := updater.EnsureCanonicalBinary(state.ConfigBase(), version, ui.Default().Note)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantCanon := state.CanonicalBinaryPath(state.ConfigBase())
 	if binA != wantCanon || binB != wantCanon {
-		t.Fatalf("installedBinary returned (%q, %q), want single canonical %q", binA, binB, wantCanon)
+		t.Fatalf("EnsureCanonicalBinary returned (%q, %q), want single canonical %q", binA, binB, wantCanon)
 	}
 
 	// Atomic migration: legacy per-pen binary is KEPT if restartNew fails,
@@ -673,7 +672,10 @@ func TestInstallNativeHostRespectsCanonicalBinaryDowngradeGuard(t *testing.T) {
 	version = "2025.01.01-aaaaaaa"
 	t.Cleanup(func() { version = origVer })
 
-	if _, _, err := nativehost.Install(configBase, ensureCanonicalBinary, nil, nil, nil); err != nil {
+	ensureBin := func(cb string) (string, error) {
+		return updater.EnsureCanonicalBinary(cb, version, ui.Default().Note)
+	}
+	if _, _, err := nativehost.Install(configBase, ensureBin, nil, nil, nil); err != nil {
 		t.Fatalf("nativehost.Install failed: %v", err)
 	}
 	got, err := os.ReadFile(canon)

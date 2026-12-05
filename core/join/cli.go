@@ -16,6 +16,7 @@ import (
 	"github.com/celtiberi/hogman/core/internal/clierr"
 	"github.com/celtiberi/hogman/core/join/internal/agent"
 	"github.com/celtiberi/hogman/core/join/internal/bridge"
+	"github.com/celtiberi/hogman/core/join/internal/certaudit"
 	"github.com/celtiberi/hogman/core/join/internal/fsutil"
 	"github.com/celtiberi/hogman/core/join/internal/link"
 	"github.com/celtiberi/hogman/core/join/internal/platform"
@@ -151,12 +152,17 @@ func defaultCLIHandlers() cliHandlers {
 				},
 			}, u)
 		},
-		leave:        func(args []string, o options) error { return defaultLeaveRunner(u).leaveCmd(args, o) },
-		leaveAll:     func(args []string, o options) error { return defaultLeaveRunner(u).leaveAllCmd(args, o) },
-		uninstall:    func(args []string, o options) error { return defaultLeaveRunner(u).uninstallCmd(args, o) },
-		status:       func(o options) error { return statusCmd(o, u) },
-		doctor:       func(o options) error { return doctorCmd(o, u) },
-		auditCerts:   func(args []string, o options) error { return defaultAuditCertsRunner(u).run(args, o) },
+		leave:     func(args []string, o options) error { return defaultLeaveRunner(u).leaveCmd(args, o) },
+		leaveAll:  func(args []string, o options) error { return defaultLeaveRunner(u).leaveAllCmd(args, o) },
+		uninstall: func(args []string, o options) error { return defaultLeaveRunner(u).uninstallCmd(args, o) },
+		status:    func(o options) error { return statusCmd(o, u) },
+		doctor:    func(o options) error { return doctorCmd(o, u) },
+		auditCerts: func(args []string, o options) error {
+			return certaudit.NewRunner(u, version, cliBinaryName()).Run(args, certaudit.Options{
+				JSONOut:        o.jsonOut,
+				IncludeExpired: o.includeExpired,
+			})
+		},
 		start:        func(args []string, o options) error { return defaultStartRunner(u).run(args, o, false) },
 		restart:      func(args []string, o options) error { return defaultStartRunner(u).run(args, o, true) },
 		browserSetup: func(args []string, o options) error { return browserSetupCmd(args, o, u) },
