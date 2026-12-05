@@ -139,11 +139,12 @@ func defaultCLIHandlers() cliHandlers {
 		join:   func(raw string, o options) error { return join(raw, o, u) },
 		update: func(args []string, o options) error {
 			return updater.Run(args, updater.Options{
-				Pen:        o.pen,
-				ControlCA:  o.controlCA,
-				DryRun:     o.dryRun,
-				NoService:  o.noService,
-				BinaryName: cliBinaryName(),
+				Pen:            o.pen,
+				ControlCA:      o.controlCA,
+				DryRun:         o.dryRun,
+				NoService:      o.noService,
+				BinaryName:     cliBinaryName(),
+				CurrentVersion: version,
 				RemoveDeletedPen: func(zone string) error {
 					return defaultLeaveRunner(u).removeConfirmedDeletedPen(zone)
 				},

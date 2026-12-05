@@ -58,7 +58,7 @@ func Run(args []string, o Options, u *ui.UI) error {
 		return err
 	}
 
-	binURL, wantHex, err := fetchUpdateTarget(plan, binName, o, u)
+	binURL, wantHex, err := fetchUpdateTarget(plan, selfPath, binName, o, u)
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func Run(args []string, o Options, u *ui.UI) error {
 	return nil
 }
 
-func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL, wantHex string, err error) {
+func fetchUpdateTarget(plan *Plan, selfPath, binName string, o Options, u *ui.UI) (binURL, wantHex string, err error) {
 	metaClient, err := HTTPClient(o.ControlCA, plan.ControlCA, plan.Host, 30*time.Second)
 	if err != nil {
 		return "", "", err
@@ -132,6 +132,18 @@ func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL,
 			return "", "", err
 		}
 		u.Note("latest release: %s (%s)", ver, tag)
+		// I-104: compare versions before fetching or verifying release manifests
+		// so running a prerelease or newer build prints "up to date" and exits 0
+		// even when GitHub's latest release is older and unsigned, while still
+		// refusing unsigned newer releases.
+		if cmp, ok := CompareReleaseVersions(o.CurrentVersion, ver); ok && cmp >= 0 {
+			if selfHash, herr := fsutil.FileSHA256(selfPath); herr == nil && selfHash != "" {
+				if cmp > 0 {
+					u.Note("installed version (%s) is newer than latest release (%s)", strings.TrimPrefix(strings.TrimSpace(o.CurrentVersion), "v"), ver)
+				}
+				return "", selfHash, nil
+			}
+		}
 		sumsURL = dlBase + "/hogman-SHA256SUMS"
 		binURL = dlBase + "/" + binName
 	} else {
