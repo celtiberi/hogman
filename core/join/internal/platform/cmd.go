@@ -54,7 +54,7 @@ func RedactCommandArgs(args []string) []string {
 
 // Run executes a command unprivileged, returning trimmed combined output.
 // Hogman never invokes sudo or prompts for the computer's administrator
-// password (D-41).
+// password.
 func Run(name string, args ...string) (string, error) {
 	if verbose.Load() {
 		fmt.Fprintf(os.Stderr, "  $ %s %s\n", name, strings.Join(RedactCommandArgs(args), " "))

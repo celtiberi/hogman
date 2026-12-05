@@ -262,7 +262,7 @@ function Invoke-HogmanStart([hashtable]$State, [string]$ExpectedHostArg, [bool]$
 
     # If run with no link or extra args on a machine that already has pens (and not
     # explicitly pinned to a brand-new pen host via -ExpectedHost / HOGMAN_EXPECTED_HOST),
-    # install hogman.exe and run `hogman.exe update` instead of asking for an invite link (I-9).
+    # install hogman.exe and run `hogman.exe update` instead of asking for an invite link.
     if ((-not $LinkStdinArg) -and [string]::IsNullOrWhiteSpace($link) -and ($ExtraArgs.Count -eq 0) -and $hasPens -and ([string]::IsNullOrWhiteSpace($expected) -or $hostInPens)) {
         Say "* Existing Hogman pen(s) found on this computer -- installing $destPath and running update"
         $installed = $false

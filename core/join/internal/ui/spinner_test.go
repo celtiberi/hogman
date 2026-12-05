@@ -126,7 +126,7 @@ func TestSpinnerFormattingWidthAndPlatformFrames(t *testing.T) {
 		t.Fatalf("expected (5s) suffix at 5s: %q", long)
 	}
 
-	// D-56: a long label that doesn't fit must be omitted completely, never truncated.
+	// A long label that doesn't fit must be omitted completely, never truncated.
 	longLabel := "Checking " + strings.Repeat("x", 60) + ".pens.example.com"
 	omitted := formatSpinnerLine("⠋", longLabel, 10*time.Second, 40)
 	if n := utf8.RuneCountInString(omitted); n > 39 {

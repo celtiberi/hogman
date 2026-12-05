@@ -11,7 +11,7 @@ const (
 	StateKeyLen = 32
 
 	// Hard byte caps for C-ABI / JSON bridge inputs. Inputs exceeding these
-	// limits are rejected with an error rather than truncated (D-56).
+	// limits are rejected with an error rather than truncated.
 	MaxDataDirBytes  = 1024
 	MaxLinkBytes     = 4096
 	MaxShortBytes    = 256

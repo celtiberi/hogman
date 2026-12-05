@@ -285,7 +285,7 @@ func TestSelfDeleteUnderMutexContentionCommitsDurablyBefore202(t *testing.T) {
 		t.Fatalf("post-202 GET /api/me from self-deleting device: status=%d body=%s, want 403 not enrolled", me1Rec.Code, me1Rec.Body.String())
 	}
 
-	// 3. dev2's GET /api/me already excludes dev1 (D-16 sole-owner leave safety).
+	// 3. dev2's GET /api/me already excludes dev1 (sole-owner leave safety).
 	me2Rec := httptest.NewRecorder()
 	me2Req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	me2Req.Host = "home.bobo.hogman"

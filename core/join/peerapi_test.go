@@ -25,7 +25,7 @@ func TestPeerAPIServerDisabled(t *testing.T) {
 		t.Fatalf("pinned release keyrings invalid: %v", err)
 	}
 	if !derphttp.HookUpgradeWebsocket.IsSet() {
-		t.Fatal("derphttp.HookUpgradeWebsocket must be registered (I-87 Part A)")
+		t.Fatal("derphttp.HookUpgradeWebsocket must be registered")
 	}
 }
 

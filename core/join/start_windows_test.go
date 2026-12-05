@@ -324,7 +324,7 @@ func TestStartPs1BehaviorAndSecurity(t *testing.T) {
 				t.Fatalf("case 4c (compact token without ExpectedHost) should fail before curl, err=%v curlLog=%q out=%s", err, curlLog, out)
 			}
 
-			// 4d. -LinkStdin reads link from stdin, skips I-9 auto-update even on existing pen,
+			// 4d. -LinkStdin reads link from stdin, skips auto-update even on existing pen,
 			// and pipes the expanded link to hogman.exe --link-stdin without putting it in argv.
 			{
 				curlLog := filepath.Join(home1, "curl-stdin.log")

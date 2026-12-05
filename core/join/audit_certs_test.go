@@ -316,7 +316,7 @@ func TestAuditCertsRunnerEndToEndAndPrivacyGuards(t *testing.T) {
 		t.Fatal("multi-pen without explicit arg must not query CT log")
 	}
 
-	// 5. Oversized CT response is rejected cleanly (D-56 fail closed).
+	// 5. Oversized CT response is rejected cleanly (fail closed).
 	bigSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		chunk := bytes.Repeat([]byte(" "), 64*1024)
@@ -469,7 +469,7 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 		t.Fatalf("expected 'local share cert verified' in output:\n%s", outOK)
 	}
 
-	// 1b. #2839 C1: An older, still-unexpired, unmatched cert issued BEFORE the
+	// 1b. An older, still-unexpired, unmatched cert issued BEFORE the
 	// local current cert's not_before (2026-11-01) is reported as a soft
 	// "likely a previous renewal" note without failing the run.
 	ctBody = `[
@@ -484,7 +484,7 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 		t.Fatalf("expected soft prior-renewal note in output:\n%s", outPrior)
 	}
 
-	// 1c. #2839 C1(a): When that older serial IS recorded in acme/issued-serials,
+	// 1c. When that older serial IS recorded in acme/issued-serials,
 	// it is verified directly instead of reported as unverified.
 	histPath := filepath.Join(sharesDir, "acme", share.IssuedSerialsFilename)
 	if err := os.WriteFile(histPath, []byte(shareFQDN+" abcdef1122334455\n"), 0o600); err != nil {
@@ -498,7 +498,7 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 		t.Fatalf("expected history-matched serial to be verified, got:\n%s", outHist)
 	}
 
-	// 1d. #2854: Once issued-serials covers 2026-09-20..2026-11-01, a rogue cert
+	// 1d. Once issued-serials covers 2026-09-20..2026-11-01, a rogue cert
 	// issued BETWEEN those two renewals (2026-10-15) MUST fail hard instead of
 	// turning soft after the 2026-11-01 renewal, while a pre-history cert older
 	// than 2026-09-20 (2026-09-10) stays soft.
@@ -520,7 +520,7 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 	}
 
 	// 2. Rogue active Let's Encrypt cert issued AT OR AFTER our current cert's
-	// not_before with an unknown serial MUST fail hard separately from the legit cert (#2839).
+	// not_before with an unknown serial MUST fail hard separately from the legit cert.
 	ctBody = `[
 		{"id":10,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"04a1b2c3d4e5f60718293a4b5c6d7e8f","not_before":"2026-11-01T00:00:00","not_after":"2027-01-30T00:00:00"},
 		{"id":77,"issuer_name":"C=US, O=Let's Encrypt, CN=E6","name_value":"notes.meadow.pens.hogman.network","serial_number":"99999999999999999999999999999999","not_before":"2026-12-02T00:00:00","not_after":"2027-03-02T00:00:00"}
@@ -551,7 +551,7 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 		t.Fatalf("second finding should be verified local cert: %+v", rep.Findings[1])
 	}
 
-	// 3. #2839 C2: When a local share's certificate storage cannot be read/found,
+	// 3. When a local share's certificate storage cannot be read/found,
 	// audit-certs loudly warns instead of silently weakening verification.
 	missingShareDir := filepath.Join(sharesDir, zone, "blind")
 	if err := os.MkdirAll(missingShareDir, 0o700); err != nil {

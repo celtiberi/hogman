@@ -17,7 +17,7 @@ import (
 	"hogman/registrar/internal/store"
 )
 
-func TestI96MutatingCLIFailsClosedWithoutCodeHMACKey(t *testing.T) {
+func TestMutatingCLIFailsClosedWithoutCodeHMACKey(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "registrar.db")
 	hsKeyFile := filepath.Join(dir, "headscale_api_key")
@@ -88,7 +88,7 @@ func TestI96MutatingCLIFailsClosedWithoutCodeHMACKey(t *testing.T) {
 	}
 }
 
-func TestI96CLIMintedDeviceAndInviteCodesRedeemOnServe(t *testing.T) {
+func TestCLIMintedDeviceAndInviteCodesRedeemOnServe(t *testing.T) {
 	nextUserID := 1
 	nextKeyID := 1
 	users := []map[string]any{}

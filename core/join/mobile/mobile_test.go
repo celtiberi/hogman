@@ -19,7 +19,7 @@ import (
 
 func TestParseLinkValidationAndCaps(t *testing.T) {
 	if !derphttp.HookUpgradeWebsocket.IsSet() {
-		t.Fatal("derphttp.HookUpgradeWebsocket must be registered in mobile engine (I-87 Part A)")
+		t.Fatal("derphttp.HookUpgradeWebsocket must be registered in mobile engine")
 	}
 	c := NewController()
 
@@ -44,7 +44,7 @@ func TestParseLinkValidationAndCaps(t *testing.T) {
 		t.Fatalf("expected server link to be rejected on mobile")
 	}
 
-	// Oversized input must be rejected (never truncated, D-56).
+	// Oversized input must be rejected (never truncated).
 	huge := "https://bobo.gate.example.com/join#t=" + strings.Repeat("a", MaxLinkBytes)
 	if _, err := c.ParseLink(huge); err == nil || !strings.Contains(err.Error(), "exceeds maximum length") {
 		t.Fatalf("expected max-length rejection, got: %v", err)

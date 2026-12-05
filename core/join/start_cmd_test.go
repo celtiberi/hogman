@@ -222,7 +222,7 @@ func TestMigrateBootstrapsStoppedActiveServicePen(t *testing.T) {
 	var out bytes.Buffer
 	u := &ui.UI{Out: &out, Err: &out}
 
-	// Active stopped pen with configured login item -> bootstraps via RestartNew (#2675).
+	// Active stopped pen with configured login item -> bootstraps via RestartNew.
 	if _, err := updater.MigratePenWithStatus(pen, "/canon/hogman", "", "/self", updater.Options{}, ops, u); err != nil {
 		t.Fatalf("MigratePenWithStatus active stopped: %v", err)
 	}

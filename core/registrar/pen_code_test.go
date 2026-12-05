@@ -460,7 +460,7 @@ func TestPenCodeRateLimitingOfficeNATAlertOnlyPenWideAndSingleUseIsolation(t *te
 
 	// 2. Per-IP fail limit blocks attacker after 5 bad short-code guesses (both
 	// hmp_ pen codes and hmo_ short one-time codes share the 5/5m per-IP fail
-	// bucket per #2656).
+	// bucket).
 	for i := 0; i < 5; i++ {
 		rec := redeem("10.200.0.1:1234", "198.51.100.10", "hmp_000000000000", "bad")
 		if rec.Code != http.StatusForbidden {

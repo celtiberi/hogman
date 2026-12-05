@@ -295,7 +295,7 @@ func TestRedTeamJoinRollbackAndReenrollPreserveInvite(t *testing.T) {
 		t.Fatal("shouldRollbackFreshJoin should roll back on definite agent.JoinError")
 	}
 	// Once authkey is spent (removed), the device has enrolled on the server:
-	// follow-up check failures must NOT log it out and leave an orphan device (I-21).
+	// follow-up check failures must NOT log it out and leave an orphan device.
 	_ = os.Remove(filepath.Join(dir, "authkey"))
 	if shouldRollbackFreshJoin(true, dir, errorf("portal failed")) {
 		t.Fatal("shouldRollbackFreshJoin must not log out an already-enrolled device on follow-up failure")

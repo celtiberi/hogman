@@ -135,7 +135,7 @@ func ValidateIdentityTarget(target string, folder bool) error {
 // reverse-proxy requests only ever connect to loopback or private LAN IPs,
 // denying cloud metadata endpoints and public internet addresses.
 // Localhost and *.localhost are always resolved via the non-forwarding
-// loopbackdns resolver without consulting OS hosts files or upstream DNS (I-86).
+// loopbackdns resolver without consulting OS hosts files or upstream DNS.
 func LocalOrLANDialContext(lookup func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
 	baseLookup := lookup
 	if baseLookup == nil {
@@ -152,7 +152,7 @@ func LocalOrLANDialContext(lookup func(context.Context, string) ([]net.IPAddr, e
 
 // LoopbackOnlyDialContext enforces at dial time that upstream connections only
 // ever reach loopback addresses (127.0.0.0/8 or ::1). When lookup is nil, it
-// uses the non-forwarding loopbackdns resolver (I-86) so hostnames never leak
+// uses the non-forwarding loopbackdns resolver so hostnames never leak
 // to upstream DNS or expand via DHCP search domains.
 func LoopbackOnlyDialContext(lookup func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
 	if lookup == nil {

@@ -129,7 +129,7 @@ func resolveCodeHMACKeyConfig(dbPath, keyFileEnv string, mode setupMode) (path s
 	switch mode {
 	case setupModeServe:
 		// Only `registrar serve` (Docker Compose / standalone without host-injected
-		// CODE_HMAC_KEY_FILE) may auto-create a sibling code_hmac.key (I-96).
+		// CODE_HMAC_KEY_FILE) may auto-create a sibling code_hmac.key.
 		return sibling, false, false, nil
 	case setupModeCLIReadOnly:
 		if _, statErr := os.Stat(sibling); statErr == nil {
@@ -137,7 +137,7 @@ func resolveCodeHMACKeyConfig(dbPath, keyFileEnv string, mode setupMode) (path s
 		}
 		return "", false, true, nil
 	case setupModeCLIMutate:
-		// Mutating CLI subcommands must NEVER auto-create code_hmac.key (I-96):
+		// Mutating CLI subcommands must NEVER auto-create code_hmac.key:
 		// if a native host wrapper omits CODE_HMAC_KEY_FILE, fail closed rather
 		// than silently minting a stray key under data/registrar/.
 		if _, statErr := os.Stat(sibling); statErr != nil {

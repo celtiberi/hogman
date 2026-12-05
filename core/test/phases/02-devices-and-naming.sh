@@ -20,7 +20,7 @@ check "the portal knows alice from her mesh address (alice, admin)" \
 me="$(api bob-tools GET /api/me)"
 check "... and bob from his (bob, member)" test "$(jq -r '.member.handle + "/" + .member.role' <<<"$me")" = bob/member
 
-# D-35 grace-period banner + in-pen signed renewal token (owners/admins only).
+# Grace-period banner + in-pen signed renewal token (owners/admins only).
 printf '{"pen":"bobo","state":"grace","grace_until":"2027-12-24T00:00:00Z","renew_url":"https://get.example.com"}\n' \
   > "$WORK/data/registrar/billing-status.json"
 chmod 0644 "$WORK/data/registrar/billing-status.json"

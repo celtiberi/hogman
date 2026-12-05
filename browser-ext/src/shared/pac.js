@@ -70,7 +70,7 @@ export function sanitizeNativeSnapshot(raw) {
   };
 }
 
-// computeEffectiveRoutes enforces D-19 per-profile allowlist-by-default:
+// computeEffectiveRoutes enforces a per-profile allowlist by default:
 // - Empty enabledZones means NOTHING routes in this browser profile until the
 //   user explicitly enables a pen in this profile.
 // - Disabled, squatted, or invalid-port pens always fail closed (never DIRECT).

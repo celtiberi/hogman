@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check that compose.yaml runs a public-certificate pen as intended: no step-ca,
-# no privileged core-mesh or portal Caddy containers (I-15), registrar embeds
+# no privileged core-mesh or portal Caddy containers, registrar embeds
 # tsnet + DNS + portal unprivileged/read-only/cap_drop ALL, and only registrar
 # sees challenge-dns and home TLS.
 set -euo pipefail
@@ -10,8 +10,8 @@ cfg="$(docker compose -p check -f compose.yaml config --format json)"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 svcs="$(jq -r '.services | keys[]' <<<"$cfg")"
 grep -qx step-ca <<<"$svcs" && fail "step-ca would start"
-grep -qx core-mesh <<<"$svcs" && fail "core-mesh should be folded into registrar (I-15)"
-grep -qx portal <<<"$svcs" && fail "portal Caddy should be folded into registrar (I-15)"
+grep -qx core-mesh <<<"$svcs" && fail "core-mesh should be folded into registrar"
+grep -qx portal <<<"$svcs" && fail "portal Caddy should be folded into registrar"
 jq -e '.services.registrar.read_only == true' <<<"$cfg" >/dev/null || fail "registrar must be read_only"
 jq -e '.services.registrar.cap_drop == ["ALL"] and ((.services.registrar.cap_add // []) | length) == 0' <<<"$cfg" >/dev/null || fail "registrar must drop ALL caps and add none"
 jq -e '((.services.registrar.devices // []) | length) == 0' <<<"$cfg" >/dev/null || fail "registrar must not mount /dev/net/tun or any devices"
@@ -34,7 +34,7 @@ for s in $svcs; do
 done
 for s in $svcs; do
   jq -e --arg s "$s" '(.services[$s].cpus // 0) > 0 and .services[$s].cpu_shares == 256' <<<"$cfg" >/dev/null \
-    || fail "$s must set cpus > 0 and cpu_shares: 256 (I-14)"
+    || fail "$s must set cpus > 0 and cpu_shares: 256"
 done
 # Verify front-door overlay leaves only 2 active services (headscale + registrar).
 front_cfg="$(docker compose -p check -f compose.yaml -f compose.front.yaml config --format json)"

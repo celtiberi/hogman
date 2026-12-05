@@ -1304,7 +1304,7 @@ func TestEmbeddedHealthzReadinessAndServeModeValidation(t *testing.T) {
 		t.Fatalf("unready /healthz = %d %q, want 503 not-ready", rec.Code, rec.Body.String())
 	}
 
-	// Unready + tripped circuit breaker surfaces counts and recovery command (I-33).
+	// Unready + tripped circuit breaker surfaces counts and recovery command.
 	breakerMu.Lock()
 	breaker = registrar.SyncBreakerStatus{Tripped: true, Drifted: 2, Missing: 1, Live: 4, TripCount: 3}
 	breakerMu.Unlock()
@@ -1317,7 +1317,7 @@ func TestEmbeddedHealthzReadinessAndServeModeValidation(t *testing.T) {
 		t.Fatalf("unready tripped /healthz = %d %q, want 503 with breaker detail", rec.Code, rec.Body.String())
 	}
 
-	// Ready + tripped circuit breaker still returns 503 degraded with counts (I-33).
+	// Ready + tripped circuit breaker still returns 503 degraded with counts.
 	ready.Store(true)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
@@ -1802,7 +1802,7 @@ func TestSyncDriftCircuitBreakerPreventsMassRetirement(t *testing.T) {
 		t.Fatalf("single-device drift result: d1.Removed=%v d2.Removed=%v d3.Removed=%v", got1.RemovedAt, got2.RemovedAt, got3.RemovedAt)
 	}
 
-	// I-33: Mass "no longer in headscale" (empty or truncated Nodes() list) must ALSO trip the breaker
+	// Mass "no longer in headscale" (empty or truncated Nodes() list) must also trip the breaker
 	// BEFORE any DB writes (including NOT clearing hs_delete_pending on unrelated rows).
 	_, d4 := e.addDevice(t, "bob", "server", "bob-2", "100.64.0.13", "")
 	// Add a 4th device that was self-removed with pending HS delete to verify Phase 2 does NOT run when tripped.

@@ -176,7 +176,7 @@ func TestRunWizardFolderRetriesReservedNameAndSupportsPrivateName(t *testing.T) 
 	u2, _, errBuf2 := fakeWizardUI(
 		"8080",
 		"private",
-		strings.Repeat("x", 141), // rejected (D-56)
+		strings.Repeat("x", 141), // rejected without truncation
 		"Secret label",
 	)
 	res2, err := RunWizard(StartOptions{}, u2, deps)

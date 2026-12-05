@@ -30,7 +30,7 @@ func (s *Service) AddMember(ctx context.Context, a Actor, handle, role string) (
 	}
 	maxMembers := s.cfg.MaxMembers
 	if a.CLI {
-		maxMembers = 0 // operator CLI override (D-16)
+		maxMembers = 0 // operator CLI override
 	}
 	if unlock, lockErr := s.st.LockMemberFile(); lockErr == nil {
 		defer unlock()

@@ -41,7 +41,7 @@ func (s *Store) CountDeviceSlots() (live int, openKeys int, err error) {
 }
 
 // CountMemberPersonalSlots returns a member's live personal devices plus open
-// personal device keys (used for D-16 per-owner personal lockout headroom).
+// personal device keys (used for per-owner personal lockout headroom).
 func (s *Store) CountMemberPersonalSlots(memberID int64) (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT
@@ -55,7 +55,7 @@ func (s *Store) CountMemberPersonalSlots(memberID int64) (int, error) {
 // enforcing per-member open-key limits (maxOpenForMember > 0) and pen-wide
 // live_devices + open_device_keys limits (maxDevices > 0). When ownerPersonalFloor
 // > 0, an active owner's personal key is also allowed whenever that owner holds
-// fewer than ownerPersonalFloor live+open personal slots (D-16 lockout protection
+// fewer than ownerPersonalFloor live+open personal slots (owner lockout protection
 // on grandfathered over-cap pens).
 func (s *Store) InsertDeviceKeyCapped(k *DeviceKey, maxDevices, maxOpenForMember, ownerPersonalFloor int) error {
 	return s.InsertDeviceKeyCappedAudited(k, maxDevices, maxOpenForMember, ownerPersonalFloor, nil)
@@ -444,7 +444,7 @@ func (s *Store) InsertDevice(d *Device) error {
 // whether hs_node_id is already live FIRST (returning ErrDeviceAlreadyEnrolled
 // so overlapping serve + CLI syncs never mistake an already-enrolled device
 // for an over-cap stray), then enforces maxDevices (when > 0) with optional
-// per-owner personal-device floor (D-16).
+// per-owner personal-device floor.
 func (s *Store) EnrollDeviceCapped(d *Device, keyID int64, maxDevices, ownerPersonalFloor int) error {
 	return s.EnrollDeviceCappedAudited(d, keyID, maxDevices, ownerPersonalFloor, nil)
 }
@@ -562,7 +562,7 @@ func (s *Store) RotateDeviceNodeKeyAudited(id int64, oldNodeKey, machineKey, new
 
 // releaseLeafNamesOfDevice frees active leaf names pointing at a device while
 // unpointing (instead of deleting) any parent name that still has child
-// subdomains elsewhere, and permanently retiring private random labels (D-21).
+// subdomains elsewhere, and permanently retiring private random labels.
 // Shared by DeleteNamesOfDevice, CommitDeviceRemoval, and CommitSelfDelete.
 func releaseLeafNamesOfDevice(ctx context.Context, ex sqlExecContexter, deviceID, ts int64) error {
 	if _, err := ex.ExecContext(ctx, `UPDATE names SET device_id = NULL
@@ -575,7 +575,7 @@ func releaseLeafNamesOfDevice(ctx context.Context, ex sqlExecContexter, deviceID
 		)`, deviceID, deviceID); err != nil {
 		return err
 	}
-	// Private random site names are permanently retired on release (D-21), never deleted for reuse.
+	// Private random site names are permanently retired on release, never deleted for reuse.
 	if _, err := ex.ExecContext(ctx, `UPDATE names SET device_id = NULL, held_until = ?, note = ''
 		WHERE device_id = ? AND held_until IS NULL AND private != 0`, ts, deviceID); err != nil {
 		return err
@@ -643,7 +643,7 @@ func (s *Store) CommitDeviceRemoval(deviceID int64, audit AuditRecord) error {
 // answering 202 Accepted) so portal auth, /api/me, leaf-name release, audit,
 // policy_gen bump, and Headscale delete intent (hs_delete_pending = 1) are all
 // durable immediately — surviving Headscale outages, mutex contention, and
-// process restarts (I-34).
+// process restarts.
 func (s *Store) CommitSelfDelete(memberID, deviceID int64, actor string) (*Device, error) {
 	var out *Device
 	err := withImmediateTx(s.db, func(c *sql.Conn) error {

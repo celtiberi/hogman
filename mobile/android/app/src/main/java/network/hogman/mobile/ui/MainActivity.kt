@@ -937,7 +937,7 @@ private fun LeavePenDialog(
 private fun defaultDeviceName(): String {
     val raw = Build.MODEL?.trim().orEmpty()
     val clean = raw.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-')
-    // Never truncate (D-56): fall back to "android" if model exceeds hostname limit.
+    // Never truncate: fall back to "android" if model exceeds hostname limit.
     return if (clean.length in 1..32) clean else "android"
 }
 

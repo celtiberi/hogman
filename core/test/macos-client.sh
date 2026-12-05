@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS client verification suite (I-19):
+# macOS client verification suite:
 #   1. Runs user-facing join/README commands under real macOS /bin/zsh.
 #   2. Runs `go test -tags ts_omit_peerapiserver -race` on Darwin (incl. plutil -lint
 #      on LaunchAgent plists, real networksetup read-only check, and ps orphan cleanup).
@@ -7,9 +7,9 @@
 #   4. Executes `core/join-page/start.sh` end-to-end under real /bin/zsh against a
 #      local HTTPS server (verifying Darwin arch detection, shasum -a 256, atomic
 #      install into $HOME/hogman, and --dry-run TLS network check).
-#   5. Starts the real Darwin `hogman agent`, verifies I-27 (ONLY 127.0.0.1:<port>
-#      TCP listener via `lsof`, ZERO wildcard/PeerAPI listeners), I-28 (401 on
-#      unauthenticated /status), and I-26 (zero `sudo`/`osascript` invocations).
+#   5. Starts the real Darwin `hogman agent`, verifies ONLY 127.0.0.1:<port>
+#      TCP listener via `lsof` (ZERO wildcard/PeerAPI listeners), 401 on
+#      unauthenticated /status, and zero `sudo`/`osascript` invocations.
 set -euo pipefail
 
 [ "$(uname -s)" = "Darwin" ] || { echo "macos-client.sh must run on macOS (got $(uname -s))" >&2; exit 1; }
@@ -35,7 +35,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Fail loudly if anything invokes sudo or osascript during the suite (I-26).
+# Fail loudly if anything invokes sudo or osascript during the suite.
 TRAP_DIR="$TMP/trap-bin"
 TRAP_LOG="$TMP/trap-triggered"
 mkdir -p "$TRAP_DIR"
@@ -43,7 +43,7 @@ for tool in sudo osascript; do
   cat > "$TRAP_DIR/$tool" <<EOF
 #!/bin/sh
 echo "$tool \$*" >> "$TRAP_LOG"
-echo "ERROR: $tool must never be invoked by hogman on macOS (I-26)" >&2
+echo "ERROR: $tool must never be invoked by hogman on macOS" >&2
 exit 99
 EOF
   chmod 0755 "$TRAP_DIR/$tool"
@@ -165,7 +165,7 @@ grep -q "SHA-256 matches" <<<"$START_OUT" || { echo "start.sh did not verify SHA
 grep -q "2026.12.01-mactest" <<<"$START_OUT" || { echo "start.sh did not exec installed ~/hogman" >&2; exit 1; }
 echo "  PASS  start.sh installed ~/hogman with SHA-256 verification and exec'd it in real macOS /bin/zsh"
 
-echo "==> 5. Live Darwin agent listener audit (I-27), /status HMAC auth (I-28), and doctor no-sudo (I-26)"
+echo "==> 5. Live Darwin agent listener audit, /status HMAC auth, and doctor no-sudo"
 PROXY_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 PEN_DIR="$SANDBOX_HOME/Library/Application Support/hogman/mac-ci.pens.example.com"
 mkdir -p "$PEN_DIR"
@@ -194,16 +194,16 @@ done
 grep -q "PROXY 127.0.0.1:${PROXY_PORT}" <<<"$PAC_BODY" \
   || { echo "agent /proxy.pac did not respond as expected: $PAC_BODY" >&2; cat "$TMP/agent.log" >&2; exit 1; }
 
-# I-28: unauthenticated /status must return 401 with zero metadata.
+# Unauthenticated /status must return 401 with zero metadata.
 STATUS_CODE="$(curl -s -o "$TMP/status.out" -w '%{http_code}' "http://127.0.0.1:${PROXY_PORT}/status")"
 [ "$STATUS_CODE" = "401" ] || { echo "expected 401 for unauthenticated /status, got $STATUS_CODE" >&2; exit 1; }
 if grep -q "mac-ci.pens.example.com" "$TMP/status.out"; then
   echo "unauthenticated /status leaked zone metadata" >&2
   exit 1
 fi
-echo "  PASS  unauthenticated /status rejected with 401 and zero metadata (I-28)"
+echo "  PASS  unauthenticated /status rejected with 401 and zero metadata"
 
-# Give tsnet a moment to finish binding any sockets, then audit ALL TCP LISTEN sockets via lsof (I-27).
+# Give tsnet a moment to finish binding any sockets, then audit ALL TCP LISTEN sockets via lsof.
 sleep 2
 kill -0 "$AGENT_PID" 2>/dev/null || { echo "agent exited unexpectedly" >&2; cat "$TMP/agent.log" >&2; exit 1; }
 LISTENERS="$(lsof -nP -iTCP -sTCP:LISTEN -a -p "$AGENT_PID" -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u)"
@@ -213,7 +213,7 @@ if [ "$LISTENERS" != "127.0.0.1:${PROXY_PORT}" ]; then
   lsof -nP -iTCP -sTCP:LISTEN -a -p "$AGENT_PID" >&2 || true
   exit 1
 fi
-echo "  PASS  Darwin agent binds ONLY 127.0.0.1:${PROXY_PORT} (zero wildcard/PeerAPI listeners, I-27)"
+echo "  PASS  Darwin agent binds ONLY 127.0.0.1:${PROXY_PORT} (zero wildcard/PeerAPI listeners)"
 
 # Verify `hogman doctor` and `hogman status` run cleanly with zero sudo/osascript calls.
 HOME="$SANDBOX_HOME" "$SANDBOX_HOME/hogman" status --json >/dev/null || true
@@ -229,5 +229,5 @@ if [ -e "$TRAP_LOG" ]; then
   cat "$TRAP_LOG" >&2
   exit 1
 fi
-echo "  PASS  zero sudo/osascript invocations across entire macOS client suite (I-26)"
-echo "ALL macOS client tests passed (I-19)"
+echo "  PASS  zero sudo/osascript invocations across entire macOS client suite"
+echo "ALL macOS client tests passed"

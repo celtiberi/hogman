@@ -255,7 +255,7 @@ func promptShareNote(privateName bool, u *ui.UI) (string, error) {
 }
 
 // suggestShareName derives a clean default share name from a discovered port or
-// folder basename without ever silently truncating long names (D-56).
+// folder basename without ever silently truncating long names.
 func suggestShareName(rawTarget string, folder bool, suggestedPortName string) string {
 	if suggestedPortName != "" && NameRE.MatchString(suggestedPortName) && !IsReservedName(suggestedPortName) {
 		return suggestedPortName

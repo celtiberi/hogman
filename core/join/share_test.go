@@ -403,7 +403,7 @@ func TestShareTargetLocalAndLANPolicy(t *testing.T) {
 		}
 	}
 
-	// LAN target must also be accepted by NewHandler (D-27 Work LAN bridging).
+	// LAN target must also be accepted by NewHandler (LAN bridging).
 	if _, _, err := share.NewHandler(&state.ShareConfig{Name: "cooler-1", Zone: "z.hogman", Target: "http://192.168.1.40"}); err != nil {
 		t.Errorf("NewHandler rejected valid LAN target: %v", err)
 	}

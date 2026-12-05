@@ -11,7 +11,7 @@ $H member resume bob >/dev/null
 timed t 30 fetch alice.$ZONE "hello"
 check "resumed bob has access again (${t}s)" fetch alice.$ZONE "hello"
 
-step "Renew-only wake (I-7 Part 2)"
+step "Renew-only wake"
 check "headscale template disables node key expiry for sleeping pens" awk '/^node:[[:space:]]*$/{f=1;next} f && /^  expiry: 0[[:space:]]*$/{ok=1;exit} f && /^[^[:space:]]/{f=0} END{exit !ok}' "$SRC/templates/headscale.yaml"
 check "rendered headscale config disables node key expiry for sleeping pens" awk '/^node:[[:space:]]*$/{f=1;next} f && /^  expiry: 0[[:space:]]*$/{ok=1;exit} f && /^[^[:space:]]/{f=0} END{exit !ok}' "$WORK/data/headscale/config/config.yaml"
 printf 'renew_only\n' > "$WORK/data/registrar/.renew-only"

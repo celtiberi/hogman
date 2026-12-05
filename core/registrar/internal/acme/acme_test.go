@@ -1185,7 +1185,7 @@ func TestHomeCertManagerKeyMode(t *testing.T) {
 	}
 }
 
-func TestPrecheckAbortsBeforeACMEOrderAndBackoffRulesI73(t *testing.T) {
+func TestPrecheckAbortsBeforeACMEOrderAndBackoffRules(t *testing.T) {
 	// 1. ChallengeDNSClient.CheckTXT handles 200, 429+Retry-After, and 404 backwards-compat.
 	var (
 		checkStatus = http.StatusTooManyRequests

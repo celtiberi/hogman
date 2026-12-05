@@ -1613,7 +1613,7 @@ func TestShareACMESharedAccountAndCertReuse(t *testing.T) {
 	_ = verifyCertManagerHandshake(t, cmB, hostB, ca.caPool)
 	cmB.Close()
 	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 2 {
-		t.Fatalf("I-60 regression: second share registered new account: acct=%d order=%d, want 1/2", ca.acctHits.Load(), ca.orderHits.Load())
+		t.Fatalf("shared ACME account regression: second share registered new account: acct=%d order=%d, want 1/2", ca.acctHits.Load(), ca.orderHits.Load())
 	}
 
 	// 3a. Daemon restart of still-active alpha reuses BOTH the shared ACME account and cached cert.
@@ -1666,7 +1666,7 @@ func TestShareACMESharedAccountAndCertReuse(t *testing.T) {
 		t.Fatalf("expected fresh cert serial after PurgeCachedShareCert, still got %v", serialA2)
 	}
 	if ca.acctHits.Load() != 1 || ca.orderHits.Load() != 3 {
-		t.Fatalf("I-60 regression: stop+re-share registered new account or wrong orders: acct=%d order=%d, want 1/3", ca.acctHits.Load(), ca.orderHits.Load())
+		t.Fatalf("shared ACME account regression: stop+re-share registered new account or wrong orders: acct=%d order=%d, want 1/3", ca.acctHits.Load(), ca.orderHits.Load())
 	}
 
 	// 4. Per-share retry state stays isolated in RetryStateDir, never in shared StorageDir.

@@ -1,5 +1,5 @@
 // Package loopbackdns provides a non-forwarding localhost / *.localhost
-// resolver and loopback-only dialer (I-86 / #2309).
+// resolver and loopback-only dialer.
 //
 // Under Go's pure-Go DNS resolver, Windows' default hosts file comments out
 // localhost, which can cause localhost lookups to leak to upstream DNS or

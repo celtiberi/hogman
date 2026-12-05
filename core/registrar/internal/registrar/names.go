@@ -34,7 +34,7 @@ func sanitizeNameNoteText(raw string) string {
 // validateNameNote turns a site description into a single plain-text line,
 // replacing line/tab breaks with spaces, dropping control/invisible/bidi
 // characters (while preserving ZWJ/ZWNJ for normal emoji and script shaping),
-// and rejecting notes over maxNameNoteRunes instead of truncating (D-56).
+// and rejecting notes over maxNameNoteRunes instead of truncating.
 func validateNameNote(raw string) (string, error) {
 	collapsed := sanitizeNameNoteText(raw)
 	if len([]rune(collapsed)) > maxNameNoteRunes {

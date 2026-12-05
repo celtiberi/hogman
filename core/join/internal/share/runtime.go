@@ -237,7 +237,7 @@ func isFreshShare(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, shareReadyMarker)); err == nil {
 		return false
 	}
-	// Pre-I-60 shares kept their certificates under <dir>/acme/certificates.
+	// Older shares kept their certificates under <dir>/acme/certificates.
 	if _, err := os.Stat(filepath.Join(dir, "acme", "certificates")); err == nil {
 		return false
 	}

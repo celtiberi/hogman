@@ -32,7 +32,7 @@ type SyncRetirement struct {
 }
 
 // SyncBreakerStatus reports the current state of the sync mass-retirement
-// circuit breaker for health checks and operator diagnostics (I-33).
+// circuit breaker for health checks and operator diagnostics.
 type SyncBreakerStatus struct {
 	Tripped   bool      `json:"tripped"`
 	TrippedAt time.Time `json:"tripped_at,omitempty"`
@@ -199,7 +199,7 @@ func detectSyncDrift(nodes []headscale.Node, byNode map[string]*store.Device, me
 
 // detectSyncRetirements computes every live device that the current sync pass
 // would retire — either for key/binding drift or because it disappeared from
-// Headscale — before any database or Headscale writes happen (I-33).
+// Headscale — before any database or Headscale writes happen.
 func detectSyncRetirements(
 	nodes []headscale.Node,
 	live []*store.Device,
@@ -314,7 +314,7 @@ func formatRetirementAuditDetail(retirements []SyncRetirement) string {
 
 // PlanSyncRetirements inspects Headscale and the SQLite ledger without writing
 // anything and returns the sorted list of live devices that a sync pass would
-// retire due to drift or disappearance from Headscale (I-33).
+// retire due to drift or disappearance from Headscale.
 func (s *Service) PlanSyncRetirements(ctx context.Context) ([]SyncRetirement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -344,7 +344,7 @@ func (s *Service) PlanSyncRetirements(ctx context.Context) ([]SyncRetirement, er
 }
 
 // SyncAcceptDrift runs a CLI-only operator override of the mass-retirement
-// circuit breaker (I-33). Every device that would be retired on the fresh
+// circuit breaker. Every device that would be retired on the fresh
 // Headscale snapshot must appear in approved with the exact same reason; if
 // the retirement set grew or changed since confirmation, it fails closed and
 // retires none.
@@ -411,7 +411,7 @@ func (s *Service) syncOnceWithApproval(ctx context.Context, approved map[int64]s
 	// across all live nodes BEFORE making any DB or Headscale writes. If more
 	// than one live device would be retired in a single pass, trip the circuit
 	// breaker and retire NONE so a serialization change, DB restore, or
-	// truncated Headscale node list can never wipe out a pen (I-33).
+	// truncated Headscale node list can never wipe out a pen.
 	driftReasons, missingReasons, retirements := detectSyncRetirements(nodes, live, byNode, members)
 	if approved == nil {
 		if len(retirements) > 1 {

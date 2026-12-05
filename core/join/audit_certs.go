@@ -30,7 +30,7 @@ import (
 const (
 	defaultCTSourceName = "crt.sh"
 	defaultCTBaseURL    = "https://crt.sh/"
-	// maxCTResponseBytes caps CT JSON payloads (D-56 fail closed, never truncate).
+	// maxCTResponseBytes caps CT JSON payloads (fail closed, never truncate).
 	maxCTResponseBytes = 8 << 20 // 8 MiB
 	ctQueryTimeout     = 25 * time.Second
 	dirFetchTimeout    = 15 * time.Second
@@ -303,7 +303,7 @@ func buildKnownPenHostnames(zone string, dirNames []string, sharesDir string) []
 }
 
 // localShareCertInfo holds verified local CertMagic certificate state for one
-// share configured on this computer (#2839 C1).
+// share configured on this computer.
 type localShareCertInfo struct {
 	knownSerials     map[string]bool // current leaf cert(s) + issued-serials history
 	currentNotBefore time.Time       // newest current leaf cert NotBefore (UTC)
@@ -312,7 +312,7 @@ type localShareCertInfo struct {
 // loadLocalShareCertInfo scans locally stored CertMagic certificates and
 // append-only issued-serials history for shares configured on this device in
 // zone. Any local share whose certificate files cannot be read (e.g. owned by
-// another service user or missing) is reported explicitly in warnings (#2839 C2)
+// another service user or missing) is reported explicitly in warnings
 // rather than silently weakening verification.
 func loadLocalShareCertInfo(zone, sharesDir string) (map[string]*localShareCertInfo, []string) {
 	out := map[string]*localShareCertInfo{}
@@ -584,7 +584,7 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 	suffix := "." + zone
 	agg := make(map[ctAggKey]*ctAggState)
 
-	// #2854: For each local share, compute the earliest not_before covered by
+	// For each local share, compute the earliest not_before covered by
 	// known serials (current leaf cert and any CT entry whose serial matches
 	// issued-serials history). Only unmatched certs strictly older than that
 	// earliest recorded cert stay soft ("likely a previous renewal"); any
@@ -653,7 +653,7 @@ func evaluateCTAudit(zone, source string, now time.Time, knownNames []string, lo
 				matched := li.knownSerials[normSerial]
 				localMatchPtr = &matched
 				if !expired && !matched {
-					// #2839 C1 / #2854: only unmatched active certs issued strictly before
+					// Only unmatched active certs issued strictly before
 					// the earliest known cert for this share (earliest CT entry matching
 					// issued-serials history, or the current leaf cert when no earlier
 					// history exists) are treated as soft likely prior renewals. Unparseable

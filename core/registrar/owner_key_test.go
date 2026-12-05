@@ -12,7 +12,7 @@ import (
 	"hogman/registrar/internal/registrar"
 )
 
-func TestD61OwnerFirstKeyTTLAndDefaultUnchanged(t *testing.T) {
+func TestOwnerFirstKeyTTLAndDefaultUnchanged(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	e := newTestEnvWithConfig(t, func(cfg *registrar.Config) {
 		cfg.Now = func() time.Time { return now }
@@ -83,7 +83,7 @@ func TestD61OwnerFirstKeyTTLAndDefaultUnchanged(t *testing.T) {
 	}
 }
 
-func TestD61OwnerKeyOptionsRejectNonOwnerAndInvalidInputs(t *testing.T) {
+func TestOwnerKeyOptionsRejectNonOwnerAndInvalidInputs(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	cliActor := registrar.Actor{CLI: true}
@@ -184,7 +184,7 @@ func TestD61OwnerKeyOptionsRejectNonOwnerAndInvalidInputs(t *testing.T) {
 	}
 }
 
-func TestD61ReplaceOpenExpiresOldPersonalKeysAndKeepsServerKeys(t *testing.T) {
+func TestReplaceOpenExpiresOldPersonalKeysAndKeepsServerKeys(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	e := newTestEnvWithConfig(t, func(cfg *registrar.Config) {
 		cfg.Now = func() time.Time { return now }
@@ -254,7 +254,7 @@ func TestD61ReplaceOpenExpiresOldPersonalKeysAndKeepsServerKeys(t *testing.T) {
 	}
 }
 
-func TestD61ReplaceOpenSyncsBeforeRefusingAlreadyJoinedOwner(t *testing.T) {
+func TestReplaceOpenSyncsBeforeRefusingAlreadyJoinedOwner(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	cliActor := registrar.Actor{CLI: true}
@@ -281,7 +281,7 @@ func TestD61ReplaceOpenSyncsBeforeRefusingAlreadyJoinedOwner(t *testing.T) {
 	})
 	e.hs.mu.Unlock()
 
-	// Re-issue must Sync first, discover the enrolled device, and refuse under D-16 / D-61.
+	// Re-issue must Sync first, discover the enrolled device, and refuse once enrolled.
 	_, _, err = e.svc.IssueDeviceKeyWithOptions(ctx, cliActor, "alice", "personal", registrar.DeviceKeyOptions{
 		TTL:         7 * 24 * time.Hour,
 		ReplaceOpen: true,
@@ -308,7 +308,7 @@ func TestD61ReplaceOpenSyncsBeforeRefusingAlreadyJoinedOwner(t *testing.T) {
 	}
 }
 
-func TestD61ReplaceOpenCatchesJoinRacingWithExpireKey(t *testing.T) {
+func TestReplaceOpenCatchesJoinRacingWithExpireKey(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	cliActor := registrar.Actor{CLI: true}
@@ -363,7 +363,7 @@ func TestD61ReplaceOpenCatchesJoinRacingWithExpireKey(t *testing.T) {
 	}
 }
 
-func TestD61ReplaceOpenFailsClosedOnExpireErrorAndToleratesAlreadyExpired(t *testing.T) {
+func TestReplaceOpenFailsClosedOnExpireErrorAndToleratesAlreadyExpired(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	cliActor := registrar.Actor{CLI: true}
@@ -425,7 +425,7 @@ func TestD61ReplaceOpenFailsClosedOnExpireErrorAndToleratesAlreadyExpired(t *tes
 	}
 }
 
-func TestD61CLIDeviceKeyFlags(t *testing.T) {
+func TestCLIDeviceKeyFlags(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	cliActor := registrar.Actor{CLI: true}
