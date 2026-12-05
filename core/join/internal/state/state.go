@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"hogman/join/internal/fsutil"
 	"hogman/join/internal/link"
@@ -40,10 +41,24 @@ type AgentConfig struct {
 	ControlCA string `json:"control_ca,omitempty"`
 }
 
+var (
+	controlCAMu     sync.Mutex
+	controlCAInited bool
+)
+
 // TrustControlCA makes this process trust the test network's control
-// certificate, and nothing else, for TLS. Must run before any TLS is used.
+// certificate for default TLS verification (used when --control-ca is set).
+// Must run before any TLS is used. Safe to call more than once in the same
+// process (x509.SetFallbackRoots panics on repeat calls). Uses a fresh
+// non-system CertPool so macOS/Windows do not bypass fallback roots via the
+// platform verifier.
 func (c *AgentConfig) TrustControlCA() {
-	if c.ControlCA == "" {
+	if c == nil || c.ControlCA == "" {
+		return
+	}
+	controlCAMu.Lock()
+	defer controlCAMu.Unlock()
+	if controlCAInited {
 		return
 	}
 	pool := x509.NewCertPool()
@@ -51,11 +66,14 @@ func (c *AgentConfig) TrustControlCA() {
 		return
 	}
 	gd := os.Getenv("GODEBUG")
-	if gd != "" {
-		gd += ","
+	if !strings.Contains(gd, "x509usefallbackroots=1") {
+		if gd != "" {
+			gd += ","
+		}
+		_ = os.Setenv("GODEBUG", gd+"x509usefallbackroots=1")
 	}
-	_ = os.Setenv("GODEBUG", gd+"x509usefallbackroots=1")
 	x509.SetFallbackRoots(pool)
+	controlCAInited = true
 }
 
 func LoadAgentConfig(dir string) (*AgentConfig, error) {

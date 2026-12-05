@@ -421,7 +421,7 @@ func (r *leaveRunner) checkCanLeaveWithRisk(t leaveTarget, o options) (leaveRisk
 }
 
 func (r *leaveRunner) defaultAssessLeaveRisk(cfg *state.AgentConfig, controlCA string) leaveRisk {
-	if st, d := agent.VerifyEndpointDetail(state.StateDir(cfg.Zone), cfg); st == agent.EndpointDown && d.Verified && d.NeedsLogin {
+	if st, d := agent.VerifyEndpointDetail(filepath.Join(r.cfgBase(), cfg.Zone), cfg); st == agent.EndpointDown && d.Verified && d.NeedsLogin {
 		return leaveRiskNone
 	}
 	if c, err := penapi.PenClient(cfg); err == nil {

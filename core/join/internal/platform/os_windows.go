@@ -45,5 +45,8 @@ func tailscaleInstallHelp() string {
 }
 
 func OpenURL(u string) {
+	if !isSafeOpenURL(u) {
+		return
+	}
 	_, _ = Run(WinSystem32("rundll32.exe"), "url.dll,FileProtocolHandler", u)
 }

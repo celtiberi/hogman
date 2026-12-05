@@ -133,13 +133,14 @@ func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, no
 		StopDetached(dir)
 		return StartDetached(bin, dir)
 	}
+	existed := ServiceConfigured(c.Zone)
 	StopAgent(dir, c)
 	if !haveUserSystemd() {
 		emitNote(note, "no user service manager here; running in the background until restart")
 		return StartDetached(bin, dir)
 	}
 	unit := RenderSystemdUnit(c.Zone, bin, dir)
-	if out, err := installSystemdUnit(UnitName(c.Zone), UnitPath(c.Zone), unit, false); err != nil {
+	if out, err := installSystemdUnit(UnitName(c.Zone), UnitPath(c.Zone), unit, !existed); err != nil {
 		if out == "" {
 			return err
 		}
@@ -334,8 +335,9 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 		pid, serr := SpawnDetached(logPath, bin, "__share-run", dir)
 		return false, pid, serr
 	}
+	existed := ShareServiceConfigured(c)
 	unit := RenderShareSystemdUnit(c, bin, dir)
-	if out, err := installSystemdUnit(ShareUnitName(c), ShareUnitPath(c), unit, true); err != nil {
+	if out, err := installSystemdUnit(ShareUnitName(c), ShareUnitPath(c), unit, !existed); err != nil {
 		if out == "" {
 			return false, 0, err
 		}

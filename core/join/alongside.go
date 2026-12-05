@@ -100,7 +100,7 @@ func reenrollExistingPen(dir string, existing *state.AgentConfig, n *penapi.Netw
 	if _, err := state.WriteStatusToken(dir); err != nil {
 		return nil, "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "authkey"), []byte(key), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(dir, "authkey"), []byte(key), 0o600); err != nil {
 		return nil, "", err
 	}
 	return cfg, handle, nil
@@ -243,7 +243,7 @@ func joinAlongside(l *link.Link, n *penapi.NetworkInfo, client *http.Client, o o
 		if _, err := state.WriteStatusToken(dir); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "authkey"), []byte(key), 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(dir, "authkey"), []byte(key), 0o600); err != nil {
 			return err
 		}
 	}

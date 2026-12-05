@@ -94,7 +94,13 @@ func Run(dir string) error {
 
 	// Serve the proxy straight away, so the setup step can watch us come up.
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	srvErr := make(chan error, 1)
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			srvErr <- err
+		}
+		close(srvErr)
+	}()
 
 	logger := fsutil.DaemonLogger()
 	monCtx, monCancel := context.WithCancel(context.Background())
@@ -143,12 +149,21 @@ func Run(dir string) error {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
-	monCancel()
-	shut, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shut)
-	return nil
+	defer signal.Stop(sig)
+	select {
+	case <-sig:
+		monCancel()
+		shut, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shut)
+		return nil
+	case err := <-srvErr:
+		monCancel()
+		if err != nil {
+			return fmt.Errorf("proxy server: %w", err)
+		}
+		return nil
+	}
 }
 
 // DefaultTombstoneBackoff is the probe backoff sequence after a control-plane
@@ -628,19 +643,36 @@ func (a *Agent) pac() string {
 			extra = a.Cfg
 		}
 		all := state.NormalizePenConfigs(state.LoadInstalledPenConfigs(a.ConfigBase), extra)
-		active := make([]*state.AgentConfig, 0, len(all))
-		for _, p := range all {
-			if a.Cfg != nil && strings.EqualFold(p.Zone, a.Cfg.Zone) {
-				if selfDeleted {
+		deleted := make([]bool, len(all))
+		if a.PeerPenDeleted != nil {
+			var wg sync.WaitGroup
+			sem := make(chan struct{}, 8)
+			for i, p := range all {
+				if a.Cfg != nil && strings.EqualFold(p.Zone, a.Cfg.Zone) {
+					deleted[i] = selfDeleted
 					continue
 				}
+				wg.Add(1)
+				sem <- struct{}{}
+				go func(idx int, cfg *state.AgentConfig) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					deleted[idx] = a.PeerPenDeleted(filepath.Join(a.ConfigBase, cfg.Zone), cfg)
+				}(i, p)
+			}
+			wg.Wait()
+		} else if selfDeleted && a.Cfg != nil {
+			for i, p := range all {
+				if strings.EqualFold(p.Zone, a.Cfg.Zone) {
+					deleted[i] = true
+				}
+			}
+		}
+		active := make([]*state.AgentConfig, 0, len(all))
+		for i, p := range all {
+			if !deleted[i] {
 				active = append(active, p)
-				continue
 			}
-			if a.PeerPenDeleted != nil && a.PeerPenDeleted(filepath.Join(a.ConfigBase, p.Zone), p) {
-				continue
-			}
-			active = append(active, p)
 		}
 		return state.RenderPAC(active)
 	}

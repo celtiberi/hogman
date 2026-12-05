@@ -587,3 +587,93 @@ func TestAuditCertsLocalShareCertSerialVerification(t *testing.T) {
 		t.Fatalf("LocalCertWarnings = %+v, want 1 warning for blind.%s", repWarn.LocalCertWarnings, zone)
 	}
 }
+
+func TestAuditCertsHardening(t *testing.T) {
+	zone := "hard.pens.example.com"
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	known := []string{"home." + zone, "notes." + zone}
+
+	// 1. Active CT entry with missing/malformed serial for a local share must fail closed.
+	localInfo := map[string]*localShareCertInfo{
+		"notes." + zone: {
+			knownSerials:     map[string]bool{"1234": true},
+			currentNotBefore: now.Add(-24 * time.Hour),
+		},
+	}
+	entries := []ctLogEntry{
+		{
+			ID:           42,
+			IssuerName:   "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:    "notes." + zone,
+			SerialNumber: "not-hex!!!",
+			NotBefore:    "2026-12-01T00:00:00",
+			NotAfter:     "2027-03-01T00:00:00",
+		},
+	}
+	rep := evaluateCTAudit(zone, "crt.sh", now, known, localInfo, nil, entries, false)
+	if rep.OK || rep.UnexpectedCount != 1 {
+		t.Fatalf("missing/invalid serial should fail closed: rep=%+v", rep)
+	}
+	if len(rep.Findings) != 1 || !rep.Findings[0].Unexpected || rep.Findings[0].LocalSerialMatch == nil || *rep.Findings[0].LocalSerialMatch {
+		t.Fatalf("expected serial mismatch finding, got %+v", rep.Findings)
+	}
+
+	// 2. extractCTEntryNames returns BOTH name_value lines AND common_name so a
+	//    rogue CN alongside a known SAN is caught.
+	mixedEntries := []ctLogEntry{
+		{
+			ID:           43,
+			IssuerName:   "C=US, O=Let's Encrypt, CN=E6",
+			NameValue:    "home." + zone,
+			CommonName:   "rogue." + zone,
+			SerialNumber: "aabbcc",
+			NotBefore:    "2026-12-01T00:00:00",
+			NotAfter:     "2027-03-01T00:00:00",
+		},
+	}
+	repCN := evaluateCTAudit(zone, "crt.sh", now, known, nil, nil, mixedEntries, false)
+	if repCN.OK || repCN.UnexpectedCount != 1 {
+		t.Fatalf("unexpected CommonName alongside known NameValue must fail audit: rep=%+v", repCN)
+	}
+
+	// 3. loadLocalShareCertInfo warns whenever the current leaf .crt is missing,
+	//    even when issued-serials history is present (while still loading history).
+	sharesDir := t.TempDir()
+	shareDir := filepath.Join(sharesDir, zone, "notes")
+	if err := os.MkdirAll(shareDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&state.ShareConfig{
+		Zone:        zone,
+		Name:        "notes",
+		LoginServer: "https://" + zone,
+		Target:      "http://127.0.0.1:8080",
+	}).Save(shareDir); err != nil {
+		t.Fatal(err)
+	}
+	sharedACME := filepath.Join(sharesDir, "acme")
+	if err := os.MkdirAll(sharedACME, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedACME, share.IssuedSerialsFilename), []byte("notes."+zone+" deadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, warns := loadLocalShareCertInfo(zone, sharesDir)
+	if len(warns) != 1 || !strings.Contains(warns[0], "notes."+zone) {
+		t.Fatalf("expected warning when leaf .crt is missing despite history, got warns=%v", warns)
+	}
+	if loaded["notes."+zone] == nil || !loaded["notes."+zone].knownSerials["deadbeef"] {
+		t.Fatalf("expected historical serials to remain loaded, got %+v", loaded)
+	}
+
+	// 4. ctCheckRedirect rejects cross-host HTTPS redirects.
+	origReq, _ := http.NewRequest(http.MethodGet, "https://crt.sh/?q=%.example.com", nil)
+	crossReq, _ := http.NewRequest(http.MethodGet, "https://evil.example/?q=1", nil)
+	if err := ctCheckRedirect(crossReq, []*http.Request{origReq}); err == nil || !strings.Contains(err.Error(), "cross-host") {
+		t.Fatalf("ctCheckRedirect allowed cross-host redirect: err=%v", err)
+	}
+	sameReq, _ := http.NewRequest(http.MethodGet, "https://crt.sh/other", nil)
+	if err := ctCheckRedirect(sameReq, []*http.Request{origReq}); err != nil {
+		t.Fatalf("ctCheckRedirect rejected same-host redirect: %v", err)
+	}
+}

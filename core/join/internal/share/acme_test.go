@@ -1872,3 +1872,112 @@ func TestShareCertManagerUsesP384LeafKeySource(t *testing.T) {
 		}
 	}
 }
+
+func TestShareACMEHardeningFixes(t *testing.T) {
+	// 1. Too-many-failed-authorizations 429 must NOT trigger fallback CA failover.
+	failedAuthProb := acme.Problem{
+		Status: http.StatusTooManyRequests,
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Detail: "too many failed authorizations recently: retry after 2026-12-05 22:00:00 UTC",
+	}
+	if ShouldFailoverACME(failedAuthProb) {
+		t.Fatal("ShouldFailoverACME returned true for too-many-failed-authorizations 429, want false")
+	}
+	subProb := acme.Problem{
+		Status: http.StatusTooManyRequests,
+		Type:   "urn:ietf:params:acme:error:rateLimited",
+		Subproblems: []acme.Subproblem{{
+			Detail: "Error creating new order :: too many failed authorizations (5)",
+		}},
+	}
+	if ShouldFailoverACME(subProb) {
+		t.Fatal("ShouldFailoverACME returned true for subproblem too-many-failed-authorizations 429, want false")
+	}
+
+	// 2. Non-HTTPS or credential-bearing ACME CA URLs must be rejected.
+	for _, tc := range []struct {
+		name, pri, fb string
+	}{
+		{"http primary", "http://acme.example.com/dir", ""},
+		{"http fallback", "https://acme.example.com/dir", "http://fb.example.com/dir"},
+		{"userinfo primary", "https://user:pass@acme.example.com/dir", ""},
+		{"empty host", "https:///dir", ""},
+	} {
+		_, err := NewCertManager(ACMEConfig{
+			Zone:       "test.pens.example.com",
+			Host:       "blog.test.pens.example.com",
+			StorageDir: t.TempDir(),
+			PrimaryCA:  tc.pri,
+			FallbackCA: tc.fb,
+			HTTPClient: &http.Client{Timeout: time.Second},
+		})
+		if err == nil {
+			t.Errorf("%s: NewCertManager succeeded, want error", tc.name)
+		}
+	}
+
+	// 3. newSyncConfig must forward only cert_obtained (not cert_failed), so
+	//    synchronous Ensure failures never enqueue spurious failoverCh signals.
+	dir := t.TempDir()
+	cm, err := NewCertManager(ACMEConfig{
+		Zone:       "sync.pens.example.com",
+		Host:       "blog.sync.pens.example.com",
+		StorageDir: dir,
+		PrimaryCA:  "https://acme-primary.example.test/directory",
+		FallbackCA: "https://acme-fallback.example.test/directory",
+		HTTPClient: &http.Client{Timeout: time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cm.Close()
+
+	syncCfg := cm.newSyncConfig(context.Background(), cm.primaryCfg, cm.primaryIss)
+	_ = syncCfg.OnEvent(context.Background(), "cert_failed", map[string]any{
+		"renewal": true,
+		"error":   acme.Problem{Status: http.StatusServiceUnavailable},
+	})
+	select {
+	case <-cm.failoverCh:
+		t.Fatal("syncCfg OnEvent forwarded cert_failed into failoverCh")
+	default:
+	}
+
+	// 4. Concurrent recordIssuedSerial calls remain race-free and deduplicated.
+	certPath := "certificates/test/blog.sync.pens.example.com/blog.sync.pens.example.com.crt"
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(0x1234abcd),
+		DNSNames:     []string{"blog.sync.pens.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := cm.storage.Store(context.Background(), certPath, certPEM); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cm.recordIssuedSerial(context.Background(), "blog.sync.pens.example.com", certPath)
+		}()
+	}
+	wg.Wait()
+	hist, err := os.ReadFile(filepath.Join(dir, IssuedSerialsFilename))
+	if err != nil {
+		t.Fatalf("read issued-serials: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(hist)), "\n")
+	if len(lines) != 1 || lines[0] != "blog.sync.pens.example.com 1234abcd" {
+		t.Fatalf("issued-serials = %q, want single deduplicated line", string(hist))
+	}
+}

@@ -168,9 +168,37 @@ func isDuplicateCertRateLimitErr(err error) bool {
 	return errors.As(err, &prob) && isDuplicateCertRateLimitProblem(prob)
 }
 
+func isTooManyFailedAuthDetail(detail string) bool {
+	return strings.Contains(strings.ToLower(detail), "too many failed authorizations")
+}
+
+// isTooManyFailedAuthProblem reports whether an ACME problem is Let's
+// Encrypt's "Failed Validations" (5 failed authorizations / 1h) 429 limit.
+// Failing over to the shared fallback CA when DNS validation is failing would
+// burn shared EAB credentials without fixing validation.
+func isTooManyFailedAuthProblem(prob acme.Problem) bool {
+	if isTooManyFailedAuthDetail(prob.Detail) {
+		return true
+	}
+	for _, sub := range prob.Subproblems {
+		if isTooManyFailedAuthDetail(sub.Detail) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTooManyFailedAuthErr(err error) bool {
+	var prob acme.Problem
+	return errors.As(err, &prob) && isTooManyFailedAuthProblem(prob)
+}
+
 const (
 	duplicateCertMinRetryDelay = time.Hour
 	duplicateCertMaxRetryDelay = 48 * time.Hour
+	failedAuthMinRetryDelay    = 15 * time.Minute
+	failedAuthDefaultDelay     = 30 * time.Minute
+	failedAuthMaxRetryDelay    = 6 * time.Hour
 )
 
 var retryAfterDetailRE = regexp.MustCompile(`(?i)retry after\s+([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s*UTC|Z|[+-][0-9]{2}:[0-9]{2}))`)
@@ -217,10 +245,34 @@ func parseRetryAfterFromDetail(detail string, now time.Time) (time.Duration, boo
 	return 0, false
 }
 
+func failedAuthRetryDelay(err error, now time.Time) time.Duration {
+	d := failedAuthDefaultDelay
+	var prob acme.Problem
+	if errors.As(err, &prob) {
+		if parsed, ok := parseRetryAfterFromDetail(prob.Detail, now); ok {
+			d = parsed
+		} else {
+			for _, sub := range prob.Subproblems {
+				if parsed, ok := parseRetryAfterFromDetail(sub.Detail, now); ok {
+					d = parsed
+					break
+				}
+			}
+		}
+	}
+	if d < failedAuthMinRetryDelay {
+		return failedAuthMinRetryDelay
+	}
+	if d > failedAuthMaxRetryDelay {
+		return failedAuthMaxRetryDelay
+	}
+	return d
+}
+
 // ShouldFailoverACME returns true only for CA rate limits, CA 5xx responses,
 // or CA transport/outage failures, never for DNS-side failures (including the
-// registrar's 429 rate limits), caller cancellations, or duplicate-certificate
-// ("exact set of identifiers") 429 limits.
+// registrar's 429 rate limits), caller cancellations, duplicate-certificate
+// ("exact set of identifiers") 429 limits, or failed-authorization 429 limits.
 func ShouldFailoverACME(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
@@ -231,7 +283,7 @@ func ShouldFailoverACME(err error) bool {
 	}
 	var prob acme.Problem
 	if errors.As(err, &prob) {
-		if isDuplicateCertRateLimitProblem(prob) {
+		if isDuplicateCertRateLimitProblem(prob) || isTooManyFailedAuthProblem(prob) {
 			return false
 		}
 		if prob.Status == http.StatusTooManyRequests || prob.Status >= 500 || strings.HasSuffix(prob.Type, ":rateLimited") {
@@ -445,6 +497,7 @@ type CertManager struct {
 	fallbackIss *certmagic.ACMEIssuer
 
 	renewMu              sync.Mutex
+	accountMu            sync.Mutex
 	closeOnce            sync.Once
 	failoverCh           chan struct{}
 	backoff              []time.Duration
@@ -452,6 +505,14 @@ type CertManager struct {
 	maxInProcessAttempts int
 	now                  func() time.Time
 	waitFn               func(context.Context, time.Duration) error
+}
+
+func validateACMECAURL(label, raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
+		return fmt.Errorf("acme: %s %q must be an https:// URL without credentials", label, raw)
+	}
+	return nil
 }
 
 func NewCertManager(cfg ACMEConfig) (*CertManager, error) {
@@ -474,6 +535,14 @@ func NewCertManager(cfg ACMEConfig) (*CertManager, error) {
 	}
 	if cfg.PrimaryCA == "" {
 		cfg.PrimaryCA = certmagic.LetsEncryptProductionCA
+	}
+	if err := validateACMECAURL("primary CA URL", cfg.PrimaryCA); err != nil {
+		return nil, err
+	}
+	if cfg.FallbackCA != "" {
+		if err := validateACMECAURL("fallback CA URL", cfg.FallbackCA); err != nil {
+			return nil, err
+		}
 	}
 	if len(cfg.Resolvers) == 0 {
 		cfg.Resolvers = []string{"1.1.1.1:53", "8.8.8.8:53"}
@@ -587,6 +656,13 @@ func (m *CertManager) recordIssuedSerial(ctx context.Context, ident, storageCert
 	}
 	histPath := filepath.Join(m.cfg.StorageDir, IssuedSerialsFilename)
 	line := fqdn + " " + serial
+	lockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const serialsLockKey = "hogman_issued_serials"
+	if err := m.storage.Lock(lockCtx, serialsLockKey); err != nil {
+		return
+	}
+	defer func() { _ = m.storage.Unlock(context.Background(), serialsLockKey) }()
 	// Best-effort dedup before appending; never block or fail certificate issuance.
 	if existing, err := os.ReadFile(histPath); err == nil {
 		for _, l := range strings.Split(string(existing), "\n") {
@@ -600,6 +676,7 @@ func (m *CertManager) recordIssuedSerial(ctx context.Context, ident, storageCert
 		return
 	}
 	_, _ = f.WriteString(line + "\n")
+	_ = f.Sync()
 	_ = f.Close()
 }
 
@@ -648,6 +725,8 @@ func (m *CertManager) newManagedConfig(caURL string, withEAB bool) (*certmagic.C
 	}
 	if withEAB {
 		tmpl.NewAccountFunc = func(ctx context.Context, iss *certmagic.ACMEIssuer, acct acme.Account) (acme.Account, error) {
+			m.accountMu.Lock()
+			defer m.accountMu.Unlock()
 			var pair struct {
 				KID        string `json:"kid"`
 				HMACB64URL string `json:"hmac_b64url"`
@@ -675,13 +754,32 @@ func (m *CertManager) newManagedConfig(caURL string, withEAB bool) (*certmagic.C
 }
 
 func (m *CertManager) newSyncConfig(ctx context.Context, cfg *certmagic.Config, iss *certmagic.ACMEIssuer) *certmagic.Config {
+	var onEvent func(context.Context, string, map[string]any) error
+	if cfg != nil && cfg.OnEvent != nil {
+		onEvent = func(ctx context.Context, event string, data map[string]any) error {
+			if event != "cert_obtained" {
+				return nil
+			}
+			return cfg.OnEvent(ctx, event, data)
+		}
+	}
 	return certmagic.New(m.cache, certmagic.Config{
 		Storage:   m.storage,
 		KeySource: certmagic.StandardKeyGenerator{KeyType: certmagic.P384},
-		OnEvent:   cfg.OnEvent,
+		OnEvent:   onEvent,
 		Logger:    m.logger,
 		Issuers:   []certmagic.Issuer{syncIssuer(ctx, m.storage, iss)},
 	})
+}
+
+func (m *CertManager) evictCachedCert(issuerKey string) {
+	if m.cache == nil || issuerKey == "" {
+		return
+	}
+	m.cache.RemoveManaged([]certmagic.SubjectIssuer{{
+		Subject:   m.host,
+		IssuerKey: issuerKey,
+	}})
 }
 
 func (m *CertManager) syncCert(ctx context.Context, cfg *certmagic.Config, iss *certmagic.ACMEIssuer) error {
@@ -1035,6 +1133,9 @@ func (m *CertManager) Ensure(ctx context.Context) error {
 
 	err := m.syncCert(ctx, m.primaryCfg, m.primaryIss)
 	if err == nil {
+		if m.fallbackIss != nil {
+			m.evictCachedCert(m.fallbackIss.IssuerKey())
+		}
 		_, _ = m.primaryCfg.CacheManagedCertificate(ctx, m.host)
 		m.clearRetryState()
 		return nil
@@ -1048,6 +1149,7 @@ func (m *CertManager) Ensure(ctx context.Context) error {
 	if fbErr != nil {
 		return fmt.Errorf("primary failed (%w); fallback failed: %v", err, fbErr)
 	}
+	m.evictCachedCert(m.primaryIss.IssuerKey())
 	_, _ = m.fallbackCfg.CacheManagedCertificate(ctx, m.host)
 	m.clearRetryState()
 	return nil
@@ -1139,6 +1241,16 @@ func (m *CertManager) EnsureWithBackoff(ctx context.Context) error {
 				"host", m.host, "err", last, "next_retry", delay)
 			return last
 		}
+		if isTooManyFailedAuthErr(last) {
+			delay := failedAuthRetryDelay(last, m.currentTime())
+			st.Failures++
+			st.NextAttempt = m.currentTime().UTC().Add(delay)
+			st.ExplicitRetryAfter = true
+			m.saveRetryState(st)
+			m.log().Error("acme: too many failed authorizations; backing off without fallback CA",
+				"host", m.host, "err", last, "next_retry", delay)
+			return last
+		}
 		if IsNonRetryableCertErr(last) {
 			return last
 		}
@@ -1177,6 +1289,7 @@ func (m *CertManager) RunFailoverLoop(ctx context.Context) {
 			if err := m.syncCert(ctx, m.fallbackCfg, m.fallbackIss); err != nil {
 				m.log().Warn("acme: fallback renewal failed", "host", m.host, "err", err)
 			} else {
+				m.evictCachedCert(m.primaryIss.IssuerKey())
 				_, _ = m.fallbackCfg.CacheManagedCertificate(ctx, m.host)
 			}
 			m.renewMu.Unlock()

@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -328,7 +329,11 @@ func DownloadVerifiedBinaryURLWithProgress(client *http.Client, urlStr, binName,
 	if resp.StatusCode != http.StatusOK {
 		return "", link.Errorf("server returned HTTP %d for %s", resp.StatusCode, urlStr)
 	}
-	f, err := os.CreateTemp(tmpDir, "download-*")
+	pattern := "download-*"
+	if runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(binName), ".exe") {
+		pattern = "download-*.exe"
+	}
+	f, err := os.CreateTemp(tmpDir, pattern)
 	if err != nil {
 		return "", err
 	}
@@ -359,6 +364,12 @@ func DownloadVerifiedBinaryURLWithProgress(client *http.Client, urlStr, binName,
 	gotHex := strings.ToLower(hex.EncodeToString(h.Sum(nil)))
 	if !DigestEqualHex(gotHex, wantHex) {
 		return "", link.Errorf("downloaded %s failed SHA-256 verification: expected %s, got %s", binName, wantHex, gotHex)
+	}
+	if err := f.Chmod(0o700); err != nil {
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		return "", err
 	}
 	if err := f.Close(); err != nil {
 		return "", err
@@ -401,6 +412,9 @@ func StageAndVerify(srcPath, dstPath, wantHex string) error {
 		return link.Errorf("staged binary for %s failed SHA-256 check (%s != %s)", dstPath, gotHex, wantHex)
 	}
 	if err := tmp.Chmod(0o755); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
