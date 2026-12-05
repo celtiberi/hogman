@@ -15,12 +15,21 @@
 # Usage: curl -fsS https://<address>/start | sh -s -- '<invite link or code>' [hogman options]
 set -eu
 
+valid_host() {
+  _vh="$1"
+  case "$_vh" in
+    ""|[!a-zA-Z0-9]*|*[!a-zA-Z0-9.:-]*|*..*) return 1 ;;
+  esac
+  [ "${#_vh}" -le 253 ] || return 1
+  return 0
+}
+
 # Pen gate host baked in by registrar at serve time (empty in static source).
 HOGMAN_BAKED_HOST=""
 if [ -n "$HOGMAN_BAKED_HOST" ]; then
-  case "$HOGMAN_BAKED_HOST" in
-    ""|*[!a-zA-Z0-9.:-]*) printf '\n✗ unexpected baked host: %s\n' "$HOGMAN_BAKED_HOST" >&2; exit 1 ;;
-  esac
+  if ! valid_host "$HOGMAN_BAKED_HOST"; then
+    printf '\n✗ unexpected baked host: %s\n' "$HOGMAN_BAKED_HOST" >&2; exit 1
+  fi
   if [ -n "${HOGMAN_EXPECTED_HOST:-}" ]; then
     _baked_lc="$(printf '%s' "$HOGMAN_BAKED_HOST" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
     _exp_lc="$(printf '%s' "$HOGMAN_EXPECTED_HOST" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
@@ -70,8 +79,16 @@ esac
 arch="$(uname -m)"
 file="hogman-$os-$arch"
 
-if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum "$1" | cut -d' ' -f1; }
-elif command -v shasum >/dev/null 2>&1; then sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
+if command -v sha256sum >/dev/null 2>&1; then
+  sum() {
+    _sum_out="$(sha256sum "$1")" || return 1
+    printf '%s\n' "${_sum_out%% *}" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'
+  }
+elif command -v shasum >/dev/null 2>&1; then
+  sum() {
+    _sum_out="$(shasum -a 256 "$1")" || return 1
+    printf '%s\n' "${_sum_out%% *}" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'
+  }
 else die "no sha256sum or shasum on this computer to check the download with"; fi
 
 _cleanup_dl() {
@@ -82,10 +99,31 @@ _cleanup_dl() {
   trap - EXIT INT TERM
 }
 
+_curl_fetch() {
+  _allow_redir="$1"
+  _progress="$2"
+  _url="$3"
+  _dest="$4"
+  if [ "$_allow_redir" = 1 ]; then
+    if [ "$_progress" = 1 ]; then
+      curl -fL --progress-bar --max-redirs 5 --connect-timeout 15 --max-time 120 --proto =https --proto-redir =https "$_url" -o "$_dest"
+    else
+      curl -fsSL --max-redirs 5 --connect-timeout 15 --max-time 120 --proto =https --proto-redir =https "$_url" -o "$_dest"
+    fi
+  else
+    if [ "$_progress" = 1 ]; then
+      curl -f --progress-bar --connect-timeout 15 --max-time 120 --proto =https "$_url" -o "$_dest"
+    else
+      curl -fsS --connect-timeout 15 --max-time 120 --proto =https "$_url" -o "$_dest"
+    fi
+  fi
+}
+
 download_and_install() {
   _src_label="$1"
   _sums_url="$2"
   _bin_url="$3"
+  _allow_redir="${4:-0}"
   _tmp=""
   _stage=""
   _tmp="$(mktemp -d "${TMPDIR:-/tmp}/hogman.XXXXXX")" || return 4
@@ -94,21 +132,47 @@ download_and_install() {
   trap 'trap - EXIT; _cleanup_dl; exit 143' TERM
   say ""
   say "• Downloading hogman for $os $arch from $_src_label"
-  curl -fsSL --proto =https --proto-redir =https "$_sums_url" -o "$_tmp/SHA256SUMS" || {
+  _curl_fetch "$_allow_redir" 0 "$_sums_url" "$_tmp/SHA256SUMS" || {
     _cleanup_dl; return 1
   }
-  _want="$(awk -v f="$file" '{ sub(/\r$/, "") } $2 == f || $2 == "*" f { print $1; exit }' "$_tmp/SHA256SUMS")"
+  _want="$(awk -v f="$file" '
+    {
+      sub(/\r$/, "")
+      if ($0 ~ /^[0-9a-fA-F]{64} [ \*]/) {
+        digest = tolower(substr($0, 1, 64))
+        name = substr($0, 67)
+        if (name == f) {
+          count++
+          found = digest
+        }
+      }
+    }
+    END {
+      if (count == 1) print found
+      else if (count > 1) exit 9
+    }
+  ' "$_tmp/SHA256SUMS")" || {
+    _awk_rc=$?
+    _cleanup_dl
+    if [ "$_awk_rc" -eq 9 ]; then
+      die "SHA256SUMS lists $file more than once; refusing download"
+    fi
+    return 2
+  }
   [ -n "$_want" ] || { _cleanup_dl; return 2; }
   if [ -t 2 ] && [ "${TERM:-}" != "dumb" ] && [ "${HOGMAN_NO_SPINNER:-}" != "1" ]; then
-    curl -fL --progress-bar --proto =https --proto-redir =https "$_bin_url" -o "$_tmp/hogman" || {
+    _curl_fetch "$_allow_redir" 1 "$_bin_url" "$_tmp/hogman" || {
       _cleanup_dl; return 3
     }
   else
-    curl -fsSL --proto =https --proto-redir =https "$_bin_url" -o "$_tmp/hogman" || {
+    _curl_fetch "$_allow_redir" 0 "$_bin_url" "$_tmp/hogman" || {
       _cleanup_dl; return 3
     }
   fi
-  _got="$(sum "$_tmp/hogman")"
+  _got="$(sum "$_tmp/hogman")" || {
+    _cleanup_dl
+    die "could not compute SHA-256 of the downloaded binary; not running it"
+  }
   if [ "$_got" != "$_want" ]; then
     _cleanup_dl
     die "the download doesn't match its published SHA-256 (want $_want, got $_got); not running it"
@@ -136,13 +200,15 @@ for cfg in "$config_base"/*/config.json; do
   [ -f "$cfg" ] || continue
   has_pens=1
   ls_host="$(sed -n 's/.*"login_server"[[:space:]]*:[[:space:]]*"https:\/\/\([^/"[:space:]]*\)".*/\1/p' "$cfg" | head -n 1)"
-  case "$ls_host" in
-    ""|*[!a-zA-Z0-9.:-]*) ls_host="" ;;
-  esac
+  valid_host "$ls_host" || ls_host=""
   if [ -n "$ls_host" ]; then
     [ -z "$first_pen_host" ] && first_pen_host="$ls_host"
-    if [ -n "${HOGMAN_EXPECTED_HOST:-}" ] && [ "$ls_host" = "$HOGMAN_EXPECTED_HOST" ]; then
-      host_in_pens=1
+    if [ -n "${HOGMAN_EXPECTED_HOST:-}" ]; then
+      _ls_lc="$(printf '%s' "$ls_host" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+      _exp_lc="$(printf '%s' "$HOGMAN_EXPECTED_HOST" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+      if [ "$_ls_lc" = "$_exp_lc" ]; then
+        host_in_pens=1
+      fi
     fi
   fi
 done
@@ -164,23 +230,21 @@ if [ "$link_stdin" != 1 ] && [ -z "$link" ] && [ $# -eq 0 ] && [ "$has_pens" = 1
   say "• Existing Hogman pen(s) found on this computer — installing ~/hogman and running update"
   installed=0
   if [ -n "${HOGMAN_EXPECTED_HOST:-}" ]; then
-    case "$HOGMAN_EXPECTED_HOST" in
-      ""|*[!a-zA-Z0-9.:-]*) die "unexpected host: $HOGMAN_EXPECTED_HOST" ;;
-    esac
+    valid_host "$HOGMAN_EXPECTED_HOST" || die "unexpected host: $HOGMAN_EXPECTED_HOST"
     download_and_install "$HOGMAN_EXPECTED_HOST" \
       "https://$HOGMAN_EXPECTED_HOST/join/dl/SHA256SUMS" \
-      "https://$HOGMAN_EXPECTED_HOST/join/dl/$file" && installed=1 || true
+      "https://$HOGMAN_EXPECTED_HOST/join/dl/$file" 0 && installed=1 || true
   else
     if [ -n "$first_pen_host" ]; then
       download_and_install "$first_pen_host" \
         "https://$first_pen_host/join/dl/SHA256SUMS" \
-        "https://$first_pen_host/join/dl/$file" && installed=1 || true
+        "https://$first_pen_host/join/dl/$file" 0 && installed=1 || true
     fi
     if [ "$installed" != 1 ]; then
       gh_base="https://github.com/celtiberi/hogman/releases/latest/download"
       download_and_install "GitHub Releases" \
         "$gh_base/hogman-SHA256SUMS" \
-        "$gh_base/$file" && installed=1 || true
+        "$gh_base/$file" 1 && installed=1 || true
     fi
   fi
   [ "$installed" = 1 ] || die "could not download $file; try: curl -fsSL --proto '=https' --proto-redir '=https' -o ~/hogman https://hogman.network/dl/$file && chmod +x ~/hogman && ~/hogman update"
@@ -214,9 +278,7 @@ case "$link" in
     if [ -z "${HOGMAN_EXPECTED_HOST:-}" ]; then
       die "short token requires HOGMAN_EXPECTED_HOST; paste the full https://<host>/join#... link instead"
     fi
-    case "$HOGMAN_EXPECTED_HOST" in
-      ""|*[!a-zA-Z0-9.:-]*) die "unexpected host: $HOGMAN_EXPECTED_HOST" ;;
-    esac
+    valid_host "$HOGMAN_EXPECTED_HOST" || die "unexpected host: $HOGMAN_EXPECTED_HOST"
     _frag="$link"
     case "$_frag" in
       t=*)
@@ -241,9 +303,7 @@ case "$link" in
     if [ -z "${HOGMAN_EXPECTED_HOST:-}" ]; then
       die "short code requires HOGMAN_EXPECTED_HOST; paste the full https://<host>/join#${_prefix}=... link or <pen>/<code> instead"
     fi
-    case "$HOGMAN_EXPECTED_HOST" in
-      ""|*[!a-zA-Z0-9.:-]*) die "unexpected host: $HOGMAN_EXPECTED_HOST" ;;
-    esac
+    valid_host "$HOGMAN_EXPECTED_HOST" || die "unexpected host: $HOGMAN_EXPECTED_HOST"
     if ! canon_pen_code "$_raw_code"; then
       die "that doesn't look like a Hogman code (invalid code)"
     fi
@@ -263,9 +323,7 @@ case "$link" in
               if [ -z "${HOGMAN_EXPECTED_HOST:-}" ]; then
                 die "short pen code with an explicit host requires HOGMAN_EXPECTED_HOST; paste the full https://<host>/join#c=... link instead"
               fi
-              case "$_left" in
-                ""|*[!a-zA-Z0-9.:-]*) die "the link's address looks wrong: $_left" ;;
-              esac
+              valid_host "$_left" || die "the link's address looks wrong: $_left"
               _left_lc="$(printf '%s' "$_left" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
               _exp_lc="$(printf '%s' "$HOGMAN_EXPECTED_HOST" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
               if [ "$_left_lc" != "$_exp_lc" ]; then
@@ -298,14 +356,30 @@ case "$link" in
 esac
 host="${link#https://}"
 host="${host%%/*}"
-case "$host" in
-  ""|*[!a-zA-Z0-9.:-]*) die "the link's address looks wrong: $host" ;;
-esac
+valid_host "$host" || die "the link's address looks wrong: $host"
 # Anchor the path strictly to non-empty /join#[tkcdsi]=... on that exact host.
 case "$link" in
   "https://$host/join#t=&"*|"https://$host/join#k=&"*)
     die "that doesn't look like a Hogman invite link (empty token)" ;;
-  "https://$host/join#t="?*|"https://$host/join#k="?*) ;;
+  "https://$host/join#t="?*)
+    _tok="${link#https://$host/join#t=}"
+    case "$_tok" in
+      ""|*[!a-zA-Z0-9._-]*) die "that doesn't look like a Hogman invite link (invalid token)" ;;
+    esac
+    ;;
+  "https://$host/join#k="?*)
+    _rest="${link#https://$host/join#k=}"
+    _tok="${_rest%%&*}"
+    if [ "$_rest" != "$_tok" ]; then
+      case "${_rest#*&}" in
+        for=share|fresh=1) ;;
+        *) die "that doesn't look like a Hogman invite link (unexpected fragment parameters)" ;;
+      esac
+    fi
+    case "$_tok" in
+      ""|*[!a-zA-Z0-9._-]*) die "that doesn't look like a Hogman invite link (invalid token)" ;;
+    esac
+    ;;
   "https://$host/join#c="?*|"https://$host/join#d="?*|"https://$host/join#s="?*|"https://$host/join#i="?*)
     _frag="${link#https://$host/join#}"
     _prefix="${_frag%%=*}"

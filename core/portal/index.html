@@ -100,7 +100,7 @@
         </div>
         <p class="muted hint" id="sites-empty" hidden>No sites yet. Click <strong>+ Add a site</strong> to put a web app or folder from this computer or another computer into this pen.</p>
         <ul class="devices site-grid" id="directory"></ul>
-        <p class="error" id="sites-err" hidden></p>
+        <p class="error" id="sites-err" role="alert" hidden></p>
         <p class="muted hint" id="sites-info" role="status" aria-live="polite" hidden></p>
       </section>
 
@@ -211,7 +211,7 @@
               </details>
             </div>
 
-            <p class="error" id="host-remote-err" hidden></p>
+            <p class="error" id="host-remote-err" role="alert" hidden></p>
           </div>
         </div>
 
@@ -251,7 +251,7 @@
               </div>
             </div>
           </div>
-          <p class="error" id="adderr" hidden></p>
+          <p class="error" id="adderr" role="alert" hidden></p>
           <p class="muted small card-foot-tip" id="device-card-host-tip">Want to host an app from another computer instead? Use <a href="#host">Sites &rarr; Add a site</a>.</p>
         </div>
 
@@ -267,12 +267,12 @@
 
         <p class="muted hint" id="devices-empty" hidden>No matching devices.</p>
         <ul class="devices" id="devices"></ul>
-        <p class="error" id="devices-err" hidden></p>
+        <p class="error" id="devices-err" role="alert" hidden></p>
 
         <div id="pending-keys-wrap" class="pending-keys-wrap" hidden>
           <h3 id="pending-keys-title">Pending setup links</h3>
           <ul class="devices" id="pending-keys"></ul>
-          <p class="error" id="pending-keys-err" hidden></p>
+          <p class="error" id="pending-keys-err" role="alert" hidden></p>
         </div>
       </section>
     </div>
@@ -296,7 +296,7 @@
           </form>
           <ul class="devices" id="members"></ul>
           <p class="more-row"><button id="herd-more" type="button" hidden>Show more</button></p>
-          <p class="error" id="herd-err" hidden></p>
+          <p class="error" id="herd-err" role="alert" hidden></p>
         </div>
       </section>
     </div>
@@ -331,7 +331,7 @@
             </div>
           </div>
         </div>
-        <p class="error" id="invite-err" hidden></p>
+        <p class="error" id="invite-err" role="alert" hidden></p>
         <h3 id="invites-title" hidden>Open invites</h3>
         <ul class="devices" id="invites"></ul>
       </section>
@@ -405,7 +405,7 @@
         </div>
 
         <p class="muted small" id="pen-code-info" role="status" aria-live="polite" hidden></p>
-        <p class="error" id="pen-code-err" hidden></p>
+        <p class="error" id="pen-code-err" role="alert" hidden></p>
       </section>
     </div>
 
@@ -423,7 +423,7 @@
         <p class="muted hint" id="audit-empty" hidden>No activity recorded yet.</p>
         <ul class="devices audit-list" id="audit-list"></ul>
         <p class="more-row"><button id="audit-more" type="button" hidden>Show more</button></p>
-        <p class="error" id="audit-err" hidden></p>
+        <p class="error" id="audit-err" role="alert" hidden></p>
       </section>
     </div>
 
@@ -435,7 +435,7 @@
         </div>
         <dl class="settings-kv" id="settings-kv"></dl>
         <p class="btn-row" id="settings-renew-row" hidden></p>
-        <p class="error" id="settings-plan-err" hidden></p>
+        <p class="error" id="settings-plan-err" role="alert" hidden></p>
       </section>
 
       <section id="pen-delete" class="panel danger-panel" hidden>
@@ -457,7 +457,7 @@
               <button id="pen-delete-cancel" class="link" type="button">Cancel</button>
             </div>
           </form>
-          <p class="error" id="pen-delete-err" hidden></p>
+          <p class="error" id="pen-delete-err" role="alert" hidden></p>
         </div>
       </section>
     </div>

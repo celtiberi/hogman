@@ -2,6 +2,14 @@ import { copyToClipboard, el, formatTimestamp, setQR, showErrorIn } from './dom.
 
 export function createInvitesSection({ doc, api, pressTwice, clipboard, getMe }) {
   const $ = id => doc.getElementById(id);
+  let activeInviteId = null;
+
+  function clearActiveInvite() {
+    activeInviteId = null;
+    if ($('invite-new')) $('invite-new').hidden = true;
+    if ($('invite-link')) $('invite-link').textContent = '';
+    if ($('invite-qr')) setQR($('invite-qr'), '', false);
+  }
 
   async function load() {
     const me = getMe();
@@ -28,6 +36,9 @@ export function createInvitesSection({ doc, api, pressTwice, clipboard, getMe })
           showErrorIn(doc, 'invite-err', e);
           return;
         }
+        if (activeInviteId != null && activeInviteId === i.id) {
+          clearActiveInvite();
+        }
         await load().catch(e => showErrorIn(doc, 'invite-err', e));
       };
       li.append(rv);
@@ -46,6 +57,7 @@ export function createInvitesSection({ doc, api, pressTwice, clipboard, getMe })
     $('invite-make').disabled = true;
     try {
       const r = await api('POST', '/invites', { note });
+      activeInviteId = r.id ?? null;
       setQR($('invite-qr'), r.qr_svg, true);
       $('invite-link').textContent = r.url;
       $('invite-exp').textContent = `Works once, until ${formatTimestamp(r.expires_at)}.`;
@@ -370,6 +382,9 @@ export function createHerdSection({
   onAuditChanged,
   onOverviewChanged,
   onPenCodeChanged = null,
+  onOwnersChanged = null,
+  setTimerFn = (fn, ms) => setTimeout(fn, ms),
+  clearTimerFn = id => clearTimeout(id),
 }) {
   const $ = id => doc.getElementById(id);
   const herd = { q: '', offset: 0, total: 0, unfilteredTotal: null, seq: 0 };
@@ -448,7 +463,19 @@ export function createHerdSection({
       };
       return b;
     };
-    const redraw = () => li.replaceWith(memberRow(m));
+    const redraw = () => {
+      const hadFocus = Boolean(
+        doc.activeElement && typeof li.contains === 'function' && li.contains(doc.activeElement),
+      );
+      const next = memberRow(m);
+      li.replaceWith(next);
+      if (hadFocus && typeof next.querySelector === 'function') {
+        const manageBtn = next.querySelector('.manage-btn');
+        if (manageBtn && typeof manageBtn.focus === 'function') {
+          manageBtn.focus();
+        }
+      }
+    };
 
     const accessGroup = el(doc, 'div', 'drawer-group');
     accessGroup.append(el(doc, 'span', 'drawer-label', 'Access'));
@@ -508,6 +535,7 @@ export function createHerdSection({
           onOverviewChanged();
           onAuditChanged();
           if (onPenCodeChanged) onPenCodeChanged();
+          if (onOwnersChanged) onOwnersChanged();
         }));
     }
     if (me.is_owner && m.role === 'owner') {
@@ -521,6 +549,7 @@ export function createHerdSection({
           onOverviewChanged();
           onAuditChanged();
           if (onPenCodeChanged) onPenCodeChanged();
+          if (onOwnersChanged) onOwnersChanged();
         }));
     }
     if (roleBtns.length) {
@@ -550,25 +579,35 @@ export function createHerdSection({
     const seq = ++herd.seq; // a slow answer to an old search must not win
     const r = await api('GET', `/admin/herd?q=${encodeURIComponent(herd.q)}&offset=${herd.offset}`);
     if (seq !== herd.seq) return;
+    const members = Array.isArray(r && r.members) ? r.members : [];
+    const total = typeof (r && r.total) === 'number' ? r.total : members.length;
     if (!more) $('members').replaceChildren();
-    for (const m of r.members) $('members').append(memberRow(m));
-    herd.total = r.total;
-    if (!herd.q) herd.unfilteredTotal = r.total;
-    herd.offset += r.members.length;
+    for (const m of members) $('members').append(memberRow(m));
+    herd.total = total;
+    if (!herd.q) herd.unfilteredTotal = total;
+    herd.offset += members.length;
     updateCount();
     onOverviewChanged();
   }
 
   let searchTimer = null;
+  const destroy = () => {
+    if (searchTimer != null) {
+      clearTimerFn(searchTimer);
+      searchTimer = null;
+    }
+  };
   $('herd-q').oninput = () => {
-    clearTimeout(searchTimer);
+    clearTimerFn(searchTimer);
+    searchTimer = null;
     const raw = $('herd-q').value.trim().toLowerCase();
     if ([...raw].length > 32) {
       showErrorIn(doc, 'herd-err', new Error('Search query is too long (max 32 characters).'));
       return;
     }
     $('herd-err').hidden = true;
-    searchTimer = setTimeout(() => {
+    searchTimer = setTimerFn(() => {
+      searchTimer = null;
       herd.q = raw;
       load(false).catch(e => showErrorIn(doc, 'herd-err', e));
     }, 250);
@@ -576,10 +615,10 @@ export function createHerdSection({
   $('herd-form').onsubmit = ev => ev.preventDefault();
   $('herd-more').onclick = () => load(true).catch(e => showErrorIn(doc, 'herd-err', e));
 
-  return { load, updateSoloOwner, getState: () => herd };
+  return { load, updateSoloOwner, getState: () => herd, destroy };
 }
 
-const AUDIT_ACTION_LABELS = {
+const AUDIT_ACTION_LABELS = Object.assign(Object.create(null), {
   'member.add': 'member added',
   'member.role': 'role changed',
   'member.suspend': 'suspended',
@@ -608,9 +647,9 @@ const AUDIT_ACTION_LABELS = {
   'acme.eab': 'cert fallback issued',
   'pen.delete.token': 'delete link created',
   'code_hmac.reconcile': 'codes expired after key rotation',
-};
+});
 
-const WORK_AUDIT_ACTION_LABELS = {
+const WORK_AUDIT_ACTION_LABELS = Object.assign(Object.create(null), {
   'pen_code.open': 'join code opened',
   'pen_code.rotate': 'join code rotated',
   'pen_code.extend': 'join code extended',
@@ -619,7 +658,7 @@ const WORK_AUDIT_ACTION_LABELS = {
   'pen_code.redeem': 'join code redeemed',
   'pen_code.revoke_members': 'join code members removed',
   'pen_code.brute_force_alert': 'failed join-code burst',
-};
+});
 
 export function formatAuditDetail(detail) {
   return String(detail || '').replace(/\b(expires_at|closed_at|paid_until|grace_until)=(\d{9,12})\b/g, (match, key, secs) => {

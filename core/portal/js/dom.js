@@ -125,7 +125,8 @@ export function setQR(img, svg, show) {
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     img.hidden = false;
   } else {
-    img.removeAttribute('src');
+    if (typeof img.removeAttribute === 'function') img.removeAttribute('src');
+    else img.src = '';
     img.hidden = true;
   }
 }
@@ -171,8 +172,26 @@ export async function copyToClipboard(text, btn, clipboard = globalThis.navigato
   }
 }
 
+const SAFE_BARE_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+export function isValidHostname(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return s.length > 0 && s.length <= 253 && SAFE_BARE_HOSTNAME_RE.test(s);
+}
+
+export function isValidHttpsURL(raw) {
+  if (typeof raw !== 'string' || !raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && Boolean(u.hostname) && !u.username && !u.password;
+  } catch (_) {
+    return false;
+  }
+}
+
 export function showErrorIn(doc, id, err) {
-  const p = doc.getElementById(id);
+  const p = doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
+  if (!p) return;
   p.textContent = err && err.message ? err.message : String(err);
   p.hidden = false;
 }
@@ -186,7 +205,7 @@ export function createPressTwice({
 } = {}) {
   const armed = new Map();
 
-  return function pressTwice(key, btn, warn) {
+  function pressTwice(key, btn, warn) {
     const existing = armed.get(key);
     if (existing) {
       clearTimer(existing.tid);
@@ -213,5 +232,18 @@ export function createPressTwice({
     }, timeoutMs);
     armed.set(key, { tid, btn, was });
     return false;
+  }
+
+  pressTwice.clearAll = () => {
+    for (const entry of armed.values()) {
+      clearTimer(entry.tid);
+      if (entry.btn && entry.btn.isConnected) {
+        entry.btn.textContent = entry.was;
+        entry.btn.classList.remove('armed');
+      }
+    }
+    armed.clear();
   };
+
+  return pressTwice;
 }

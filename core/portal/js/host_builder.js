@@ -72,7 +72,7 @@ export function createHostBuilderSection({
   const remoteErrEl = $('host-remote-err');
 
   if (!nameEl || !targetEl || !cmdEl) {
-    return { refresh() {}, notifyKeyCancelled() {} };
+    return { refresh() {}, notifyKeyCancelled() {}, destroy() {} };
   }
 
   let mode = 'local'; // 'local' | 'remote'
@@ -437,12 +437,19 @@ export function createHostBuilderSection({
       keysMutated = true;
       const parsedURL = new URL(r.join_link);
       const parsed = parseJoinHash(parsedURL.hash, parsedURL.host);
-      if (parsedURL.protocol !== 'https:' || !parsed.ok || !parsed.forShare) {
+      if (
+        parsedURL.protocol !== 'https:' ||
+        parsedURL.pathname !== '/join' ||
+        parsedURL.username ||
+        parsedURL.password ||
+        !parsed.ok ||
+        !parsed.forShare
+      ) {
         throw new Error('Server returned an unexpected server setup link.');
       }
       remoteLink = {
         id: r.id ?? null,
-        url: r.join_link,
+        url: parsed.cleanLink,
         host: parsedURL.host,
         cleanLink: parsed.cleanLink,
         createdAt: r.created_at ?? null,
@@ -450,11 +457,11 @@ export function createHostBuilderSection({
       };
       if (copyLinkBtn) {
         copyLinkBtn.textContent = 'Copy setup link';
-        copyLinkBtn.onclick = () => copyToClipboard(r.join_link, copyLinkBtn, clipboard);
+        copyLinkBtn.onclick = () => copyToClipboard(parsed.cleanLink, copyLinkBtn, clipboard);
       }
       if (copyStdinLinkBtn) {
         copyStdinLinkBtn.textContent = 'Copy setup link';
-        copyStdinLinkBtn.onclick = () => copyToClipboard(r.join_link, copyStdinLinkBtn, clipboard);
+        copyStdinLinkBtn.onclick = () => copyToClipboard(parsed.cleanLink, copyStdinLinkBtn, clipboard);
       }
       stopTimer();
       const tick = () => {
@@ -522,12 +529,8 @@ export function createHostBuilderSection({
   if (copyBtn) {
     copyBtn.onclick = async () => {
       if (!commandReady || !currentCmd) return;
-      try {
-        await clipboard.writeText(currentCmd);
-        if (copiedEl) copiedEl.textContent = 'Copied.';
-      } catch (_) {
-        if (copiedEl) copiedEl.textContent = 'Copy failed \u2014 select the command above.';
-      }
+      const ok = await copyToClipboard(currentCmd, copyBtn, clipboard, { doc });
+      if (copiedEl) copiedEl.textContent = ok ? 'Copied.' : 'Copy failed \u2014 select the command above.';
     };
   }
 
@@ -549,6 +552,7 @@ export function createHostBuilderSection({
   render();
   return {
     refresh: render,
+    destroy: stopTimer,
     notifyKeyCancelled(id) {
       if (remoteLink && remoteLink.id != null && remoteLink.id === id) {
         clearRemoteLink();

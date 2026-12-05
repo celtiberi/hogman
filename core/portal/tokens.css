@@ -44,7 +44,6 @@
   --panel-shadow: 0 0 0 1px #000, 0 14px 34px rgba(0, 0, 0, 0.52);
   --card-radius: 7px;
   --stat-radius: 8px;
-  --stat-shadow: 0 0 0 1px #000, 0 8px 20px rgba(0, 0, 0, 0.35);
   --site-radius: 7px;
   --drawer-radius: 6px;
   --input-radius: 5px;
@@ -170,7 +169,6 @@ html[data-theme="work"] {
   --panel-radius: 12px;
   --panel-shadow: 0 1px 2px rgba(20, 24, 31, 0.04), 0 10px 28px rgba(20, 24, 31, 0.05);
   --stat-radius: 10px;
-  --stat-shadow: 0 1px 2px rgba(20, 24, 31, 0.04), 0 6px 18px rgba(20, 24, 31, 0.04);
   --site-radius: 10px;
   --drawer-radius: 8px;
   --input-radius: 8px;

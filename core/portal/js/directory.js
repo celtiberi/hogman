@@ -1,4 +1,4 @@
-import { copyToClipboard, el, formatTimestamp, presenceBadge, showErrorIn } from './dom.js';
+import { copyToClipboard, el, formatTimestamp, isValidHostname, presenceBadge, showErrorIn } from './dom.js';
 
 export function renderOverview(doc, { me, herd, cachedSites, cachedAdminDevices, penCodeView = null, isWork = false, activeView = '' }) {
   if (!me) return;
@@ -83,14 +83,17 @@ export function renderDirectory(doc, sites, optsOrNowMs = {}) {
     const main = doc.createElement('div');
     main.className = 'site-main';
     const head = el(doc, 'div', 'site-head');
-    const a = doc.createElement('a');
-    const siteURL = 'https://' + s.name;
-    a.href = siteURL;
-    a.rel = 'noopener';
     const hasPrivateLabel = Boolean(s.private && s.note);
-    a.className = hasPrivateLabel ? 'site-link site-link-label' : 'site-link';
-    a.textContent = hasPrivateLabel ? s.note : s.name;
-    head.append(a);
+    const validHost = isValidHostname(s.name);
+    const siteURL = validHost ? 'https://' + s.name.trim().toLowerCase() : '';
+    const linkEl = validHost ? doc.createElement('a') : doc.createElement('span');
+    if (validHost) {
+      linkEl.href = siteURL;
+      linkEl.rel = 'noopener noreferrer';
+    }
+    linkEl.className = hasPrivateLabel ? 'site-link site-link-label' : 'site-link';
+    linkEl.textContent = hasPrivateLabel ? s.note : s.name;
+    head.append(linkEl);
     const badge = presenceBadge(doc, s.online, s.last_seen, nowMs);
     if (badge) head.append(badge);
     main.append(head);
@@ -110,10 +113,12 @@ export function renderDirectory(doc, sites, optsOrNowMs = {}) {
     const by = el(doc, 'span', 'muted small site-owner', `run by ${s.member}`);
     const actions = el(doc, 'div', 'site-actions');
 
-    const copyBtn = el(doc, 'button', 'link small', 'Copy URL');
-    copyBtn.type = 'button';
-    copyBtn.onclick = () => copyToClipboard(siteURL, copyBtn, clipboard);
-    actions.append(copyBtn);
+    if (siteURL) {
+      const copyBtn = el(doc, 'button', 'link small', 'Copy URL');
+      copyBtn.type = 'button';
+      copyBtn.onclick = () => copyToClipboard(siteURL, copyBtn, clipboard);
+      actions.append(copyBtn);
+    }
 
     if (s.can_manage && api && s.short_name) {
       const editBtn = el(doc, 'button', 'link small', s.note ? 'Edit note' : 'Add note');

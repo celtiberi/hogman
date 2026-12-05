@@ -83,6 +83,7 @@ export function initPortal({
   let autoRefreshActive = false;
   let autoRefreshInFlight = false;
   let lastAutoRefreshAt = 0;
+  let consecutivePollFailures = 0;
 
   const isDirectoryBusy = () => Boolean(
     doc.querySelector && doc.querySelector('#directory [data-editing="1"], #directory .armed'),
@@ -91,14 +92,30 @@ export function initPortal({
     doc.querySelector && doc.querySelector('#devices-panel .armed'),
   );
 
-  const setDrawerOpen = open => {
+  const isCompactViewport = () => Boolean(
+    win && typeof win.matchMedia === 'function' && win.matchMedia('(max-width: 900px)').matches,
+  );
+
+  const syncSidebarInert = () => {
+    const sb = $('sidebar');
+    if (!sb) return;
+    sb.inert = isCompactViewport() && !drawerOpen;
+  };
+
+  const setDrawerOpen = (open, { restoreFocus = false } = {}) => {
     drawerOpen = Boolean(open);
     const sb = $('sidebar');
     if (sb && sb.classList) sb.classList.toggle('open', drawerOpen);
+    syncSidebarInert();
     const bd = $('nav-backdrop');
     if (bd) bd.hidden = !drawerOpen;
     const tog = $('nav-toggle');
-    if (tog) tog.setAttribute('aria-expanded', String(drawerOpen));
+    if (tog) {
+      tog.setAttribute('aria-expanded', String(drawerOpen));
+      if (!drawerOpen && restoreFocus && typeof tog.focus === 'function') {
+        tog.focus();
+      }
+    }
   };
 
   const setHostOpen = open => {
@@ -106,6 +123,13 @@ export function initPortal({
     if ($('host')) $('host').hidden = !hostOpen;
     const btn = $('toggle-host-btn');
     if (btn) btn.setAttribute('aria-expanded', String(hostOpen));
+    if (!hostOpen && loc && String(loc.hash || '').trim().toLowerCase() === '#host') {
+      if (win && win.history && typeof win.history.replaceState === 'function') {
+        win.history.replaceState(null, '', '#sites');
+      } else {
+        loc.hash = '#sites';
+      }
+    }
   };
 
   const applyView = (view, { openHost = false } = {}) => {
@@ -218,6 +242,16 @@ export function initPortal({
     return true;
   };
 
+  const enforceRenewOnlyLockdown = () => {
+    destroy();
+    PORTAL_VIEWS.forEach(v => {
+      const pane = $('view-' + v);
+      if (pane) pane.hidden = true;
+    });
+    if ($('overview-pen-code-badge')) $('overview-pen-code-badge').hidden = true;
+    updateNavVisibility();
+  };
+
   const refreshMeAndDelete = async ({ force = true } = {}) => {
     const fresh = await api('GET', '/me');
     const snap = JSON.stringify(fresh);
@@ -228,8 +262,12 @@ export function initPortal({
     lastMeJSON = snap;
     me = fresh;
     renderProfile();
+    renderBillingBanner({ doc, api, navigate }, me, me.billing);
     renderPenDelete({ doc, api, navigate }, me);
     refreshOverview();
+    if (me.billing && me.billing.state === 'renew_only') {
+      enforceRenewOnlyLockdown();
+    }
     return true;
   };
 
@@ -307,6 +345,7 @@ export function initPortal({
     onOverviewChanged: refreshOverview,
     onAuditChanged: () => auditSection.load().catch(() => {}),
     onPenCodeChanged: () => penCodeSection.load().catch(() => {}),
+    onOwnersChanged: () => refreshMeAndDelete().catch(() => {}),
     onAfterKick: () => {
       refreshMeAndDelete().catch(() => {});
       loadDirectory().catch(() => {});
@@ -337,8 +376,9 @@ export function initPortal({
   }
 
   const onHashChange = () => syncViewFromHash();
+  const onResize = () => syncSidebarInert();
   const onKeyDown = ev => {
-    if (ev && ev.key === 'Escape' && drawerOpen) setDrawerOpen(false);
+    if (ev && ev.key === 'Escape' && drawerOpen) setDrawerOpen(false, { restoreFocus: true });
   };
 
   const refreshInBackground = async ({ respectGap = true } = {}) => {
@@ -354,9 +394,25 @@ export function initPortal({
         loadDirectory({ force: false }),
         refreshMeAndDelete({ force: false }),
       ]);
+      const meErr = meRes.status === 'rejected' ? meRes.reason : null;
+      const dirErr = dirRes.status === 'rejected' ? dirRes.reason : null;
+      if (meErr && (meErr.status === 401 || meErr.status === 403)) {
+        if ($('whoami')) $('whoami').textContent = 'Access ended: ' + (meErr.message || 'reconnect or rejoin the pen.');
+        showErrorIn(doc, 'sites-err', meErr);
+        destroy();
+        return;
+      }
+      if (meErr || dirErr) {
+        consecutivePollFailures++;
+        if (consecutivePollFailures >= 2) {
+          showErrorIn(doc, 'sites-err', meErr || dirErr);
+        }
+      } else {
+        consecutivePollFailures = 0;
+      }
       const changed = (dirRes.status === 'fulfilled' && dirRes.value)
         || (meRes.status === 'fulfilled' && meRes.value);
-      if (changed && me && me.is_admin && !isDevicesBusy()) {
+      if (changed && me && me.is_admin && !isDevicesBusy() && (!me.billing || me.billing.state !== 'renew_only')) {
         await devicesSection.load().catch(() => {});
       }
     } finally {
@@ -395,13 +451,19 @@ export function initPortal({
       win.addEventListener('pagehide', onPageHide);
       win.addEventListener('pageshow', onPageShow);
       win.addEventListener('hashchange', onHashChange);
+      win.addEventListener('resize', onResize);
     }
+    syncSidebarInert();
     if (autoRefreshIntervalMs > 0) {
       autoRefreshTimer = setIntervalFn(() => refreshInBackground({ respectGap: false }), autoRefreshIntervalMs);
     }
   };
 
   const destroy = () => {
+    if (deviceAdder && deviceAdder.destroy) deviceAdder.destroy();
+    if (hostBuilderSection && hostBuilderSection.destroy) hostBuilderSection.destroy();
+    if (herdSection && herdSection.destroy) herdSection.destroy();
+    if (pressTwice && pressTwice.clearAll) pressTwice.clearAll();
     if (!autoRefreshActive) return;
     autoRefreshActive = false;
     if (autoRefreshTimer != null) {
@@ -417,6 +479,7 @@ export function initPortal({
       win.removeEventListener('pagehide', onPageHide);
       win.removeEventListener('pageshow', onPageShow);
       win.removeEventListener('hashchange', onHashChange);
+      win.removeEventListener('resize', onResize);
     }
   };
 
@@ -432,13 +495,7 @@ export function initPortal({
       return;
     }
     if (me.billing && me.billing.state === 'renew_only') {
-      destroy();
-      PORTAL_VIEWS.forEach(v => {
-        const pane = $('view-' + v);
-        if (pane) pane.hidden = true;
-      });
-      if ($('overview-pen-code-badge')) $('overview-pen-code-badge').hidden = true;
-      updateNavVisibility();
+      enforceRenewOnlyLockdown();
       return;
     }
     syncViewFromHash();

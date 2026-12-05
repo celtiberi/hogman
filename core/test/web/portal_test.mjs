@@ -16,7 +16,8 @@ import {
   relativeTime,
 } from '../../portal/js/dom.js';
 import { createHostBuilderSection } from '../../portal/js/host_builder.js';
-import { createAuditSection, createHerdSection, createPenCodeSection, formatAuditDetail } from '../../portal/js/members.js';
+import { createAuditSection, createHerdSection, createInvitesSection, createPenCodeSection, formatAuditDetail } from '../../portal/js/members.js';
+import { applyWorkTheme } from '../../portal/js/theme.js';
 import { initPortal, PORTAL_VIEWS, resolvePortalView } from '../../portal/portal.js';
 
 class FakeClassList {
@@ -62,12 +63,48 @@ class FakeNode {
   removeEventListener() {}
   remove() { this.isConnected = false; }
   append(...nodes) {
-    this.children.push(...nodes);
+    for (const n of nodes) {
+      if (n && typeof n === 'object') {
+        Object.defineProperty(n, 'parentNode', { value: this, writable: true, configurable: true, enumerable: false });
+      }
+      this.children.push(n);
+    }
   }
   replaceChildren(...nodes) {
-    this.children = [...nodes];
+    this.children = [];
+    this.append(...nodes);
   }
-  focus() {}
+  replaceWith(next) {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) {
+      Object.defineProperty(next, 'parentNode', { value: this.parentNode, writable: true, configurable: true, enumerable: false });
+      this.parentNode.children[idx] = next;
+    }
+  }
+  contains(target) {
+    if (target === this) return true;
+    for (const c of this.children) {
+      if (c && typeof c.contains === 'function' && c.contains(target)) return true;
+    }
+    return false;
+  }
+  querySelector(sel) {
+    const cls = sel.startsWith('.') ? sel.slice(1) : null;
+    for (const c of this.children) {
+      if (c && typeof c === 'object') {
+        if (cls && typeof c.className === 'string' && c.className.split(/\s+/).includes(cls)) return c;
+        if (typeof c.querySelector === 'function') {
+          const hit = c.querySelector(sel);
+          if (hit) return hit;
+        }
+      }
+    }
+    return null;
+  }
+  focus() {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
 }
 
 function makeFakeDoc(ids = []) {
@@ -398,9 +435,22 @@ test('renderDirectory provides Copy URL to all members and inline Edit note + pr
 });
 
 test('portal share_commands.js stays byte-for-byte identical to join-page commands.js and portal HTML/copy guards hold', () => {
-  const joinSrc = fs.readFileSync(new URL('../../join-page/commands.js', import.meta.url), 'utf8');
-  const portalSrc = fs.readFileSync(new URL('../../portal/js/share_commands.js', import.meta.url), 'utf8');
-  assert.equal(portalSrc, joinSrc, 'core/portal/js/share_commands.js must match core/join-page/commands.js');
+  const syncedPairs = [
+    ['../../join-page/commands.js', '../../portal/js/share_commands.js'],
+    ['../../join-page/tokens.css', '../../portal/tokens.css'],
+    ['../../join-page/base.css', '../../portal/base.css'],
+    ['../../join-page/hogman-32.png', '../../portal/hogman-32.png'],
+    ['../../join-page/hogman-48.png', '../../portal/hogman-48.png'],
+    ['../../join-page/hogman-icon.webp', '../../portal/hogman-icon.webp'],
+    ['../../join-page/work-favicon.svg', '../../portal/work-favicon.svg'],
+    ['../../join-page/hogman-32.png', '../../../browser-ext/src/shared/icons/hogman-32.png'],
+    ['../../join-page/hogman-48.png', '../../../browser-ext/src/shared/icons/hogman-48.png'],
+  ];
+  for (const [srcRel, dstRel] of syncedPairs) {
+    const a = fs.readFileSync(new URL(srcRel, import.meta.url));
+    const b = fs.readFileSync(new URL(dstRel, import.meta.url));
+    assert.equal(Buffer.compare(a, b), 0, `${dstRel} must stay byte-for-byte identical to ${srcRel}`);
+  }
 
   const html = fs.readFileSync(new URL('../../portal/index.html', import.meta.url), 'utf8');
   for (const id of ['host-name', 'host-target', 'host-note']) {
@@ -845,7 +895,6 @@ test('createPenCodeSection gates on admin+pen_code_supported, manages lifecycle,
     'pen-code-open-btn', 'pen-code-closed-cap',
     'pen-code-open', 'pen-code-meta', 'pen-code-cap-note', 'pen-code-restart-note',
     'pen-code-active-wrap', 'pen-code-qr', 'pen-code-url', 'pen-code-copy-url',
-    'pen-code-copy-code', 'pen-code-cli', 'pen-code-copy-cli',
     'pen-code-extend-ttl', 'pen-code-extend-btn', 'pen-code-rotate-btn', 'pen-code-close-btn',
     'pen-code-leak', 'pen-code-leak-summary', 'pen-code-leak-skipped', 'pen-code-revoke-btn',
     'pen-code-info', 'pen-code-err',
@@ -1454,8 +1503,7 @@ test('pen code meta and overview banner default omitted use_count (Go omitempty 
     'pen-code-closed', 'pen-code-closed-cap', 'pen-code-open-form', 'pen-code-ttl',
     'pen-code-max-uses', 'pen-code-open-btn', 'pen-code-open', 'pen-code-meta',
     'pen-code-cap-note', 'pen-code-restart-note', 'pen-code-active-wrap',
-    'pen-code-qr', 'pen-code-url', 'pen-code-copy-url', 'pen-code-copy-code',
-    'pen-code-cli', 'pen-code-copy-cli', 'pen-code-extend-btn', 'pen-code-rotate-btn',
+    'pen-code-qr', 'pen-code-url', 'pen-code-copy-url', 'pen-code-extend-btn', 'pen-code-rotate-btn',
     'pen-code-close-btn', 'pen-code-leak', 'pen-code-leak-summary',
     'pen-code-leak-skipped', 'pen-code-revoke-btn', 'pen-code-err',
   ];
@@ -1474,8 +1522,8 @@ test('pen code meta and overview banner default omitted use_count (Go omitempty 
   assert.doesNotMatch(byId['pen-code-meta'].textContent, /undefined/);
 
   const ov = makeFakeDoc([
-    'stat-sites', 'stat-devices', 'stat-members', 'stat-members-card',
-    'nav-members-dot', 'overview-pen-code-badge', 'nav-settings-dot',
+    'nav-sites-count', 'nav-devices-count', 'nav-members-count',
+    'nav-invite-live', 'overview-pen-code-badge', 'nav-settings-renew',
   ]);
   renderOverview(ov.doc, {
     me: { is_admin: true, devices: [] },
@@ -1581,4 +1629,219 @@ test('closed pen-code card hides headroom note when remaining_capacity >= 100 an
   await sec.load();
   assert.equal(byId['pen-code-closed-cap'].hidden, false);
   assert.match(byId['pen-code-closed-cap'].textContent, /reached its member or device limit/);
+});
+
+test('createApiClient defaults JSON header on bodyless POST/PATCH and AUDIT_ACTION_LABELS resists prototype keys', async () => {
+  const seen = [];
+  const api = createApiClient(async (url, init) => {
+    seen.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  });
+  await api('POST', '/admin/members/bob/resume');
+  assert.equal(seen[0].init.headers['Content-Type'], 'application/json');
+  assert.equal(seen[0].init.body, '{}');
+
+  const { byId, doc } = makeFakeDoc(['audit-list', 'audit-count', 'audit-empty', 'audit-more', 'audit-refresh', 'audit-err']);
+  const audit = createAuditSection({
+    doc,
+    api: async () => [{ id: 1, at: 1796396400, actor: 'sys', action: 'constructor', target: 'x' }],
+  });
+  await audit.load();
+  const rowJSON = JSON.stringify(byId['audit-list'].children);
+  assert.ok(rowJSON.includes('"constructor"'), 'Object.prototype keys must render as raw action name, not function string');
+  assert.ok(!rowJSON.includes('function Object'), 'must not resolve Object.prototype.constructor');
+});
+
+test('createInvitesSection clears active invite reveal when revoked and applyWorkTheme updates favicon', async () => {
+  const ids = [
+    'invites', 'invites-title', 'invite-err', 'invite-form', 'invite-note',
+    'invite-make', 'invite-new', 'invite-qr', 'invite-link', 'invite-exp', 'invite-copy',
+  ];
+  const { byId, doc } = makeFakeDoc(ids);
+  let openInvites = [];
+  const api = async (method, path) => {
+    if (method === 'POST' && path === '/invites') {
+      const inv = { id: 42, state: 'open', note: 'Bob', expires_at: 1_800_000_000, url: 'https://demo.gate.hogman.network/join#i=abcd-efgh-jkmn', qr_svg: '<svg/>' };
+      openInvites = [inv];
+      return inv;
+    }
+    if (method === 'DELETE' && path === '/invites/42') {
+      openInvites = [];
+      return {};
+    }
+    return openInvites;
+  };
+  const inv = createInvitesSection({
+    doc,
+    api,
+    pressTwice: createPressTwice({ setTimer: () => 1, clearTimer() {} }),
+    clipboard: { writeText: async () => {} },
+    getMe: () => ({ is_admin: true }),
+  });
+  byId['invite-note'].value = 'Bob';
+  await byId['invite-form'].onsubmit({ preventDefault() {} });
+  assert.equal(byId['invite-new'].hidden, false);
+  assert.match(byId['invite-link'].textContent, /#i=abcd-efgh-jkmn/);
+
+  const revokeBtn = byId.invites.children[0].children.find(c => c.tag === 'button');
+  await revokeBtn.onclick(); // arm
+  await revokeBtn.onclick(); // confirm
+  assert.equal(byId['invite-new'].hidden, true, 'revoking displayed invite must hide #invite-new');
+  assert.equal(byId['invite-link'].textContent, '');
+
+  // applyWorkTheme updates favicon links to /work-favicon.svg and applies work theme dataset.
+  const workDoc = makeFakeDoc(['brand-name', 'brand-tag', 'foot-links', 'foot-tagline']).doc;
+  workDoc.documentElement = { dataset: {} };
+  const iconLink = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } };
+  workDoc.querySelector = () => null;
+  workDoc.querySelectorAll = sel => (sel === 'link[rel="icon"]' ? [iconLink] : []);
+  applyWorkTheme(workDoc);
+  assert.equal(workDoc.documentElement.dataset.theme, 'work');
+  assert.equal(iconLink.attrs.href, '/work-favicon.svg');
+  assert.equal(iconLink.attrs.type, 'image/svg+xml');
+});
+
+test('createHerdSection handles omitted members array, refreshes owners on role change, and clears search timer on destroy', async () => {
+  const ids = ['members', 'herd-count', 'herd-more', 'herd-err', 'herd-q', 'herd-form', 'solo-owner'];
+  const { byId, doc } = makeFakeDoc(ids);
+  let ownersRefreshed = 0;
+  let clearedTimers = 0;
+  const scheduled = [];
+  const me = { member: { id: 1, handle: 'owner' }, is_owner: true, owners: 1 };
+  let mode = 'null';
+  const herd = createHerdSection({
+    doc,
+    api: async (method, path) => {
+      if (method === 'GET' && path.startsWith('/admin/herd')) {
+        if (mode === 'null') return { total: 0 };
+        return { total: 1, members: [{ id: 2, handle: 'bob', role: 'admin', status: 'active', devices: 1 }] };
+      }
+      return {};
+    },
+    pressTwice: createPressTwice({ setTimer: () => 1, clearTimer() {} }),
+    getMe: () => me,
+    getIsWork: () => false,
+    onAfterKick() {},
+    onAuditChanged() {},
+    onOverviewChanged() {},
+    onOwnersChanged() { ownersRefreshed++; },
+    setTimerFn(fn) {
+      const id = scheduled.length + 1;
+      scheduled.push({ id, fn });
+      return id;
+    },
+    clearTimerFn(id) {
+      if (id != null) clearedTimers++;
+    },
+  });
+
+  // Null/omitted r.members must not throw TypeError.
+  await herd.load(false);
+  assert.equal(byId.members.children.length, 0);
+
+  // Promote admin to owner triggers onOwnersChanged so settings/pen-delete refresh and restores focus.
+  mode = 'one';
+  await herd.load(false);
+  const row = byId.members.children[0];
+  const drawer = row.children.find(c => c.className === 'member-drawer');
+  const roleGroup = drawer.children[1];
+  const makeOwnerBtn = roleGroup.children.find(c => c.textContent === 'Make owner');
+  makeOwnerBtn.focus();
+  await makeOwnerBtn.onclick(); // arm
+  await makeOwnerBtn.onclick(); // confirm
+  assert.equal(ownersRefreshed, 1);
+  assert.equal(doc.activeElement.className, 'link manage-btn', 'redraw() must restore focus to .manage-btn');
+
+  // Pending search debounce timer is cleared by destroy().
+  byId['herd-q'].value = 'bob';
+  byId['herd-q'].oninput();
+  assert.equal(scheduled.length, 1);
+  herd.destroy();
+  assert.equal(clearedTimers, 1);
+});
+
+test('portal transitions to renew_only on background refresh, resets #host hash on close, and clears device adder on close', async () => {
+  const ids = [
+    'whoami', 'hello', 'sidebar', 'nav-backdrop', 'nav-toggle', 'nav-links',
+    'nav-sites', 'nav-devices', 'nav-members', 'nav-invite', 'nav-activity', 'nav-settings',
+    'view-sites', 'view-devices', 'view-members', 'view-invite', 'view-activity', 'view-settings',
+    'sites', 'directory', 'sites-empty', 'sites-err', 'sites-info',
+    'host', 'toggle-host-btn', 'close-host-btn',
+    'billing-banner', 'overview-pen-code-badge', 'settings-kv', 'settings-renew-row', 'settings-plan-err',
+    'pen-delete', 'add-personal', 'add-device-card', 'add-device-close', 'adderr', 'newlink', 'linktext', 'qr', 'expires', 'copy',
+    'invite-form', 'invite-note', 'invite-make', 'invite-err', 'invites', 'invites-title',
+    'herd-body', 'herd-form', 'herd-q', 'herd-more', 'herd-err', 'herd-count', 'members', 'solo-owner',
+    'audit-list', 'audit-count', 'audit-empty', 'audit-more', 'audit-refresh', 'audit-err',
+  ];
+  const { byId, doc } = makeFakeDoc(ids);
+  doc.visibilityState = 'visible';
+  let billingState = 'active';
+  const loc = { hash: '#host' };
+  let replacedHash = null;
+  const win = {
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ matches: true }),
+    history: { replaceState(_s, _t, url) { replacedHash = url; loc.hash = url; } },
+  };
+  let nowVal = 1_700_000_000_000;
+  const portal = initPortal({
+    doc,
+    win,
+    loc,
+    nowFn: () => nowVal,
+    setIntervalFn: () => 1,
+    clearIntervalFn() {},
+    fetchFn: async url => {
+      if (url === '/api/me') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            zone: 'demo.pens.hogman.network',
+            member: { id: 1, handle: 'alice', role: 'owner' },
+            this_device: { id: 10, name: 'mac' },
+            is_admin: true,
+            is_owner: true,
+            owners: 1,
+            devices: [{ id: 10, name: 'mac', kind: 'personal' }],
+            billing: { state: billingState, can_renew: true, wake_until: '2026-12-06T00:00:00Z' },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    },
+  });
+  await portal.load();
+  assert.equal(byId.host.hidden, false);
+  assert.equal(byId.sidebar.inert, true, 'closed mobile sidebar must be inert');
+
+  // Closing #host resets location hash from #host to #sites so clicking #host again works.
+  byId['close-host-btn'].onclick();
+  assert.equal(byId.host.hidden, true);
+  assert.equal(replacedHash, '#sites');
+
+  // Background refresh transitioning to renew_only renders banner and locks down all views.
+  billingState = 'renew_only';
+  nowVal += 5000;
+  await portal.refreshInBackground({ respectGap: false });
+  assert.equal(byId['billing-banner'].hidden, false);
+  assert.equal(byId['view-sites'].hidden, true);
+  assert.equal(byId['nav-sites'].hidden, true);
+
+  // Closing #add-device-card clears the secret link and stops its interval.
+  let clearedAddTimer = 0;
+  const adder = createDeviceLinkAdder({
+    doc,
+    api: async () => ({ id: 9, join_link: 'https://demo.gate.hogman.network/join#d=k7m4-p9x2-q3w8', expires_at: 1_800_000_000, join_qr_svg: '<svg/>' }),
+    clipboard: { writeText: async () => {} },
+    setIntervalFn: () => 77,
+    clearIntervalFn(id) { if (id === 77) clearedAddTimer++; },
+  });
+  await adder.add();
+  assert.equal(byId.linktext.textContent, 'https://demo.gate.hogman.network/join#d=k7m4-p9x2-q3w8');
+  byId['add-device-close'].onclick();
+  assert.equal(byId['add-device-card'].hidden, true);
+  assert.equal(byId.linktext.textContent, '', 'closing add-device card must wipe secret link from DOM');
+  assert.equal(clearedAddTimer, 1, 'closing add-device card must stop 15s countdown timer');
 });
