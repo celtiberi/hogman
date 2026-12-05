@@ -14,10 +14,19 @@ import (
 	"hogman/join/internal/link"
 )
 
+func isAllowedOSCompatSymlink(path string) bool {
+	switch path {
+	case "/tmp", "/var", "/var/run", "/var/lock":
+		return true
+	default:
+		return false
+	}
+}
+
 // verifySafeAncestorDirs walks every ancestor directory strictly above dir and:
 //   - rejects any symlink that is not a root-owned OS compatibility symlink
-//     inside a root-owned non-group/world-writable parent (such as macOS
-//     /tmp -> private/tmp, /var -> private/var, or Linux /var/run -> /run); and
+//     (/tmp, /var, /var/run, /var/lock) inside a root-owned non-group/world-writable
+//     parent; and
 //   - rejects any group- or world-writable ordinary ancestor directory unless
 //     it is sticky and owned by root (such as /tmp or /private/tmp).
 func verifySafeAncestorDirs(dir string) error {
@@ -46,7 +55,7 @@ func verifySafeAncestorDirs(dir string) error {
 			if perr == nil {
 				pst, pok = pfi.Sys().(*syscall.Stat_t)
 			}
-			if !ok || st.Uid != 0 || perr != nil || !pok || pst.Uid != 0 || pfi.Mode().Perm()&0o022 != 0 {
+			if !isAllowedOSCompatSymlink(cur) || !ok || st.Uid != 0 || perr != nil || !pok || pst.Uid != 0 || pfi.Mode().Perm()&0o022 != 0 {
 				return link.Errorf("refusing Unix socket path under untrusted symlink %q", cur)
 			}
 			rfi, rerr := os.Stat(cur)

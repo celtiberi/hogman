@@ -72,11 +72,16 @@ func TestWindowsRunRegistryAutostartLifecycle(t *testing.T) {
 		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\HogmanTest`)
 	})
 
+	// Isolate AppData (with a space to exercise quoting) so state.ShareDir
+	// matches the test's share directory and never touches the host profile.
+	ownerAppData := filepath.Join(t.TempDir(), "AppData Roaming")
+	t.Setenv("AppData", ownerAppData)
+
 	zone := "alpha.pens.example.com"
 	agentCfg := &state.AgentConfig{Zone: zone}
 	shareCfg := &state.ShareConfig{Name: "blog", Zone: zone}
 	agentDir := filepath.Join(t.TempDir(), "pen alpha")
-	shareDir := filepath.Join(t.TempDir(), "share blog")
+	shareDir := state.ShareDir(zone, "blog")
 	oldBin := `C:\Users\Alice Smith\AppData\Roaming\hogman\bin\hogman-old.exe`
 	newBin := `C:\Users\Alice Smith\AppData\Roaming\hogman\bin\hogman.exe`
 
@@ -130,6 +135,15 @@ func TestWindowsRunRegistryAutostartLifecycle(t *testing.T) {
 		t.Fatalf("unexpected share Run value: %q", gotShare)
 	}
 
+	// A different config base must not delete another profile's Run entry.
+	t.Setenv("AppData", filepath.Join(t.TempDir(), "Other AppData"))
+	StopShareService(shareCfg)
+	if !ShareServiceConfigured(shareCfg) {
+		t.Fatal("expected foreign AppData StopShareService to leave owning Run entry alone")
+	}
+
+	// Restoring the owning AppData allows StopShareService to remove it cleanly.
+	t.Setenv("AppData", ownerAppData)
 	StopAgent(agentDir, agentCfg)
 	StopShareService(shareCfg)
 	if ServiceConfigured(zone) {
