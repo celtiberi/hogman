@@ -138,6 +138,9 @@ func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u 
 		}
 		var re *penapi.RedeemError
 		if l.CodeHint == "d" || !errors.As(err, &re) || re.Status != 400 || re.Code != "handle_required" {
+			if penapi.IsInvalidToken(err) {
+				return nil, errorf("%s", penapi.FriendlyInvalidTokenMessage(l.CodeHint, l.IsPenCode, l.ForShare))
+			}
 			if errors.As(err, &re) {
 				return nil, errorf("the %s was not accepted: %s", kindLabel, re.Msg)
 			}
@@ -177,6 +180,9 @@ func redeemWithHandle(c *http.Client, l *link.Link, portal string, o options, u 
 			}
 			if isHandleTaken && l.IsPenCode && portal != "" {
 				return nil, errorf("%s. Already in this network on another computer? Open %s there and click Add a device instead of using a pen code", re.Msg, portal)
+			}
+			if penapi.IsInvalidToken(err) {
+				return nil, errorf("%s", penapi.FriendlyInvalidTokenMessage(l.CodeHint, l.IsPenCode, l.ForShare))
 			}
 			return nil, errorf("the %s was not accepted: %s", kindLabel, re.Msg)
 		}

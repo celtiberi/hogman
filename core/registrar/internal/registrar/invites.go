@@ -178,7 +178,13 @@ func (s *Service) redeemInviteByHash(ctx context.Context, hash, handle, purpose 
 		return nil, err
 	}
 	if st := inv.StateAt(s.clock().Unix()); st != "open" {
-		return nil, forbidden("invite %s", st)
+		return nil, invalidToken()
+	}
+	if inv.MintedBy != nil {
+		minter, err := s.st.MemberByID(*inv.MintedBy)
+		if err != nil || minter.Status != "active" || !s.mayMint(minter, inv.Role) {
+			return nil, invalidToken()
+		}
 	}
 	if purpose == "share" {
 		return nil, forbiddenCode("wrong_code_kind", "this is a member invite code, not a server share code")
@@ -199,7 +205,7 @@ func (s *Service) redeemInviteByHash(ctx context.Context, hash, handle, purpose 
 		return nil, err
 	}
 	if st := inv.StateAt(s.clock().Unix()); st != "open" {
-		return nil, forbidden("invite %s", st)
+		return nil, invalidToken()
 	}
 	if inv.MintedBy != nil {
 		minter, err := s.st.MemberByID(*inv.MintedBy)

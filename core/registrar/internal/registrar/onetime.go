@@ -258,6 +258,12 @@ func (s *Service) redeemShortCode(ctx context.Context, rawToken, handle, purpose
 			}
 			return nil, invalidToken()
 		}
+		if pc.CreatedBy != nil {
+			creator, cerr := s.st.MemberByID(*pc.CreatedBy)
+			if cerr != nil || creator.Status != "active" || (creator.Role != "owner" && creator.Role != "admin") {
+				return nil, invalidToken()
+			}
+		}
 		if purpose == "share" {
 			return nil, forbiddenCode("wrong_code_kind", "a pen code is for joining as a member, not sharing a site")
 		}

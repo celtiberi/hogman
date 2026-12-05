@@ -49,6 +49,41 @@ type RedeemError struct {
 
 func (e *RedeemError) Error() string { return e.Msg }
 
+// IsInvalidToken reports whether err is a uniform HTTP 403 invalid-token
+// rejection from /hogman/v1/redeem (including legacy servers that returned
+// "invite not valid" without a machine-readable code).
+func IsInvalidToken(err error) bool {
+	var re *RedeemError
+	if !errors.As(err, &re) || re.Status != http.StatusForbidden {
+		return false
+	}
+	return re.Code == "invalid_token" || (re.Code == "" && re.Msg == "invite not valid")
+}
+
+// FriendlyInvalidTokenMessage returns actionable rejection copy tailored
+// strictly to the syntax the user supplied (never server state, preserving G1
+// uniform-error behavior across every failure reason).
+func FriendlyInvalidTokenMessage(codeHint string, isPenCode, forShare bool) string {
+	if forShare || codeHint == "s" {
+		return "This server setup code isn't valid. It may have expired, already been used, or been cancelled. Open your pen's home page under Add a site to create a fresh one."
+	}
+	switch codeHint {
+	case "i":
+		return "This invite isn't valid. It may have expired, already been used, or been cancelled. Ask whoever sent it for a fresh link."
+	case "c":
+		return "This pen code isn't valid. It may have expired, reached its join limit, or been closed. Ask an admin for the current pen code."
+	case "d":
+		return "This device setup code isn't valid. It may have expired, already been used, or been cancelled. Open your pen's home page under Devices to create a fresh one."
+	default:
+		if isPenCode {
+			// Bare <pen>/<code> has CodeHint=="" and IsPenCode==true.
+			return "This code isn't valid. It may have expired, already been used, or been closed. Check for typos, or ask an admin for a fresh link or pen code."
+		}
+		// Legacy #t= invite link has CodeHint=="" and IsPenCode==false.
+		return "This invite isn't valid. It may have expired, already been used, or been cancelled. Ask whoever sent it for a fresh link."
+	}
+}
+
 func ControlClient(caFile string) (*http.Client, error) {
 	return controlHTTPClient(caFile, "", 20*time.Second)
 }

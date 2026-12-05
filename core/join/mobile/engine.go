@@ -272,6 +272,9 @@ func (c *Controller) Join(dataDir string, stateKey []byte, rawLink, handle, devi
 		}
 		en, err := penapi.Redeem(client, l.Host, l.InviteToken, h)
 		if err != nil {
+			if penapi.IsInvalidToken(err) {
+				return nil, errors.New(penapi.FriendlyInvalidTokenMessage(l.CodeHint, l.IsPenCode, l.ForShare))
+			}
 			return nil, err
 		}
 		authKey = en.AuthKey
