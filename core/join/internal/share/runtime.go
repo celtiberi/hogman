@@ -19,13 +19,13 @@ import (
 
 	"tailscale.com/tsnet"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/mesh"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/mesh"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 // permanentError marks failures where automatic restarts cannot help (such as
@@ -98,7 +98,7 @@ func OpenNode(ctx context.Context, dir string, c *state.ShareConfig) (*tsnet.Ser
 			scancel()
 		}
 		node.Close()
-		out := link.Errorf("the share could not join the pen: %v", err)
+		out := clierr.Errorf("the share could not join the pen: %v", err)
 		if IsPermanentNodeError(authKey != "", backendState, err) {
 			return nil, nil, nil, Permanent(out)
 		}
@@ -113,7 +113,7 @@ func OpenNode(ctx context.Context, dir string, c *state.ShareConfig) (*tsnet.Ser
 	}
 	if !server {
 		node.Close()
-		return nil, nil, nil, Permanent(link.Errorf("that link adds a personal device, which can't be visited. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)"))
+		return nil, nil, nil, Permanent(clierr.Errorf("that link adds a personal device, which can't be visited. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)"))
 	}
 	a := agent.New(ac, node)
 	pool, err := penapi.TestACMECAPool()
@@ -198,7 +198,7 @@ func ClaimPrivateNameBootstrap(ctx context.Context, stagingDir string, c *state.
 		}
 		cleanCancel()
 		_ = node.Close()
-		out := link.Errorf("could not claim a private name on %s: %v", c.Zone, err)
+		out := clierr.Errorf("could not claim a private name on %s: %v", c.Zone, err)
 		if ctx.Err() == nil && IsPermanentNameStatus(lastCode) {
 			return Permanent(out)
 		}
@@ -263,7 +263,7 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	// a prior crash whose PID number may have been recycled by the OS).
 	if existing := PID(dir); existing != 0 && existing != os.Getpid() {
 		if st := state.ReadShareStatus(dir); st.State == "up" || st.State == "starting" {
-			return link.Errorf("%s is already running (process %d)", c.URL(), existing)
+			return clierr.Errorf("%s is already running (process %d)", c.URL(), existing)
 		}
 	}
 	pidFile := filepath.Join(dir, "share.pid")
@@ -311,7 +311,7 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 		if !hadName && c.Name == "" {
 			targetName = "a private name on " + c.Zone
 		}
-		out := link.Errorf("could not claim %s: %v", targetName, err)
+		out := clierr.Errorf("could not claim %s: %v", targetName, err)
 		if ctx.Err() == nil && IsPermanentNameStatus(lastCode) {
 			return fail(Permanent(out))
 		}
@@ -357,7 +357,7 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 	if err := cm.EnsureWithBackoff(ctx); err != nil {
 		_ = ln443.Close()
 		permanent := IsNonRetryableCertErr(err) && ctx.Err() == nil
-		out := link.Errorf("no certificate for %s: %v", c.FQDN(), err)
+		out := clierr.Errorf("no certificate for %s: %v", c.FQDN(), err)
 		if fresh {
 			cm.Close()
 			clean := UndoFresh(hc, node, dir, c)
@@ -447,11 +447,11 @@ func FormatFreshCertError(fqdn, name, zone string, err error, cleanRollback bool
 	}
 	if errors.As(err, &me) && me.Status == http.StatusTooManyRequests {
 		if hint := retryAfterHint(me.RetryAfter); hint != "" {
-			return link.Errorf("no certificate for %s: %s (%s)\n  %s Wait and share again\n  (if you used a one-time server link, get a fresh one).", fqdn, me.Msg, hint, rollbackNote)
+			return clierr.Errorf("no certificate for %s: %s (%s)\n  %s Wait and share again\n  (if you used a one-time server link, get a fresh one).", fqdn, me.Msg, hint, rollbackNote)
 		}
-		return link.Errorf("no certificate for %s: %s\n  %s Wait and share again\n  (if you used a one-time server link, get a fresh one).", fqdn, me.Msg, rollbackNote)
+		return clierr.Errorf("no certificate for %s: %s\n  %s Wait and share again\n  (if you used a one-time server link, get a fresh one).", fqdn, me.Msg, rollbackNote)
 	}
-	return link.Errorf("no certificate for %s: %v\n  %s Fix the problem above,\n  then share again with a fresh share link (this one is used up).", fqdn, err, rollbackNote)
+	return clierr.Errorf("no certificate for %s: %v\n  %s Fix the problem above,\n  then share again with a fresh share link (this one is used up).", fqdn, err, rollbackNote)
 }
 
 func GiveBackWith(ctx context.Context, hc *http.Client, c *state.ShareConfig, checkNeedsLogin func(context.Context) bool, u *ui.UI) error {
@@ -461,10 +461,10 @@ func GiveBackWith(ctx context.Context, hc *http.Client, c *state.ShareConfig, ch
 		return code == 0, err
 	})
 	if err != nil {
-		return link.Errorf("could not reach home.%s from the share: %v", c.Zone, err)
+		return clierr.Errorf("could not reach home.%s from the share: %v", c.Zone, err)
 	}
 	if code, err := penapi.HomeAPICtx(ctx, hc, c.Zone, "DELETE", "/names/"+url.PathEscape(c.Name), nil, nil); err != nil && code != 404 {
-		return link.Errorf("could not give back %s: %v", c.FQDN(), err)
+		return clierr.Errorf("could not give back %s: %v", c.FQDN(), err)
 	}
 	u.Note("gave back the name %s", c.FQDN())
 	if err := GiveBackDeviceWith(ctx, hc, c, me.ThisDevice.ID, checkNeedsLogin); err != nil {
@@ -518,12 +518,12 @@ func GiveBackDeviceWith(ctx context.Context, hc *http.Client, c *state.ShareConf
 	case penapi.SelfDeleteCanceled:
 		return res.Err
 	case penapi.SelfDeleteLookupFailed:
-		return link.Errorf("could not reach home.%s from the share: %v", c.Zone, res.Err)
+		return clierr.Errorf("could not reach home.%s from the share: %v", c.Zone, res.Err)
 	case penapi.SelfDeleteMissingID:
-		return link.Errorf("home.%s did not report this share's device ID", c.Zone)
+		return clierr.Errorf("home.%s did not report this share's device ID", c.Zone)
 	case penapi.SelfDeleteUnconfirmed:
-		return link.Errorf("could not confirm removal of the share's server on %s; check Devices on home.%s", c.Zone, c.Zone)
+		return clierr.Errorf("could not confirm removal of the share's server on %s; check Devices on home.%s", c.Zone, c.Zone)
 	default:
-		return link.Errorf("the pen would not remove the share's server: %v", res.Err)
+		return clierr.Errorf("the pen would not remove the share's server: %v", res.Err)
 	}
 }

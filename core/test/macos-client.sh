@@ -56,9 +56,9 @@ core/test/zsh-commands.sh
 echo "==> 2. Darwin go test (core/join/build-tags.txt, -race)"
 JOIN_TS_TAGS="$(tr -d '\r\n' < core/join/build-tags.txt)"
 (
-  cd core/join
-  go run ./cmd/gen-build-tags --check
-  GOFLAGS="-tags=$JOIN_TS_TAGS" HOGMAN_VERIFY_BUILD_TAGS=1 go test -race -count=1 ./...
+  cd core
+  go run ./join/cmd/gen-build-tags --check
+  GOFLAGS="-tags=$JOIN_TS_TAGS" HOGMAN_VERIFY_BUILD_TAGS=1 go test -race -count=1 ./internal/... ./join/...
 )
 
 echo "==> 3. Build Darwin hogman binary (core/join/build-tags.txt)"
@@ -67,10 +67,10 @@ BIN_NAME="hogman-Darwin-${ARCH}"
 BUILD_DIR="$TMP/dl"
 mkdir -p "$BUILD_DIR"
 (
-  cd core/join
+  cd core
   go build -tags "$JOIN_TS_TAGS" -trimpath \
     -ldflags="-s -w -X main.version=2026.12.01-mactest" \
-    -o "$BUILD_DIR/$BIN_NAME" .
+    -o "$BUILD_DIR/$BIN_NAME" ./join
 )
 chmod 0755 "$BUILD_DIR/$BIN_NAME"
 (

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/billing"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/billing"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 func TestPenDeleteViewAndToken(t *testing.T) {

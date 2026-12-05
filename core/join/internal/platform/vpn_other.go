@@ -2,7 +2,7 @@
 
 package platform
 
-import "hogman/join/internal/state"
+import "github.com/celtiberi/hogman/core/join/internal/state"
 
 func DetectSystemProxyState(_ []*state.AgentConfig) SystemProxyState {
 	return SystemProxyState{}

@@ -2,11 +2,11 @@
 // Go build-tag files from core/build-tags-allowlist.txt using
 // tailscale.com/feature/featuretags.
 //
-// Usage (run from core/join):
+// Usage (run from core or core/join):
 //
-//	go run ./cmd/gen-build-tags           # write core/{join,registrar}/build-tags.txt
-//	go run ./cmd/gen-build-tags --check   # verify files match allowlist (CI drift check)
-//	go run ./cmd/gen-build-tags --list    # print kept and omitted Tailscale features
+//	go run ./join/cmd/gen-build-tags           # write core/{join,registrar,join/mobile}/build-tags.txt
+//	go run ./join/cmd/gen-build-tags --check   # verify files match allowlist (CI drift check)
+//	go run ./join/cmd/gen-build-tags --list    # print kept and omitted Tailscale features
 package main
 
 import (
@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	"tailscale.com/feature/featuretags"
+
+	"github.com/celtiberi/hogman/core/internal/atomicfile"
 )
 
 // forbiddenAllowlist features must never be enabled in Hogman binaries.
@@ -57,16 +59,24 @@ var mobileRequiredAllowlist = []featuretags.FeatureTag{
 	"udptransport",
 }
 
+func defaultCoreDir() string {
+	if _, err := os.Stat("build-tags-allowlist.txt"); err == nil {
+		return "."
+	}
+	return ".."
+}
+
 func main() {
+	coreDir := defaultCoreDir()
 	checkOnly := flag.Bool("check", false, "verify checked-in build-tags.txt files match allowlist without modifying them")
 	listOnly := flag.Bool("list", false, "print kept and omitted features and exit")
-	allowlistPath := flag.String("allowlist", filepath.Join("..", "build-tags-allowlist.txt"), "path to feature allowlist file")
+	allowlistPath := flag.String("allowlist", filepath.Join(coreDir, "build-tags-allowlist.txt"), "path to feature allowlist file")
 	targetsCSV := flag.String("targets", strings.Join([]string{
-		"build-tags.txt",
-		filepath.Join("..", "registrar", "build-tags.txt"),
+		filepath.Join(coreDir, "join", "build-tags.txt"),
+		filepath.Join(coreDir, "registrar", "build-tags.txt"),
 	}, ","), "comma-separated build-tags.txt target paths")
-	mobileAllowlistPath := flag.String("mobile-allowlist", filepath.Join("..", "mobile-build-tags-allowlist.txt"), "path to mobile feature allowlist file (empty to skip)")
-	mobileTargetsCSV := flag.String("mobile-targets", filepath.Join("mobile", "build-tags.txt"), "comma-separated mobile build-tags.txt target paths")
+	mobileAllowlistPath := flag.String("mobile-allowlist", filepath.Join(coreDir, "mobile-build-tags-allowlist.txt"), "path to mobile feature allowlist file (empty to skip)")
+	mobileTargetsCSV := flag.String("mobile-targets", filepath.Join(coreDir, "join", "mobile", "build-tags.txt"), "comma-separated mobile build-tags.txt target paths")
 	flag.Parse()
 
 	if err := run(*allowlistPath, splitNonEmpty(*targetsCSV), *checkOnly, *listOnly, os.Stdout); err != nil {
@@ -221,11 +231,11 @@ func runWithRequired(allowlistPath string, targets []string, required []featuret
 		for _, dst := range targets {
 			got, err := os.ReadFile(dst)
 			if err != nil {
-				return fmt.Errorf("read %s: %w (run: cd core/join && go run ./cmd/gen-build-tags)", dst, err)
+				return fmt.Errorf("read %s: %w (run: cd core && go run ./join/cmd/gen-build-tags)", dst, err)
 			}
 			gotNorm := bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n"))
 			if !bytes.Equal(gotNorm, want) {
-				return fmt.Errorf("%s is out of date with %s (got %d bytes, want %d bytes; run: cd core/join && go run ./cmd/gen-build-tags)", dst, allowlistPath, len(gotNorm), len(want))
+				return fmt.Errorf("%s is out of date with %s (got %d bytes, want %d bytes; run: cd core && go run ./join/cmd/gen-build-tags)", dst, allowlistPath, len(gotNorm), len(want))
 			}
 		}
 		fmt.Fprintf(stdout, "OK: %d target(s) match %s (%d kept, %d omitted)\n", len(targets), allowlistPath, len(keep), len(tags))
@@ -233,41 +243,10 @@ func runWithRequired(allowlistPath string, targets []string, required []featuret
 	}
 
 	for _, dst := range targets {
-		if err := writeAtomic(dst, want); err != nil {
+		if err := atomicfile.WriteFile(dst, want, 0o644); err != nil {
 			return fmt.Errorf("write %s: %w", dst, err)
 		}
 	}
 	fmt.Fprintf(stdout, "Wrote %d target(s) from %s (%d kept, %d omitted)\n", len(targets), allowlistPath, len(keep), len(tags))
-	return nil
-}
-
-func writeAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".build-tags-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	ok = true
 	return nil
 }

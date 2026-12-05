@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/registrar/internal/registrar"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 func TestMutatingCLIFailsClosedWithoutCodeHMACKey(t *testing.T) {

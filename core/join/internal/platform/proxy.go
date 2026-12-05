@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/loopbackdns"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/loopbackdns"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // ChromeExtensionStoreURL is the published Chrome Web Store listing for the

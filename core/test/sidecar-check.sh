@@ -64,7 +64,7 @@ echo "✓ docs/sealed-server.md compose configs valid ($compose_checked blocks)"
 
 if [ -z "${SIDECAR_PREBUILT_IMG:-}" ]; then
   echo "• Building scratch hogman-sidecar image..."
-  docker build -q -f "$ROOT/core/join/Dockerfile.sidecar" -t "$IMG" "$ROOT/core/join" >/dev/null
+  docker build -q -f "$ROOT/core/join/Dockerfile.sidecar" -t "$IMG" "$ROOT/core" >/dev/null
 else
   echo "• Using prebuilt hogman-sidecar image ($IMG)..."
 fi

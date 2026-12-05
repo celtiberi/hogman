@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 // TestReadOnlyHostMetaWithRenewKeyFile verifies T-P2-3:

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"hogman/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
 )
 
 // gateCertCmd keeps the host's front-door wildcard certificate: by

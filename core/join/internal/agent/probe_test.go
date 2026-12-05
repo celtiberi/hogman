@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func TestProbeStatusMatrix(t *testing.T) {

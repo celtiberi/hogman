@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // AddMember creates a member directly, without an invite. Used to create the

@@ -3,8 +3,8 @@ package main
 import (
 	"github.com/spf13/cobra"
 
-	"hogman/join/internal/ui"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func addJoinFlags(cmd *cobra.Command, o *options) {

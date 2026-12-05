@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func TestHostedOnlyPensInExcludesJoinedPens(t *testing.T) {

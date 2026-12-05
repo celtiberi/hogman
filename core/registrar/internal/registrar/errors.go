@@ -3,7 +3,7 @@ package registrar
 import (
 	"fmt"
 
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 // ErrNotFound reports that a looked-up record or authenticated peer was not found.

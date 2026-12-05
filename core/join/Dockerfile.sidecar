@@ -3,19 +3,21 @@
 # Serves both the pen-facing `hogman share` sidecar and the `network_mode: none`
 # `hogman bridge` Unix-socket <-> loopback-TCP forwarder.
 #
-#   docker build -f core/join/Dockerfile.sidecar -t hogman-sidecar core/join
+#   docker build -f core/join/Dockerfile.sidecar -t hogman-sidecar core
 FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 WORKDIR /src
-COPY go.mod go.sum build-tags.txt ./
+COPY go.mod go.sum ./
+COPY join/build-tags.txt ./join/build-tags.txt
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY . ./
+COPY internal/ ./internal/
+COPY join/ ./join/
 ARG VERSION=dev
 ARG TARGETOS
 ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    TS_TAGS="$(tr -d '\r\n' < build-tags.txt)" && \
+    TS_TAGS="$(tr -d '\r\n' < join/build-tags.txt)" && \
     GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} CGO_ENABLED=0 \
-    go build -tags="$TS_TAGS" -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /rootfs/hogman . && \
+    go build -tags="$TS_TAGS" -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /rootfs/hogman ./join && \
     mkdir -p /rootfs/var/lib/hogman /rootfs/run/hogman-in /rootfs/etc /rootfs/etc/ssl/certs && \
     cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt && \
     printf 'nonroot:x:65532:65532:nonroot:/nonexistent:/sbin/nologin\n' > /rootfs/etc/passwd && \

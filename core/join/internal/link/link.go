@@ -12,32 +12,10 @@ import (
 	"unicode"
 
 	"golang.org/x/net/publicsuffix"
+
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/internal/shortcode"
 )
-
-// UserError marks an actionable user-facing error (exits 1 without stack/prefix noise).
-type UserError struct {
-	Msg string
-	Err error
-}
-
-func (e *UserError) Error() string { return e.Msg }
-func (e *UserError) Unwrap() error { return e.Err }
-
-// Errorf constructs a UserError.
-func Errorf(f string, a ...any) error { return &UserError{Msg: fmt.Sprintf(f, a...)} }
-
-// WrapErrorf constructs a UserError that unwraps to err while preserving Msg.
-func WrapErrorf(err error, f string, a ...any) error {
-	return &UserError{Msg: fmt.Sprintf(f, a...), Err: err}
-}
-
-// UsageError marks CLI syntax / flag / argument errors that should exit with code 2.
-type UsageError struct{ Msg string }
-
-func (e *UsageError) Error() string { return e.Msg }
-
-// UsageErrorf constructs a UsageError.
-func UsageErrorf(f string, a ...any) error { return &UsageError{Msg: fmt.Sprintf(f, a...)} }
 
 // Link is what a person is handed:
 //
@@ -61,72 +39,25 @@ const (
 	// DefaultGateDomain is appended to bare "<pen>/<code>" join targets.
 	DefaultGateDomain = "gate.hogman.network"
 	// PenCodeAlphabet is true 32-symbol lowercase Crockford base32.
-	PenCodeAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+	PenCodeAlphabet = shortcode.Alphabet
 	// PenCodeLength is the canonical character length (12 * 5 = 60 bits).
-	PenCodeLength = 12
+	PenCodeLength = shortcode.Length
 	// PenCodeTokenPrefix is prepended to canonical pen codes on /hogman/v1/redeem.
-	PenCodeTokenPrefix = "hmp_"
+	PenCodeTokenPrefix = shortcode.PenCodeTokenPrefix
 	// OneTimeCodeTokenPrefix is prepended to canonical short one-time codes on /hogman/v1/redeem.
-	OneTimeCodeTokenPrefix = "hmo_"
+	OneTimeCodeTokenPrefix = shortcode.OneTimeCodeTokenPrefix
 )
-
-var penCodeAlphaIndex [256]int8
-
-func init() {
-	for i := range penCodeAlphaIndex {
-		penCodeAlphaIndex[i] = -1
-	}
-	for i := 0; i < len(PenCodeAlphabet); i++ {
-		penCodeAlphaIndex[PenCodeAlphabet[i]] = int8(i)
-	}
-}
 
 // CanonicalizePenCode normalizes a human-entered pen code (stripping whitespace
 // and ASCII/Unicode hyphens, lowercasing, and decoding Crockford confusables
 // o->0, i/l->1) and verifies it is exactly 12 valid Crockford base32 symbols.
 func CanonicalizePenCode(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", false
-	}
-	var out [PenCodeLength]byte
-	n := 0
-	for _, r := range s {
-		switch r {
-		case '-', '\u2013', '\u2014':
-			continue
-		}
-		if r > 0x7f {
-			return "", false
-		}
-		b := byte(r)
-		if b >= 'A' && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		switch b {
-		case 'o':
-			b = '0'
-		case 'i', 'l':
-			b = '1'
-		}
-		if penCodeAlphaIndex[b] < 0 || n >= PenCodeLength {
-			return "", false
-		}
-		out[n] = b
-		n++
-	}
-	if n != PenCodeLength {
-		return "", false
-	}
-	return string(out[:]), true
+	return shortcode.Canonicalize(raw)
 }
 
 // FormatPenCode formats a 12-character canonical pen code as xxxx-xxxx-xxxx.
 func FormatPenCode(canonical string) string {
-	if len(canonical) != PenCodeLength {
-		return canonical
-	}
-	return canonical[0:4] + "-" + canonical[4:8] + "-" + canonical[8:12]
+	return shortcode.Format(canonical)
 }
 
 // TrimMatchingQuotes removes a single pair of matching surrounding single,
@@ -377,30 +308,30 @@ func ValidatePublicZone(inviteHost, zone string) error {
 	}
 	h = strings.TrimSuffix(strings.ToLower(h), ".")
 	if net.ParseIP(h) != nil || !ValidPublicDNSName(h) {
-		return Errorf("%s is not a valid domain name for public certificates", inviteHost)
+		return clierr.Errorf("%s is not a valid domain name for public certificates", inviteHost)
 	}
 	if !ValidPublicDNSName(zone) || strings.HasSuffix(zone, ".hogman") {
-		return Errorf("%s sent an unexpected network name %q", inviteHost, zone)
+		return clierr.Errorf("%s sent an unexpected network name %q", inviteHost, zone)
 	}
 	eTLD1, err := publicsuffix.EffectiveTLDPlusOne(h)
 	if err != nil {
-		return Errorf("%s is not under a registrable public domain: %v", inviteHost, err)
+		return clierr.Errorf("%s is not under a registrable public domain: %v", inviteHost, err)
 	}
 	if _, err := publicsuffix.EffectiveTLDPlusOne(zone); err != nil {
-		return Errorf("%s sent an invalid public network name %q", inviteHost, zone)
+		return clierr.Errorf("%s sent an invalid public network name %q", inviteHost, zone)
 	}
 	// Hosted gates (<pen>.gate.<base>) must bind exclusively to <pen>.pens.<base>.
 	if parts := strings.SplitN(h, ".", 3); len(parts) == 3 && parts[1] == "gate" && parts[0] != "" && parts[2] != "" &&
 		(parts[2] == eTLD1 || strings.HasSuffix(parts[2], "."+eTLD1)) {
 		want := parts[0] + ".pens." + parts[2]
 		if zone != want {
-			return Errorf("refusing: %s claimed zone %q instead of %q", inviteHost, zone, want)
+			return clierr.Errorf("refusing: %s claimed zone %q instead of %q", inviteHost, zone, want)
 		}
 		return nil
 	}
 	// Self-hosted gates must choose a strict subdomain of the gate's registrable domain.
 	if !strings.HasSuffix(zone, "."+eTLD1) || len(zone) <= len("."+eTLD1) {
-		return Errorf("refusing: %s claimed zone %q outside %s", inviteHost, zone, eTLD1)
+		return clierr.Errorf("refusing: %s claimed zone %q outside %s", inviteHost, zone, eTLD1)
 	}
 	return nil
 }
@@ -415,7 +346,7 @@ func SanitizeHostname(raw string) (string, error) {
 	h = nonHostnameRE.ReplaceAllString(h, "-")
 	h = strings.Trim(h, "-")
 	if len(h) > MaxHostnameLen {
-		return "", Errorf("device name %q is %d characters (max %d) — pick a shorter name with --hostname", h, len(h), MaxHostnameLen)
+		return "", clierr.Errorf("device name %q is %d characters (max %d) — pick a shorter name with --hostname", h, len(h), MaxHostnameLen)
 	}
 	return h, nil
 }
@@ -425,7 +356,7 @@ func DefaultHostname() (string, error) {
 	raw, _ := os.Hostname()
 	h, err := SanitizeHostname(raw)
 	if err != nil {
-		return "", Errorf("this computer's hostname %q is over %d characters — pick a shorter device name with --hostname", raw, MaxHostnameLen)
+		return "", clierr.Errorf("this computer's hostname %q is over %d characters — pick a shorter device name with --hostname", raw, MaxHostnameLen)
 	}
 	if h != "" {
 		return h, nil
@@ -437,7 +368,7 @@ func DefaultHostname() (string, error) {
 func ValidatePenQuery(raw string) (string, error) {
 	q := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
 	if q == "" || len(q) > 253 || !penQueryRE.MatchString(q) {
-		return "", Errorf("invalid pen name %q: must be a DNS name or short pen label (letters, digits, dashes, dots)", raw)
+		return "", clierr.Errorf("invalid pen name %q: must be a DNS name or short pen label (letters, digits, dashes, dots)", raw)
 	}
 	return q, nil
 }

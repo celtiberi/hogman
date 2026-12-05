@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/api"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/api"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 // TestRedeemInvalidTokenByteIdenticalAcrossAllReasons verifies the G1

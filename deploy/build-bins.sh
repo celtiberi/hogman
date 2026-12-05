@@ -28,7 +28,7 @@ version="${version:-dev}"
 
 echo "building the join tool (6 platforms, version $version) and the registrar (linux amd64, arm64)..."
 
-# Compile both modules sequentially in the pinned Go container sharing
+# Compile both binaries sequentially in the pinned Go container sharing
 # hogman-gomod and hogman-gocache (no concurrent writers to shared volumes, no
 # CPU/RAM oversubscription). core/join runs first so core/registrar reuses
 # its compiled linux/amd64 and linux/arm64 tailscale/gvisor/certmagic objects
@@ -62,24 +62,24 @@ fi"
   echo "  <- $label ($((SECONDS - t0))s)"
 }
 
-run_go_build "core/join" "$src/core/join" "$out/join" "-tags=$JOIN_TS_TAGS -trimpath" '
-  CGO_ENABLED=0 go vet ./...
-  test_out="$(CGO_ENABLED=0 go test ./... 2>&1)" || { printf "%s\n" "$test_out" >&2; exit 1; }
+run_go_build "core/join" "$src/core" "$out/join" "-tags=$JOIN_TS_TAGS -trimpath" '
+  CGO_ENABLED=0 go vet ./internal/... ./join/...
+  test_out="$(CGO_ENABLED=0 go test ./internal/... ./join/... 2>&1)" || { printf "%s\n" "$test_out" >&2; exit 1; }
   rm -f /out/hogman-* /out/SHA256SUMS
   for t in Linux-x86_64:linux/amd64 Linux-aarch64:linux/arm64 \
            Darwin-arm64:darwin/arm64 Darwin-x86_64:darwin/amd64 \
            windows-amd64.exe:windows/amd64 windows-arm64.exe:windows/arm64; do
     name=${t%%:*}; plat=${t#*:}
     GOOS=${plat%/*} GOARCH=${plat#*/} CGO_ENABLED=0 \
-      go build -ldflags="-s -w -X main.version=$VERSION" -o "/out/hogman-$name" .
+      go build -ldflags="-s -w -X main.version=$VERSION" -o "/out/hogman-$name" ./join
   done
   (cd /out && sha256sum hogman-* > SHA256SUMS)
 '
 
-run_go_build "core/registrar" "$src/core/registrar" "$out/registrar" "-tags=$REGISTRAR_TS_TAGS -trimpath" '
-  CGO_ENABLED=0 go vet ./...
-  test_out="$(CGO_ENABLED=0 go test ./... 2>&1)" || { printf "%s\n" "$test_out" >&2; exit 1; }
+run_go_build "core/registrar" "$src/core" "$out/registrar" "-tags=$REGISTRAR_TS_TAGS -trimpath" '
+  CGO_ENABLED=0 go vet ./internal/... ./registrar/...
+  test_out="$(CGO_ENABLED=0 go test ./internal/... ./registrar/... 2>&1)" || { printf "%s\n" "$test_out" >&2; exit 1; }
   for a in amd64 arm64; do
-    CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -ldflags="-s -w" -o "/out/registrar-linux-$a" .
+    CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -ldflags="-s -w" -o "/out/registrar-linux-$a" ./registrar
   done
 '

@@ -11,12 +11,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/mail"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +24,9 @@ import (
 	"github.com/mholt/acmez/v3/acme"
 	"go.uber.org/zap"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/internal/acmeutil"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
 )
 
 const defaultFallbackACMECA = "https://dv.acme-v02.api.pki.goog/directory"
@@ -141,132 +139,20 @@ func (s dns01GateSolver) CleanUp(ctx context.Context, ch acme.Challenge) error {
 	return s.inner.CleanUp(ctx, ch)
 }
 
-// isDuplicateCertRateLimitProblem reports whether an ACME problem is Let's
-// Encrypt's "New Certificates per Exact Set of Identifiers" (duplicate
-// certificate) 429 limit. Per https://letsencrypt.org/docs/rate-limits/, this
-// limit is 5 certs/7d per exact identifier set and cannot be bypassed by
-// retrying or failing over to the shared fallback CA.
-func isDuplicateCertRateLimitProblem(prob acme.Problem) bool {
-	if isDuplicateCertRateLimitDetail(prob.Detail) {
-		return true
-	}
-	for _, sub := range prob.Subproblems {
-		if isDuplicateCertRateLimitDetail(sub.Detail) {
-			return true
-		}
-	}
-	return false
-}
-
-func isDuplicateCertRateLimitDetail(detail string) bool {
-	d := strings.ToLower(detail)
-	return strings.Contains(d, "exact set of identifiers") || strings.Contains(d, "exact set of domains")
-}
-
 func isDuplicateCertRateLimitErr(err error) bool {
-	var prob acme.Problem
-	return errors.As(err, &prob) && isDuplicateCertRateLimitProblem(prob)
-}
-
-func isTooManyFailedAuthDetail(detail string) bool {
-	return strings.Contains(strings.ToLower(detail), "too many failed authorizations")
-}
-
-// isTooManyFailedAuthProblem reports whether an ACME problem is Let's
-// Encrypt's "Failed Validations" (5 failed authorizations / 1h) 429 limit.
-// Failing over to the shared fallback CA when DNS validation is failing would
-// burn shared EAB credentials without fixing validation.
-func isTooManyFailedAuthProblem(prob acme.Problem) bool {
-	if isTooManyFailedAuthDetail(prob.Detail) {
-		return true
-	}
-	for _, sub := range prob.Subproblems {
-		if isTooManyFailedAuthDetail(sub.Detail) {
-			return true
-		}
-	}
-	return false
+	return acmeutil.IsDuplicateCertRateLimitErr(err)
 }
 
 func isTooManyFailedAuthErr(err error) bool {
-	var prob acme.Problem
-	return errors.As(err, &prob) && isTooManyFailedAuthProblem(prob)
+	return acmeutil.IsTooManyFailedAuthErr(err)
 }
-
-const (
-	duplicateCertMinRetryDelay = time.Hour
-	duplicateCertMaxRetryDelay = 48 * time.Hour
-	failedAuthMinRetryDelay    = 15 * time.Minute
-	failedAuthDefaultDelay     = 30 * time.Minute
-	failedAuthMaxRetryDelay    = 6 * time.Hour
-)
-
-var retryAfterDetailRE = regexp.MustCompile(`(?i)retry after\s+([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s*UTC|Z|[+-][0-9]{2}:[0-9]{2}))`)
 
 func duplicateCertRetryDelay(err error, now time.Time) time.Duration {
-	var prob acme.Problem
-	if errors.As(err, &prob) {
-		if d, ok := parseRetryAfterFromDetail(prob.Detail, now); ok {
-			return clampDuplicateRetryDelay(d)
-		}
-		for _, sub := range prob.Subproblems {
-			if d, ok := parseRetryAfterFromDetail(sub.Detail, now); ok {
-				return clampDuplicateRetryDelay(d)
-			}
-		}
-	}
-	return duplicateCertMinRetryDelay
-}
-
-func clampDuplicateRetryDelay(d time.Duration) time.Duration {
-	if d < duplicateCertMinRetryDelay {
-		return duplicateCertMinRetryDelay
-	}
-	if d > duplicateCertMaxRetryDelay {
-		return duplicateCertMaxRetryDelay
-	}
-	return d
-}
-
-func parseRetryAfterFromDetail(detail string, now time.Time) (time.Duration, bool) {
-	m := retryAfterDetailRE.FindStringSubmatch(detail)
-	if len(m) < 2 {
-		return 0, false
-	}
-	raw := strings.TrimSpace(m[1])
-	for _, layout := range []string{"2006-01-02 15:04:05 MST", time.RFC3339} {
-		if ts, err := time.Parse(layout, raw); err == nil {
-			if d := ts.Sub(now); d > 0 {
-				return d, true
-			}
-			return 0, false
-		}
-	}
-	return 0, false
+	return acmeutil.DuplicateCertRetryDelay(err, now)
 }
 
 func failedAuthRetryDelay(err error, now time.Time) time.Duration {
-	d := failedAuthDefaultDelay
-	var prob acme.Problem
-	if errors.As(err, &prob) {
-		if parsed, ok := parseRetryAfterFromDetail(prob.Detail, now); ok {
-			d = parsed
-		} else {
-			for _, sub := range prob.Subproblems {
-				if parsed, ok := parseRetryAfterFromDetail(sub.Detail, now); ok {
-					d = parsed
-					break
-				}
-			}
-		}
-	}
-	if d < failedAuthMinRetryDelay {
-		return failedAuthMinRetryDelay
-	}
-	if d > failedAuthMaxRetryDelay {
-		return failedAuthMaxRetryDelay
-	}
-	return d
+	return acmeutil.FailedAuthRetryDelay(err, now)
 }
 
 // ShouldFailoverACME returns true only for CA rate limits, CA 5xx responses,
@@ -281,30 +167,7 @@ func ShouldFailoverACME(err error) bool {
 	if errors.As(err, &dnsErr) {
 		return false
 	}
-	var prob acme.Problem
-	if errors.As(err, &prob) {
-		if isDuplicateCertRateLimitProblem(prob) || isTooManyFailedAuthProblem(prob) {
-			return false
-		}
-		if prob.Status == http.StatusTooManyRequests || prob.Status >= 500 || strings.HasSuffix(prob.Type, ":rateLimited") {
-			return true
-		}
-		for _, sub := range prob.Subproblems {
-			if sub.Status == http.StatusTooManyRequests || sub.Status >= 500 || strings.HasSuffix(sub.Type, ":rateLimited") {
-				return true
-			}
-		}
-		return false
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return !errors.Is(urlErr.Err, context.Canceled)
-	}
-	return false
+	return acmeutil.ShouldFailoverError(err)
 }
 
 type ACMEConfig struct {
@@ -508,11 +371,7 @@ type CertManager struct {
 }
 
 func validateACMECAURL(label, raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
-		return fmt.Errorf("acme: %s %q must be an https:// URL without credentials", label, raw)
-	}
-	return nil
+	return acmeutil.ValidateCAURL(label, raw)
 }
 
 func NewCertManager(cfg ACMEConfig) (*CertManager, error) {
@@ -1102,8 +961,8 @@ func (m *CertManager) cappedWait(st acmeRetryState) time.Duration {
 	}
 	wait := st.NextAttempt.Sub(now)
 	maxWait := m.maxBackoff()
-	if st.ExplicitRetryAfter && duplicateCertMaxRetryDelay > maxWait {
-		maxWait = duplicateCertMaxRetryDelay
+	if st.ExplicitRetryAfter && acmeutil.DuplicateCertMaxRetryDelay > maxWait {
+		maxWait = acmeutil.DuplicateCertMaxRetryDelay
 	}
 	if wait > maxWait {
 		return maxWait
@@ -1304,17 +1163,7 @@ func (m *CertManager) RunFailoverLoop(ctx context.Context) {
 }
 
 // FallbackContact turns the operator contact handed out with a fallback EAB
-// into an ACME contact URI. Google refuses accounts without a contact; the
-// primary CA's accounts stay without one. Anything that isn't a plain address
-// is dropped rather than sent.
+// into an ACME contact URI.
 func FallbackContact(addr string) []string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		return nil
-	}
-	a, err := mail.ParseAddress(addr)
-	if err != nil || a.Name != "" || a.Address != addr {
-		return nil
-	}
-	return []string{"mailto:" + addr}
+	return acmeutil.FallbackContact(addr)
 }

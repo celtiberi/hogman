@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/bridge"
-	"hogman/join/internal/link"
-	"hogman/join/internal/loopbackdns"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/bridge"
+	"github.com/celtiberi/hogman/core/join/internal/loopbackdns"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 const Usage = `hogman share: put something on your pen under its own name
@@ -112,14 +112,14 @@ func IsLoopbackIP(addr netip.Addr) bool {
 // static folder or a non-local LAN host.
 func ValidateIdentityTarget(target string, folder bool) error {
 	if folder {
-		return link.Errorf("--identity-headers cannot be used with a folder share")
+		return clierr.Errorf("--identity-headers cannot be used with a folder share")
 	}
 	if strings.HasPrefix(target, "unix://") {
 		return nil
 	}
 	u, err := url.Parse(target)
 	if err != nil {
-		return link.Errorf("--identity-headers: invalid share target %q: %v", target, err)
+		return clierr.Errorf("--identity-headers: invalid share target %q: %v", target, err)
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if loopbackdns.IsLocalhostName(host) {
@@ -128,7 +128,7 @@ func ValidateIdentityTarget(target string, folder bool) error {
 	if ip, err := netip.ParseAddr(host); err == nil && IsLoopbackIP(ip) {
 		return nil
 	}
-	return link.Errorf("--identity-headers requires a local target (localhost, *.localhost, 127.0.0.1, ::1, or unix:// socket), got %q", target)
+	return clierr.Errorf("--identity-headers requires a local target (localhost, *.localhost, 127.0.0.1, ::1, or unix:// socket), got %q", target)
 }
 
 // LocalOrLANDialContext enforces at dial time (after resolving DNS) that share
@@ -175,12 +175,12 @@ func shareDialContext(allowIP func(netip.Addr) bool, reason string, lookup func(
 			return nil, err
 		}
 		if IsBlockedMetadataHost(host) {
-			return nil, link.Errorf("refusing to proxy to cloud metadata host %q", host)
+			return nil, clierr.Errorf("refusing to proxy to cloud metadata host %q", host)
 		}
 		var targets []string
 		if ip, err := netip.ParseAddr(host); err == nil {
 			if !allowIP(ip) {
-				return nil, link.Errorf("refusing to proxy to disallowed address %q (%s)", host, reason)
+				return nil, clierr.Errorf("refusing to proxy to disallowed address %q (%s)", host, reason)
 			}
 			if ip.Zone() != "" {
 				targets = []string{ip.String()}
@@ -193,19 +193,19 @@ func shareDialContext(allowIP func(netip.Addr) bool, reason string, lookup func(
 				return nil, err
 			}
 			if len(resolved) == 0 {
-				return nil, link.Errorf("host %q did not resolve to any address", host)
+				return nil, clierr.Errorf("host %q did not resolve to any address", host)
 			}
 			for _, r := range resolved {
 				ip, ok := netip.AddrFromSlice(r.IP)
 				if !ok {
-					return nil, link.Errorf("refusing to proxy to invalid resolved address for %q", host)
+					return nil, clierr.Errorf("refusing to proxy to invalid resolved address for %q", host)
 				}
 				ip = ip.Unmap()
 				if r.Zone != "" {
 					ip = ip.WithZone(r.Zone)
 				}
 				if !allowIP(ip) {
-					return nil, link.Errorf("refusing to proxy to disallowed address %s resolved for %q (%s)", ip, host, reason)
+					return nil, clierr.Errorf("refusing to proxy to disallowed address %s resolved for %q (%s)", ip, host, reason)
 				}
 				targets = append(targets, ip.String())
 			}
@@ -226,7 +226,7 @@ func shareDialContext(allowIP func(netip.Addr) bool, reason string, lookup func(
 func ParseTarget(what string) (target string, folder bool, err error) {
 	if n, err := strconv.Atoi(what); err == nil {
 		if n < 1 || n > 65535 {
-			return "", false, link.Errorf("%d is not a port number", n)
+			return "", false, clierr.Errorf("%d is not a port number", n)
 		}
 		return "http://127.0.0.1:" + what, false, nil
 	}
@@ -241,22 +241,22 @@ func ParseTarget(what string) (target string, folder bool, err error) {
 	if strings.HasPrefix(what, "http://") || strings.HasPrefix(what, "https://") {
 		u, err := url.Parse(what)
 		if err != nil || u.Host == "" || u.Hostname() == "" {
-			return "", false, link.Errorf("%q is not a web address", what)
+			return "", false, clierr.Errorf("%q is not a web address", what)
 		}
 		if u.User != nil {
-			return "", false, link.Errorf("the share target must not contain credentials")
+			return "", false, clierr.Errorf("the share target must not contain credentials")
 		}
 		host := u.Hostname()
 		if IsBlockedMetadataHost(host) {
-			return "", false, link.Errorf("%q is a cloud metadata address and cannot be shared", what)
+			return "", false, clierr.Errorf("%q is a cloud metadata address and cannot be shared", what)
 		}
 		if ip, err := netip.ParseAddr(host); err == nil && !IsAllowedIP(ip) {
-			return "", false, link.Errorf("%q is not a local or private LAN address (public internet and cloud metadata addresses cannot be shared)", what)
+			return "", false, clierr.Errorf("%q is not a local or private LAN address (public internet and cloud metadata addresses cannot be shared)", what)
 		}
 		if p := u.Port(); p != "" {
 			n, perr := strconv.Atoi(p)
 			if perr != nil || n < 1 || n > 65535 {
-				return "", false, link.Errorf("%q has an invalid port number %q", what, p)
+				return "", false, clierr.Errorf("%q has an invalid port number %q", what, p)
 			}
 		}
 		return strings.TrimSuffix(u.String(), "/"), false, nil
@@ -271,7 +271,7 @@ func ParseTarget(what string) (target string, folder bool, err error) {
 	}
 	fi, err := os.Stat(abs)
 	if err != nil || !fi.IsDir() {
-		return "", false, link.Errorf("%q is not a port, a web address (http://localhost:8080) or a folder", what)
+		return "", false, clierr.Errorf("%q is not a port, a web address (http://localhost:8080) or a folder", what)
 	}
 	return abs, true, nil
 }

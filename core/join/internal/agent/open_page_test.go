@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func TestOpenHandoffRoutesHeadersAndContent(t *testing.T) {

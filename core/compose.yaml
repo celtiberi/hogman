@@ -84,9 +84,10 @@ services:
   #           https://<public host>/hogman/
   registrar:
     build:
-      context: ./registrar
-      # Dockerfile.prebuilt when the release shipped a compiled registrar (see ./hogman).
-      dockerfile: ${REGISTRAR_DOCKERFILE:-Dockerfile}
+      context: ${REGISTRAR_BUILD_CONTEXT:-.}
+      # Dockerfile.prebuilt (with REGISTRAR_BUILD_CONTEXT=./registrar) when the
+      # release shipped a compiled registrar (see ./hogman).
+      dockerfile: ${REGISTRAR_DOCKERFILE:-registrar/Dockerfile}
     image: ${REGISTRAR_IMAGE:-hogman/registrar:dev}
     restart: unless-stopped
     user: "${HOGMAN_UID:-1000}:${HOGMAN_GID:-1000}"

@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 var nextTestPort atomic.Int32

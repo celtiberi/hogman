@@ -240,6 +240,7 @@ Built on [Headscale](https://github.com/juanfont/headscale), [Tailscale `tsnet`]
 
 | Path | What it does |
 |---|---|
+| [`core/internal`](core/internal) | Shared Go primitives across the client, mobile core, and registrar (`atomicfile`, `shortcode`, `acmeutil`, `clierr`, `tsnetguard`). |
 | [`core/registrar`](core/registrar) | Membership ledger, invites, devices, names, kicking, ACL policy generation, mesh DNS, and ACME DNS-01 coordination. |
 | [`core/join`](core/join) | `hogman` client: enrolls devices, runs the loopback `:443` proxy, hosts `share` nodes, and provides `hogman-native-host` for the browser extension. |
 | [`browser-ext`](browser-ext) | Manifest V3 extension for Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox (140+), and LibreWolf (VPN coexistence + per-profile pen allowlists). |
@@ -248,11 +249,10 @@ Built on [Headscale](https://github.com/juanfont/headscale), [Tailscale `tsnet`]
 
 ### Building and testing from source
 
-`core/join` and `core/registrar` strip unused Tailscale subsystems via an allowlist-generated `build-tags.txt` (enforcing `-tags=ts_omit_peerapiserver` at compile time so PeerAPI is never linked in, and omitting `logtail` and other unused features in CI and release builds):
+`core/` is a single Go module (`github.com/celtiberi/hogman/core`) whose `join` and `registrar` binaries strip unused Tailscale subsystems via an allowlist-generated `build-tags.txt` (enforcing `-tags=ts_omit_peerapiserver` at compile time so PeerAPI is never linked in, and omitting `logtail` and other unused features in CI and release builds):
 
 ```bash
-(cd core/join && GOFLAGS="-tags=$(cat build-tags.txt)" go test ./...)
-(cd core/registrar && GOFLAGS="-tags=$(cat build-tags.txt)" go test ./...)
+(cd core && GOFLAGS="-tags=$(cat join/build-tags.txt)" go test ./...)
 node --test browser-ext/test/*_test.mjs core/test/web/*_test.mjs
 ```
 

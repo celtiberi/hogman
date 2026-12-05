@@ -29,13 +29,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: ${{ matrix.module }}/go.mod
+          go-version-file: core/go.mod
           cache: true
-          cache-dependency-path: ${{ matrix.module }}/go.*
+          cache-dependency-path: core/go.*
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/bin/govulncheck
-          key: tool-govulncheck-v1.10.0-${{ runner.os }}-${{ matrix.module }}-${{ hashFiles(format('{0}/go.mod', matrix.module)) }}
+          key: tool-govulncheck-v1.10.0-${{ runner.os }}-${{ matrix.module }}-${{ hashFiles('core/go.mod') }}
       - name: govulncheck ${{ matrix.module }}
         working-directory: ${{ matrix.module }}
         env:
@@ -52,4 +52,4 @@ jobs:
               export GOFLAGS="-tags=$ts_tags"
               ;;
           esac
-          "$gvc" ./...
+          "$gvc" ./... ../internal/...

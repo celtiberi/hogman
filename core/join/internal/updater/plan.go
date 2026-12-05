@@ -6,10 +6,11 @@ import (
 	"sort"
 	"strings"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 type PenTarget struct {
@@ -107,7 +108,7 @@ func ResolvePlan(args []string, pen string, configBase, sharesDir string) (*Plan
 				matchedZones = append(matchedZones, p.Zone)
 			}
 			if penFilter != "" && p.Cfg.LoginServer != baseURL {
-				return nil, link.Errorf("%s uses %s, not %s", p.Zone, p.Cfg.LoginServer, baseURL)
+				return nil, clierr.Errorf("%s uses %s, not %s", p.Zone, p.Cfg.LoginServer, baseURL)
 			}
 			if p.Cfg.LoginServer == baseURL {
 				plan.Pens = append(plan.Pens, p)
@@ -125,7 +126,7 @@ func ResolvePlan(args []string, pen string, configBase, sharesDir string) (*Plan
 				matchedZones = append(matchedZones, s.Zone)
 			}
 			if penFilter != "" && s.Cfg.LoginServer != baseURL {
-				return nil, link.Errorf("%s uses %s, not %s", s.Zone, s.Cfg.LoginServer, baseURL)
+				return nil, clierr.Errorf("%s uses %s, not %s", s.Zone, s.Cfg.LoginServer, baseURL)
 			}
 			if s.Cfg.LoginServer == baseURL {
 				plan.Shares = append(plan.Shares, s)
@@ -135,11 +136,11 @@ func ResolvePlan(args []string, pen string, configBase, sharesDir string) (*Plan
 			}
 		}
 		if penFilter != "" && len(matchedZones) == 0 {
-			return nil, link.Errorf("this computer is not on %s", penFilter)
+			return nil, clierr.Errorf("this computer is not on %s", penFilter)
 		}
 		if penFilter != "" && len(matchedZones) > 1 {
 			sort.Strings(matchedZones)
-			return nil, link.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", penFilter, strings.Join(matchedZones, ", "))
+			return nil, clierr.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", penFilter, strings.Join(matchedZones, ", "))
 		}
 		return plan, nil
 	}
@@ -182,9 +183,9 @@ func ResolvePlan(args []string, pen string, configBase, sharesDir string) (*Plan
 
 	if len(sources) == 0 {
 		if penFilter != "" {
-			return nil, link.Errorf("this computer is not on %s", penFilter)
+			return nil, clierr.Errorf("this computer is not on %s", penFilter)
 		}
-		return nil, link.Errorf("this computer is not on any pen yet. Pass a link or host: hogman update 'https://<host>'")
+		return nil, clierr.Errorf("this computer is not on any pen yet. Pass a link or host: hogman update 'https://<host>'")
 	}
 	if len(zonesSeen) > 1 && penFilter != "" {
 		zones := make([]string, 0, len(zonesSeen))
@@ -192,7 +193,7 @@ func ResolvePlan(args []string, pen string, configBase, sharesDir string) (*Plan
 			zones = append(zones, z)
 		}
 		sort.Strings(zones)
-		return nil, link.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", penFilter, strings.Join(zones, ", "))
+		return nil, clierr.Errorf("%q matches more than one pen (%s); pass the full zone name with --pen", penFilter, strings.Join(zones, ", "))
 	}
 	if len(sources) > 1 {
 		zones := make([]string, 0, len(zonesSeen))
@@ -200,7 +201,7 @@ func ResolvePlan(args []string, pen string, configBase, sharesDir string) (*Plan
 			zones = append(zones, z)
 		}
 		sort.Strings(zones)
-		return nil, link.Errorf("this computer is on more than one pen (%s); pick one with --pen ZONE or pass a server address", strings.Join(zones, ", "))
+		return nil, clierr.Errorf("this computer is on more than one pen (%s); pick one with --pen ZONE or pass a server address", strings.Join(zones, ", "))
 	}
 
 	var only source
@@ -209,7 +210,7 @@ func ResolvePlan(args []string, pen string, configBase, sharesDir string) (*Plan
 	}
 	baseURL, host, err := ParseSourceURL(only.baseURL)
 	if err != nil {
-		return nil, link.Errorf("saved server address %q is invalid: %v", only.baseURL, err)
+		return nil, clierr.Errorf("saved server address %q is invalid: %v", only.baseURL, err)
 	}
 	return &Plan{
 		BaseURL:   baseURL,

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func TestLeaveKey(t *testing.T) {

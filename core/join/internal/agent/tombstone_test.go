@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func newDistinctTLSServer(t *testing.T, h http.Handler) (*httptest.Server, string) {

@@ -21,10 +21,11 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/tsnet"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/api"
-	"hogman/registrar/internal/dns"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/internal/atomicfile"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/api"
+	"github.com/celtiberi/hogman/core/registrar/internal/dns"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 const embeddedHealthAddr = "127.0.0.1:8089"
@@ -289,7 +290,7 @@ func startEmbeddedMesh(ctx context.Context, s *registrar.Service, homeMgr *acme.
 
 	// Publish live IPv4 atomically so ./hogman up and health checks can read it.
 	ipPath := filepath.Join(stateDir, "mesh-ip")
-	if err := acme.WriteFileAtomic(ipPath, []byte(coreV4.String()+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteFile(ipPath, []byte(coreV4.String()+"\n"), 0o600); err != nil {
 		_ = srv.Close()
 		return nil, fmt.Errorf("tsnet: write mesh-ip: %w", err)
 	}

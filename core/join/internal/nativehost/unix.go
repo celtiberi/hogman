@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"syscall"
 
-	"hogman/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
 )
 
 func isolateNativeStdout() (*os.File, error) {

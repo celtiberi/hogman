@@ -13,14 +13,15 @@ import (
 	"strings"
 	"time"
 
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/internal/shortcode"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 const (
 	// OneTimeCodeTokenPrefix prefixes canonical 12-char one-time codes (device,
 	// server-share, and single-use invite codes) on /hogman/v1/redeem.
-	OneTimeCodeTokenPrefix = "hmo_"
+	OneTimeCodeTokenPrefix = shortcode.OneTimeCodeTokenPrefix
 	// OneTimeCodeDeviceKeyTTL is the short-lived Headscale pre-auth key lifetime
 	// minted when a one-time device/share code is redeemed.
 	OneTimeCodeDeviceKeyTTL = 15 * time.Minute

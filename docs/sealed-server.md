@@ -38,7 +38,7 @@ export HOGMAN_SIDECAR_IMAGE="ghcr.io/celtiberi/hogman-sidecar:v<ver>@sha256:<dig
 **Option B — Build from source:**
 
 ```sh
-docker build -f core/join/Dockerfile.sidecar -t hogman-sidecar core/join
+docker build -f core/join/Dockerfile.sidecar -t hogman-sidecar core
 ```
 
 ### 2. Create `docker-compose.yml`

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func TestShareStopCommand(t *testing.T) {

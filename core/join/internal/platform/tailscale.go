@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"hogman/join/internal/link"
+	"github.com/celtiberi/hogman/core/internal/clierr"
 )
 
 // Tailscale drives the stock Tailscale client already on this machine.
@@ -20,7 +20,7 @@ func FindTailscale() (*Tailscale, error) {
 			return &Tailscale{bin: p}, nil
 		}
 	}
-	return nil, link.Errorf("Tailscale is not installed. %s", tailscaleInstallHelp())
+	return nil, clierr.Errorf("Tailscale is not installed. %s", tailscaleInstallHelp())
 }
 
 type TSStatus struct {
@@ -41,14 +41,14 @@ func (t *Tailscale) Status() (*TSStatus, error) {
 	out, err := Run(t.bin, "status", "--json")
 	idx := strings.Index(out, "{")
 	if err != nil && idx < 0 {
-		return nil, link.Errorf("tailscale is installed but not running (%v). Start it and run this again.\n%s", err, out)
+		return nil, clierr.Errorf("tailscale is installed but not running (%v). Start it and run this again.\n%s", err, out)
 	}
 	if idx < 0 {
-		return nil, link.Errorf("could not read tailscale status: unexpected output")
+		return nil, clierr.Errorf("could not read tailscale status: unexpected output")
 	}
 	var s TSStatus
 	if err := json.Unmarshal([]byte(out[idx:]), &s); err != nil {
-		return nil, link.Errorf("could not read tailscale status: %v", err)
+		return nil, clierr.Errorf("could not read tailscale status: %v", err)
 	}
 	return &s, nil
 }
@@ -62,9 +62,9 @@ func (t *Tailscale) Logout() error {
 	out, err := Run(t.bin, "logout")
 	if err != nil {
 		if needsPrivilege(out) && !IsRoot() {
-			return link.Errorf("Tailscale needs operator permission to log out (Hogman never runs sudo). Run this yourself:\n  sudo %s logout\n%s", t.bin, out)
+			return clierr.Errorf("Tailscale needs operator permission to log out (Hogman never runs sudo). Run this yourself:\n  sudo %s logout\n%s", t.bin, out)
 		}
-		return link.Errorf("tailscale logout: %v\n%s", err, out)
+		return clierr.Errorf("tailscale logout: %v\n%s", err, out)
 	}
 	return nil
 }
@@ -104,7 +104,7 @@ func (t *Tailscale) RemoveProfiles(controlHost string, note func(string, ...any)
 func (t *Tailscale) Down() error {
 	out, err := Run(t.bin, "down")
 	if err != nil && needsPrivilege(out) && !IsRoot() {
-		return link.Errorf("Tailscale needs operator permission to disconnect (Hogman never runs sudo). Run this yourself:\n  sudo %s down\n%s", t.bin, out)
+		return clierr.Errorf("Tailscale needs operator permission to disconnect (Hogman never runs sudo). Run this yourself:\n  sudo %s down\n%s", t.bin, out)
 	}
 	return err
 }

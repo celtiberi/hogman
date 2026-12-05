@@ -160,8 +160,8 @@ services:
 
   registrar:
     build:
-      context: ../registrar
-      dockerfile: ${REGISTRAR_DOCKERFILE:-Dockerfile}
+      context: ${REGISTRAR_BUILD_CONTEXT:-..}
+      dockerfile: ${REGISTRAR_DOCKERFILE:-registrar/Dockerfile}
     image: hogman/registrar:dev
     user: "65532:65532"
     read_only: true
@@ -324,8 +324,8 @@ services:
 
   join-e2e:
     build:
-      context: ../join
-      dockerfile: Dockerfile.e2e
+      context: ..
+      dockerfile: join/Dockerfile.e2e
     image: hogman/join-e2e:test
     profiles: [join-e2e]
     network_mode: service:alice-srv1

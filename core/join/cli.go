@@ -13,14 +13,15 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/bridge"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/share"
-	"hogman/join/internal/ui"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/bridge"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func init() {
@@ -261,7 +262,7 @@ func newRootCmd(h cliHandlers) *cobra.Command {
 					return h.join(raw, o)
 				}
 				_ = cmd.Help()
-				return &link.UsageError{}
+				return &clierr.UsageError{}
 			}
 			if len(args) == 1 {
 				trimmed := link.TrimMatchingQuotes(args[0])
@@ -344,14 +345,14 @@ func runCLI(args []string, h cliHandlers) int {
 		fmt.Fprintln(h.errOut, err.Error())
 		return 1
 	}
-	var ue *link.UsageError
+	var ue *clierr.UsageError
 	if errors.As(err, &ue) {
 		if ue.Msg != "" {
 			fmt.Fprintf(h.errOut, "\n✗ %s\n", ue.Msg)
 		}
 		return 2
 	}
-	var u *link.UserError
+	var u *clierr.UserError
 	if errors.As(err, &u) {
 		fmt.Fprintf(h.errOut, "\n✗ %s\n", u.Msg)
 		return 1

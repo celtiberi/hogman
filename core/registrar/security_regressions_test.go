@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/registrar"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 type auditStubACME struct {

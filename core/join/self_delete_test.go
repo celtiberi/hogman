@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/share"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func withFastSelfDeleteTimeouts(t *testing.T) {

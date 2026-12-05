@@ -6,7 +6,7 @@ import (
 	"path"
 	"strings"
 
-	"hogman/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
 )
 
 // ParseLaunchPlistArgs extracts all <string> entries from ProgramArguments in a

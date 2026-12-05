@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/headscale"
-	"hogman/registrar/internal/registrar"
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/headscale"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 func TestDefaultDeviceKeyTTLAndMeMetadata(t *testing.T) {

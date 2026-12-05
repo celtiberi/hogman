@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 type MintedInvite struct {

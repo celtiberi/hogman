@@ -4,7 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/mldsa"
 
-	"hogman/join/internal/releasesig"
+	"github.com/celtiberi/hogman/core/join/internal/releasesig"
 )
 
 // ReleaseSigContext is the FIPS 204 domain-separation context string for

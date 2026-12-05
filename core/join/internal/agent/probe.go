@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/loopbackdns"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/loopbackdns"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 // EndpointState classifies the observed health of a pen agent's loopback port.

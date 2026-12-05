@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 // apiError represents an HTTP-edge error (CSRF, Content-Type, malformed body,

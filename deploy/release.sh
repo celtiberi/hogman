@@ -66,8 +66,8 @@ build_release_sig() {
   local sig_bin="$work/release-sig"
   rm -rf "$sig_src"
   mkdir -p "$sig_src"
-  git archive --format=tar "$REF" core/join | tar -x -C "$sig_src"
-  ( cd "$sig_src/core/join" && GOPROXY=off CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o "$sig_bin" ./cmd/release-sig )
+  git archive --format=tar "$REF" core/go.mod core/go.sum core/internal core/join | tar -x -C "$sig_src"
+  ( cd "$sig_src/core" && GOPROXY=off CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o "$sig_bin" ./join/cmd/release-sig )
   chmod 0755 "$sig_bin"
   printf '%s\n' "$sig_bin"
 }

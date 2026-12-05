@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
 )
 
 func TestHomeCertWaitFormattingAndNetworkDecode(t *testing.T) {

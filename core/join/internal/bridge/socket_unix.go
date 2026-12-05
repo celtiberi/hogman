@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"hogman/join/internal/link"
+	"github.com/celtiberi/hogman/core/internal/clierr"
 )
 
 func isAllowedOSCompatSymlink(path string) bool {
@@ -56,7 +56,7 @@ func verifySafeAncestorDirs(dir string) error {
 				pst, pok = pfi.Sys().(*syscall.Stat_t)
 			}
 			if !isAllowedOSCompatSymlink(cur) || !ok || st.Uid != 0 || perr != nil || !pok || pst.Uid != 0 || pfi.Mode().Perm()&0o022 != 0 {
-				return link.Errorf("refusing Unix socket path under untrusted symlink %q", cur)
+				return clierr.Errorf("refusing Unix socket path under untrusted symlink %q", cur)
 			}
 			rfi, rerr := os.Stat(cur)
 			if rerr != nil {
@@ -64,13 +64,13 @@ func verifySafeAncestorDirs(dir string) error {
 			}
 			rst, rok := rfi.Sys().(*syscall.Stat_t)
 			if rfi.Mode().Perm()&0o022 != 0 && (!rok || rst.Uid != 0 || rfi.Mode()&os.ModeSticky == 0) {
-				return link.Errorf("refusing Unix socket path under writable ancestor directory %q (mode %04o)", cur, rfi.Mode().Perm())
+				return clierr.Errorf("refusing Unix socket path under writable ancestor directory %q (mode %04o)", cur, rfi.Mode().Perm())
 			}
 			continue
 		}
 		if fi.Mode().Perm()&0o022 != 0 {
 			if !ok || st.Uid != 0 || fi.Mode()&os.ModeSticky == 0 {
-				return link.Errorf("refusing Unix socket path under writable ancestor directory %q (mode %04o)", cur, fi.Mode().Perm())
+				return clierr.Errorf("refusing Unix socket path under writable ancestor directory %q (mode %04o)", cur, fi.Mode().Perm())
 			}
 		}
 	}
@@ -92,13 +92,13 @@ func VerifyUnixSocketParent(parent string) error {
 		return err
 	}
 	if pfi.Mode()&os.ModeSymlink != 0 || !pfi.IsDir() {
-		return link.Errorf("refusing Unix socket directory %q: must be a real directory (not a symlink)", parent)
+		return clierr.Errorf("refusing Unix socket directory %q: must be a real directory (not a symlink)", parent)
 	}
 	if pfi.Mode().Perm()&0o022 != 0 {
-		return link.Errorf("refusing group- or world-writable Unix socket directory %q (mode %04o)", parent, pfi.Mode().Perm())
+		return clierr.Errorf("refusing group- or world-writable Unix socket directory %q (mode %04o)", parent, pfi.Mode().Perm())
 	}
 	if st, ok := pfi.Sys().(*syscall.Stat_t); ok && st.Uid != uint32(os.Geteuid()) {
-		return link.Errorf("refusing Unix socket directory %q: must be owned by current user", parent)
+		return clierr.Errorf("refusing Unix socket directory %q: must be owned by current user", parent)
 	}
 	return nil
 }
@@ -114,18 +114,18 @@ func ListenPrivateUnixSocket(sockPath string) (net.Listener, error) {
 	// Never overwrite a symlink or non-socket file at sockPath.
 	if fi, err := os.Lstat(sockPath); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeSocket == 0 {
-			return nil, link.Errorf("refusing to overwrite non-socket path %s", sockPath)
+			return nil, clierr.Errorf("refusing to overwrite non-socket path %s", sockPath)
 		}
 	}
 	tmpDir, err := os.MkdirTemp(parent, ".hb")
 	if err != nil {
-		return nil, link.Errorf("cannot create private socket staging dir in %s: %v", parent, err)
+		return nil, clierr.Errorf("cannot create private socket staging dir in %s: %v", parent, err)
 	}
 	tmpSock := filepath.Join(tmpDir, "s")
 	ln, err := net.Listen("unix", tmpSock)
 	if err != nil {
 		_ = os.RemoveAll(tmpDir)
-		return nil, link.Errorf("cannot listen on Unix socket %s: %v", sockPath, err)
+		return nil, clierr.Errorf("cannot listen on Unix socket %s: %v", sockPath, err)
 	}
 	if ul, ok := ln.(*net.UnixListener); ok {
 		ul.SetUnlinkOnClose(false)
@@ -133,12 +133,12 @@ func ListenPrivateUnixSocket(sockPath string) (net.Listener, error) {
 	if err := os.Chmod(tmpSock, 0o600); err != nil {
 		_ = ln.Close()
 		_ = os.RemoveAll(tmpDir)
-		return nil, link.Errorf("cannot chmod Unix socket %s: %v", sockPath, err)
+		return nil, clierr.Errorf("cannot chmod Unix socket %s: %v", sockPath, err)
 	}
 	if err := os.Rename(tmpSock, sockPath); err != nil {
 		_ = ln.Close()
 		_ = os.RemoveAll(tmpDir)
-		return nil, link.Errorf("cannot install Unix socket %s: %v", sockPath, err)
+		return nil, clierr.Errorf("cannot install Unix socket %s: %v", sockPath, err)
 	}
 	_ = os.Remove(tmpDir)
 	return ln, nil
@@ -148,22 +148,22 @@ func ListenPrivateUnixSocket(sockPath string) (net.Listener, error) {
 // Unix socket path (never an abstract Linux @socket, relative path, or "..").
 func ValidateUnixSocketPath(raw string) (string, error) {
 	if raw == "" || strings.ContainsRune(raw, 0) {
-		return "", link.Errorf("invalid Unix socket path %q", raw)
+		return "", clierr.Errorf("invalid Unix socket path %q", raw)
 	}
 	if strings.HasPrefix(raw, "@") {
-		return "", link.Errorf("abstract Unix sockets (%q) are not allowed; use a filesystem path", raw)
+		return "", clierr.Errorf("abstract Unix sockets (%q) are not allowed; use a filesystem path", raw)
 	}
 	if !strings.HasPrefix(raw, "/") {
-		return "", link.Errorf("Unix socket path %q must be absolute (unix:///path/to/app.sock)", raw)
+		return "", clierr.Errorf("Unix socket path %q must be absolute (unix:///path/to/app.sock)", raw)
 	}
 	for _, seg := range strings.Split(raw, "/") {
 		if seg == ".." {
-			return "", link.Errorf("Unix socket path %q must not contain '..'", raw)
+			return "", clierr.Errorf("Unix socket path %q must not contain '..'", raw)
 		}
 	}
 	clean := filepath.Clean(raw)
 	if clean == "/" || strings.HasSuffix(raw, "/") {
-		return "", link.Errorf("Unix socket path %q must name a socket file, not a directory", raw)
+		return "", clierr.Errorf("Unix socket path %q must name a socket file, not a directory", raw)
 	}
 	return clean, nil
 }
@@ -181,17 +181,17 @@ func VerifyUnixSocketNoSymlink(sockPath string) error {
 		return err
 	}
 	if pfi.Mode()&os.ModeSymlink != 0 || !pfi.IsDir() {
-		return link.Errorf("refusing Unix socket %q: parent %q must be a real directory (not a symlink)", sockPath, parent)
+		return clierr.Errorf("refusing Unix socket %q: parent %q must be a real directory (not a symlink)", sockPath, parent)
 	}
 	fi, err := os.Lstat(sockPath)
 	if err != nil {
 		return err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return link.Errorf("refusing Unix socket %q: symlinks are not allowed", sockPath)
+		return clierr.Errorf("refusing Unix socket %q: symlinks are not allowed", sockPath)
 	}
 	if fi.Mode()&os.ModeSocket == 0 {
-		return link.Errorf("refusing %q: not a Unix domain socket", sockPath)
+		return clierr.Errorf("refusing %q: not a Unix domain socket", sockPath)
 	}
 	return nil
 }

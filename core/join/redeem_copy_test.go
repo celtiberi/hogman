@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func TestRedeemWithHandleFriendlyInvalidTokenCopy(t *testing.T) {

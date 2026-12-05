@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func fakeWizardUI(answers ...string) (*ui.UI, *bytes.Buffer, *bytes.Buffer) {

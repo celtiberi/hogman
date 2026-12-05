@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"hogman/join/internal/link"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/share"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 func TestPenCodeCLIRejectsShare(t *testing.T) {

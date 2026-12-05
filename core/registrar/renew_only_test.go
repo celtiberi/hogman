@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"hogman/registrar/internal/acme"
-	"hogman/registrar/internal/api"
-	"hogman/registrar/internal/billing"
-	"hogman/registrar/internal/registrar"
+	"github.com/celtiberi/hogman/core/registrar/internal/acme"
+	"github.com/celtiberi/hogman/core/registrar/internal/api"
+	"github.com/celtiberi/hogman/core/registrar/internal/billing"
+	"github.com/celtiberi/hogman/core/registrar/internal/registrar"
 )
 
 func TestRenewOnlyPolicyAndHTTPEnforcement(t *testing.T) {

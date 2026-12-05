@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"os"
 	"path"
@@ -29,6 +28,9 @@ import (
 	"github.com/mholt/acmez/v3"
 	"github.com/mholt/acmez/v3/acme"
 	"go.uber.org/zap"
+
+	"github.com/celtiberi/hogman/core/internal/acmeutil"
+	"github.com/celtiberi/hogman/core/internal/atomicfile"
 )
 
 // TXTValueRE matches a valid ACME DNS-01 challenge TXT token.
@@ -54,20 +56,8 @@ type EABPair struct {
 	Contact string `json:"contact,omitempty"`
 }
 
-// fallbackContact turns the operator contact handed out with a fallback EAB
-// into an ACME contact URI. Google refuses accounts without a contact; the
-// primary CA's accounts stay without one. Anything that isn't a plain address
-// is dropped rather than sent.
 func fallbackContact(addr string) []string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		return nil
-	}
-	a, err := mail.ParseAddress(addr)
-	if err != nil || a.Name != "" || a.Address != addr {
-		return nil
-	}
-	return []string{"mailto:" + addr}
+	return acmeutil.FallbackContact(addr)
 }
 
 // Backend talks to the host's challenge DNS service (or a test stub) to
@@ -349,74 +339,22 @@ func (s dns01GateSolver) CleanUp(ctx context.Context, ch acme.Challenge) error {
 	return s.inner.CleanUp(ctx, ch)
 }
 
-// isDuplicateCertRateLimitProblem reports whether an ACME problem is Let's
-// Encrypt's "New Certificates per Exact Set of Identifiers" (duplicate
-// certificate) 429 limit. Per https://letsencrypt.org/docs/rate-limits/, this
-// limit is 5 certs/7d per exact identifier set and cannot be bypassed by
-// retrying or failing over to the shared fallback CA.
-func isDuplicateCertRateLimitProblem(prob acme.Problem) bool {
-	if isDuplicateCertRateLimitDetail(prob.Detail) {
-		return true
-	}
-	for _, sub := range prob.Subproblems {
-		if isDuplicateCertRateLimitDetail(sub.Detail) {
-			return true
-		}
-	}
-	return false
-}
-
-func isDuplicateCertRateLimitDetail(detail string) bool {
-	d := strings.ToLower(detail)
-	return strings.Contains(d, "exact set of identifiers") || strings.Contains(d, "exact set of domains")
-}
-
 func isDuplicateCertRateLimitErr(err error) bool {
-	var prob acme.Problem
-	return errors.As(err, &prob) && isDuplicateCertRateLimitProblem(prob)
-}
-
-func isTooManyFailedAuthDetail(detail string) bool {
-	return strings.Contains(strings.ToLower(detail), "too many failed authorizations")
-}
-
-func isTooManyFailedAuthProblem(prob acme.Problem) bool {
-	if isTooManyFailedAuthDetail(prob.Detail) {
-		return true
-	}
-	for _, sub := range prob.Subproblems {
-		if isTooManyFailedAuthDetail(sub.Detail) {
-			return true
-		}
-	}
-	return false
+	return acmeutil.IsDuplicateCertRateLimitErr(err)
 }
 
 func isTooManyFailedAuthErr(err error) bool {
-	var prob acme.Problem
-	return errors.As(err, &prob) && isTooManyFailedAuthProblem(prob)
+	return acmeutil.IsTooManyFailedAuthErr(err)
 }
 
 const (
-	duplicateCertMinRetryDelay   = time.Hour
-	duplicateCertMaxRetryDelay   = 48 * time.Hour
 	precheck429MinRetryDelay     = time.Minute
 	precheck429DefaultRetryDelay = 5 * time.Minute
 	precheck429MaxRetryDelay     = 15 * time.Minute
-	txt429MinRetryDelay          = 15 * time.Minute
-	txt429DefaultRetryDelay      = 30 * time.Minute
-	txt429MaxRetryDelay          = 6 * time.Hour
+	txt429MinRetryDelay          = acmeutil.FailedAuthMinRetryDelay
+	txt429DefaultRetryDelay      = acmeutil.FailedAuthDefaultRetryDelay
+	txt429MaxRetryDelay          = acmeutil.FailedAuthMaxRetryDelay
 )
-
-func clampDuration(d, minD, maxD time.Duration) time.Duration {
-	if d < minD {
-		return minD
-	}
-	if d > maxD {
-		return maxD
-	}
-	return d
-}
 
 // retryDelayForAttempt classifies a certificate issuance error into a bounded
 // wait duration and non-sensitive HomeCertStatus state so local challenge-dns
@@ -433,7 +371,7 @@ func retryDelayForAttempt(err error, fallbackDelay time.Duration, now time.Time)
 			}
 			// Local POST /v1/check spent zero LE quota; poll at most every 15m so
 			// plan upgrades or rolling-window openings recover promptly.
-			return clampDuration(d, precheck429MinRetryDelay, precheck429MaxRetryDelay), "capacity_wait", true
+			return acmeutil.ClampDuration(d, precheck429MinRetryDelay, precheck429MaxRetryDelay), "capacity_wait", true
 		}
 	}
 	var cerr *ChallengeError
@@ -444,75 +382,19 @@ func retryDelayForAttempt(err error, fallbackDelay time.Duration, now time.Time)
 		}
 		// An ACME order was already created before challenge-dns refused SetTXT;
 		// back off >=15m so we never trigger LE's 5 failed authorizations / 1h limit.
-		return clampDuration(d, txt429MinRetryDelay, txt429MaxRetryDelay), "capacity_wait", true
+		return acmeutil.ClampDuration(d, txt429MinRetryDelay, txt429MaxRetryDelay), "capacity_wait", true
 	}
 	if isDuplicateCertRateLimitErr(err) {
 		return duplicateCertRetryDelay(err, now), "rate_limited", true
 	}
 	if isTooManyFailedAuthErr(err) {
-		d := txt429DefaultRetryDelay
-		var prob acme.Problem
-		if errors.As(err, &prob) {
-			if parsed, ok := parseRetryAfterFromDetail(prob.Detail, now); ok {
-				d = parsed
-			} else {
-				for _, sub := range prob.Subproblems {
-					if parsed, ok := parseRetryAfterFromDetail(sub.Detail, now); ok {
-						d = parsed
-						break
-					}
-				}
-			}
-		}
-		return clampDuration(d, txt429MinRetryDelay, txt429MaxRetryDelay), "rate_limited", true
+		return acmeutil.FailedAuthRetryDelay(err, now), "rate_limited", true
 	}
 	return fallbackDelay, "issuing", false
 }
 
-// duplicateCertRetryDelay extracts any CA-provided "retry after <timestamp>"
-// hint from a duplicate-certificate ACME problem and clamps it to [1h, 48h].
 func duplicateCertRetryDelay(err error, now time.Time) time.Duration {
-	var prob acme.Problem
-	if errors.As(err, &prob) {
-		if d, ok := parseRetryAfterFromDetail(prob.Detail, now); ok {
-			return clampDuplicateRetryDelay(d)
-		}
-		for _, sub := range prob.Subproblems {
-			if d, ok := parseRetryAfterFromDetail(sub.Detail, now); ok {
-				return clampDuplicateRetryDelay(d)
-			}
-		}
-	}
-	return duplicateCertMinRetryDelay
-}
-
-func clampDuplicateRetryDelay(d time.Duration) time.Duration {
-	if d < duplicateCertMinRetryDelay {
-		return duplicateCertMinRetryDelay
-	}
-	if d > duplicateCertMaxRetryDelay {
-		return duplicateCertMaxRetryDelay
-	}
-	return d
-}
-
-var retryAfterDetailRE = regexp.MustCompile(`(?i)retry after\s+([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s*UTC|Z|[+-][0-9]{2}:[0-9]{2}))`)
-
-func parseRetryAfterFromDetail(detail string, now time.Time) (time.Duration, bool) {
-	m := retryAfterDetailRE.FindStringSubmatch(detail)
-	if len(m) < 2 {
-		return 0, false
-	}
-	raw := strings.TrimSpace(m[1])
-	for _, layout := range []string{"2006-01-02 15:04:05 MST", time.RFC3339} {
-		if ts, err := time.Parse(layout, raw); err == nil {
-			if d := ts.Sub(now); d > 0 {
-				return d, true
-			}
-			return 0, false
-		}
-	}
-	return 0, false
+	return acmeutil.DuplicateCertRetryDelay(err, now)
 }
 
 // shouldFailoverACME returns true only when an ACME failure points to rate
@@ -531,30 +413,7 @@ func shouldFailoverACME(err error) bool {
 	if errors.As(err, &dnsErr) {
 		return false
 	}
-	var prob acme.Problem
-	if errors.As(err, &prob) {
-		if isDuplicateCertRateLimitProblem(prob) || isTooManyFailedAuthProblem(prob) {
-			return false
-		}
-		if prob.Status == http.StatusTooManyRequests || prob.Status >= 500 || strings.HasSuffix(prob.Type, ":rateLimited") {
-			return true
-		}
-		for _, sub := range prob.Subproblems {
-			if sub.Status == http.StatusTooManyRequests || sub.Status >= 500 || strings.HasSuffix(sub.Type, ":rateLimited") {
-				return true
-			}
-		}
-		return false
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return !errors.Is(urlErr.Err, context.Canceled)
-	}
-	return false
+	return acmeutil.ShouldFailoverError(err)
 }
 
 // HomeConfig configures certificate issuance and renewal for home.<zone> (or a
@@ -1266,38 +1125,7 @@ func writeTLSFilesAtomicWithMode(dir, base string, certPEM, keyPEM []byte, keyMo
 
 // WriteFileAtomic writes data to dst via a same-directory temp file, fsync, and rename.
 func WriteFileAtomic(dst string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp.*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return atomicfile.WriteFile(dst, data, mode)
 }
 
 // VerifyHomeTLS checks that home.crt and home.key in dir form a valid, unexpired keypair.

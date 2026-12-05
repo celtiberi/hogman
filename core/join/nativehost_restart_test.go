@@ -7,10 +7,10 @@ import (
 	"reflect"
 	"testing"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/state"
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 )
 
 func TestFindStaleOtherPens(t *testing.T) {

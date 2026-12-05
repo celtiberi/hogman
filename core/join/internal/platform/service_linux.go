@@ -11,10 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func UnitPath(zone string) string {
@@ -144,7 +145,7 @@ func StartAgentService(bin, dir string, c *state.AgentConfig, noService bool, no
 		if out == "" {
 			return err
 		}
-		return link.Errorf("could not start the background service: %v\n%s", err, out)
+		return clierr.Errorf("could not start the background service: %v\n%s", err, out)
 	}
 	emitNote(note, "it will start by itself when you log in")
 	return nil
@@ -341,7 +342,7 @@ func StartShareServiceWithBinary(bin, dir string, c *state.ShareConfig, noServic
 		if out == "" {
 			return false, 0, err
 		}
-		return false, 0, link.Errorf("could not start the background service: %v\n%s", err, out)
+		return false, 0, clierr.Errorf("could not start the background service: %v\n%s", err, out)
 	}
 	emitNote(note, "it will start by itself when you log in")
 	if !linuxLingerEnabled() {

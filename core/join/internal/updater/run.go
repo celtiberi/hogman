@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/agent"
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/nativehost"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/agent"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/nativehost"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 const Usage = `hogman update: update hogman from GitHub Releases (or a pen's server)
@@ -41,7 +41,7 @@ options:
 
 func Run(args []string, o Options, u *ui.UI) error {
 	if len(args) > 1 {
-		return link.Errorf("usage: hogman update [--pen ZONE] [--dry-run] ['<link|host>']")
+		return clierr.Errorf("usage: hogman update [--pen ZONE] [--dry-run] ['<link|host>']")
 	}
 	binName, err := PlatformBinaryName(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
@@ -71,7 +71,7 @@ func Run(args []string, o Options, u *ui.UI) error {
 
 	st := assessUpdateState(plan, configBase, selfPath, wantHex)
 	if st.selfNeedsUpdate && st.pkgManaged && !o.DryRun {
-		return link.Errorf("%s is managed by %s — upgrade with: %s\n"+
+		return clierr.Errorf("%s is managed by %s — upgrade with: %s\n"+
 			"  (after upgrading, run '%s update' if any background agents need syncing)",
 			selfPath, st.pkgMgr, st.pkgUpgradeCmd, o.binaryName())
 	}
@@ -378,18 +378,18 @@ func checkSharedBinaryDowngrade(plan *Plan, st *updateAssessment, configBase, se
 		if otherPens := PensOutsidePlan(configBase, plan.Pens); len(otherPens) > 0 {
 			curVer := QueryBinaryVersion(st.canonicalBin)
 			if curVer == "" {
-				return link.Errorf("refusing to replace shared binary %s from %s while other pens (%s) share it: could not verify the existing binary version.\n"+
+				return clierr.Errorf("refusing to replace shared binary %s from %s while other pens (%s) share it: could not verify the existing binary version.\n"+
 					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
 					st.canonicalBin, plan.Host, strings.Join(otherPens, ", "))
 			}
 			newVer := QueryBinaryVersion(verifiedSrc)
 			if newVer == "" {
-				return link.Errorf("refusing to replace shared binary %s (%s) from %s while other pens (%s) share it: could not verify the downloaded %s version.\n"+
+				return clierr.Errorf("refusing to replace shared binary %s (%s) from %s while other pens (%s) share it: could not verify the downloaded %s version.\n"+
 					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
 					st.canonicalBin, curVer, plan.Host, strings.Join(otherPens, ", "), binName)
 			}
 			if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
-				return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) from %s while other pens (%s) share it.\n"+
+				return clierr.Errorf("refusing to downgrade shared binary %s (%s -> %s) from %s while other pens (%s) share it.\n"+
 					"  Run 'hogman update' (without --pen) to update all pens from GitHub Releases.",
 					st.canonicalBin, curVer, newVer, plan.Host, strings.Join(otherPens, ", "))
 			}
@@ -404,7 +404,7 @@ func checkSharedBinaryDowngrade(plan *Plan, st *updateAssessment, configBase, se
 		newVer := QueryBinaryVersion(verifiedSrc)
 		if curVer != "" && newVer != "" {
 			if cmp, ok := CompareReleaseVersions(newVer, curVer); ok && cmp < 0 {
-				return link.Errorf("refusing to downgrade shared binary %s (%s -> %s) with older running %s",
+				return clierr.Errorf("refusing to downgrade shared binary %s (%s -> %s) with older running %s",
 					st.canonicalBin, curVer, newVer, binName)
 			}
 		}
@@ -415,20 +415,20 @@ func checkSharedBinaryDowngrade(plan *Plan, st *updateAssessment, configBase, se
 func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath, binName, binURL, wantHex string, o Options, u *ui.UI) error {
 	if st.selfNeedsUpdate {
 		if err := CheckDirWritable(filepath.Dir(selfPath)); err != nil {
-			return link.Errorf("cannot update %s (%v). Move hogman to a writable folder or re-run with write permission", selfPath, err)
+			return clierr.Errorf("cannot update %s (%v). Move hogman to a writable folder or re-run with write permission", selfPath, err)
 		}
 	}
 	if st.canonicalNeedsUpdate {
 		if err := os.MkdirAll(filepath.Dir(st.canonicalBin), 0o700); err != nil {
-			return link.Errorf("cannot prepare %s: %v", filepath.Dir(st.canonicalBin), err)
+			return clierr.Errorf("cannot prepare %s: %v", filepath.Dir(st.canonicalBin), err)
 		}
 		if err := CheckDirWritable(filepath.Dir(st.canonicalBin)); err != nil {
-			return link.Errorf("cannot update %s (%v)", st.canonicalBin, err)
+			return clierr.Errorf("cannot update %s (%v)", st.canonicalBin, err)
 		}
 	}
 	if st.nhNeedsUpdate {
 		if err := CheckDirWritable(filepath.Dir(st.nhBin)); err != nil {
-			return link.Errorf("cannot update %s (%v)", st.nhBin, err)
+			return clierr.Errorf("cannot update %s (%v)", st.nhBin, err)
 		}
 	}
 
@@ -443,7 +443,7 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 		}
 		tmpDir, err := os.MkdirTemp(stagingParent, ".hogman-update-*")
 		if err != nil {
-			return link.WrapErrorf(err, "cannot create update staging directory in %s: %v", stagingParent, err)
+			return clierr.WrapErrorf(err, "cannot create update staging directory in %s: %v", stagingParent, err)
 		}
 		defer os.RemoveAll(tmpDir)
 		dlClient, err := HTTPClient(o.ControlCA, plan.ControlCA, plan.Host, 5*time.Minute)
@@ -478,7 +478,7 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 
 	if st.selfNeedsUpdate {
 		if err := StageAndVerify(verifiedSrc, selfPath, wantHex); err != nil {
-			return link.Errorf("could not replace %s: %v", selfPath, err)
+			return clierr.Errorf("could not replace %s: %v", selfPath, err)
 		}
 		u.Note("updated %s", selfPath)
 	}
@@ -487,7 +487,7 @@ func stageUpdatedBinaries(plan *Plan, st *updateAssessment, configBase, selfPath
 
 	if st.canonicalNeedsUpdate {
 		if err := StageAndVerify(verifiedSrc, st.canonicalBin, wantHex); err != nil {
-			return link.Errorf("could not update %s: %v", st.canonicalBin, err)
+			return clierr.Errorf("could not update %s: %v", st.canonicalBin, err)
 		}
 		u.Note("updated %s", st.canonicalBin)
 		nhTargetChanged = true
@@ -567,7 +567,7 @@ func migrateTargets(plan *Plan, st *updateAssessment, statuses map[string]penapi
 		if len(failedShares) > 0 {
 			parts = append(parts, fmt.Sprintf("share(s): %s", strings.Join(failedShares, ", ")))
 		}
-		return link.Errorf("updated binary (%s), but %s did not come back online", wantHex, strings.Join(parts, "; "))
+		return clierr.Errorf("updated binary (%s), but %s did not come back online", wantHex, strings.Join(parts, "; "))
 	}
 	return nil
 }

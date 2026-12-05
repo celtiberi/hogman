@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/term"
 
-	"hogman/join/internal/link"
+	"github.com/celtiberi/hogman/core/internal/clierr"
 )
 
 // MaxStdinLinkBytes bounds --link-stdin input. Oversized input is rejected
@@ -232,23 +232,23 @@ func (u *UI) ReadJoinLink(fromStdin bool, stdin io.Reader) (string, error) {
 		}
 		b, err := io.ReadAll(io.LimitReader(stdin, MaxStdinLinkBytes+1))
 		if err != nil {
-			return "", link.Errorf("could not read join link from stdin: %v", err)
+			return "", clierr.Errorf("could not read join link from stdin: %v", err)
 		}
 		if len(b) > MaxStdinLinkBytes {
-			return "", link.Errorf("join link on stdin exceeds %d KiB limit", MaxStdinLinkBytes>>10)
+			return "", clierr.Errorf("join link on stdin exceeds %d KiB limit", MaxStdinLinkBytes>>10)
 		}
 		raw := strings.TrimSpace(strings.TrimPrefix(string(b), "\uFEFF"))
 		if raw == "" {
-			return "", link.Errorf("no join link received on stdin")
+			return "", clierr.Errorf("no join link received on stdin")
 		}
 		return raw, nil
 	}
 	if !u.IsTerminal() {
-		return "", link.UsageErrorf("provide a join link in single quotes (hogman join '<link>') or pass --link-stdin")
+		return "", clierr.UsageErrorf("provide a join link in single quotes (hogman join '<link>') or pass --link-stdin")
 	}
 	raw := strings.TrimSpace(u.Ask("  Paste your join link: "))
 	if raw == "" {
-		return "", link.Errorf("no join link entered")
+		return "", clierr.Errorf("no join link entered")
 	}
 	return raw, nil
 }

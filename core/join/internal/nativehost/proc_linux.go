@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"syscall"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func parseLinuxCmdlineArgv0(raw []byte) string {

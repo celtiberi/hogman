@@ -15,13 +15,14 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"hogman/join/internal/fsutil"
-	"hogman/join/internal/link"
-	"hogman/join/internal/mesh"
-	"hogman/join/internal/penapi"
-	"hogman/join/internal/platform"
-	"hogman/join/internal/state"
-	"hogman/join/internal/ui"
+	"github.com/celtiberi/hogman/core/internal/clierr"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/mesh"
+	"github.com/celtiberi/hogman/core/join/internal/penapi"
+	"github.com/celtiberi/hogman/core/join/internal/platform"
+	"github.com/celtiberi/hogman/core/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/ui"
 )
 
 // StartOptions configures `hogman share`.
@@ -69,14 +70,14 @@ func validateStartArgs(name, what string, o StartOptions) (cleanName, target str
 	cleanName = strings.ToLower(strings.TrimSpace(name))
 	if o.PrivateName {
 		if cleanName != "" {
-			return "", "", false, "", link.Errorf("cannot pass both a share name (%q) and --private-name", cleanName)
+			return "", "", false, "", clierr.Errorf("cannot pass both a share name (%q) and --private-name", cleanName)
 		}
 	} else {
 		if !NameRE.MatchString(cleanName) || cleanName == "list" || cleanName == "stop" {
-			return "", "", false, "", link.Errorf("%q can't be a name: use lowercase letters, digits and dashes, like blog or my-notes", cleanName)
+			return "", "", false, "", clierr.Errorf("%q can't be a name: use lowercase letters, digits and dashes, like blog or my-notes", cleanName)
 		}
 		if IsReservedName(cleanName) {
-			return "", "", false, "", link.Errorf("%q is reserved by the network and can't be used as a share name", cleanName)
+			return "", "", false, "", clierr.Errorf("%q is reserved by the network and can't be used as a share name", cleanName)
 		}
 	}
 	target, folder, err = ParseTarget(what)
@@ -85,21 +86,21 @@ func validateStartArgs(name, what string, o StartOptions) (cleanName, target str
 	}
 	if uh := strings.TrimSpace(o.UpstreamHost); uh != "" {
 		if !strings.HasPrefix(target, "unix://") {
-			return "", "", false, "", link.Errorf("--upstream-host is only supported for unix:// share targets")
+			return "", "", false, "", clierr.Errorf("--upstream-host is only supported for unix:// share targets")
 		}
 		if strings.ContainsAny(uh, " \t\r\n/\\@") || strings.Contains(uh, "://") {
-			return "", "", false, "", link.Errorf("invalid --upstream-host %q (expected a bare hostname or host:port)", uh)
+			return "", "", false, "", clierr.Errorf("invalid --upstream-host %q (expected a bare hostname or host:port)", uh)
 		}
 	}
 	if o.Background && o.Foreground {
-		return "", "", false, "", link.Errorf("cannot combine --background and --foreground")
+		return "", "", false, "", clierr.Errorf("cannot combine --background and --foreground")
 	}
 	if o.EnrollOnly && o.Background {
-		return "", "", false, "", link.Errorf("--enroll-only cannot be combined with --background")
+		return "", "", false, "", clierr.Errorf("--enroll-only cannot be combined with --background")
 	}
 	explicitDir = strings.TrimSpace(o.StateDir)
 	if explicitDir != "" && o.Background {
-		return "", "", false, "", link.Errorf("--background is not supported with --state-dir; run the container in the foreground")
+		return "", "", false, "", clierr.Errorf("--background is not supported with --state-dir; run the container in the foreground")
 	}
 	if explicitDir != "" {
 		absDir, err := filepath.Abs(explicitDir)
@@ -118,16 +119,16 @@ func resolveStartConfig(name, what, rawLink, target string, folder bool, explici
 		if old, err := state.LoadShare(explicitDir); err == nil {
 			if o.PrivateName {
 				if !old.PrivateName {
-					return nil, "", link.Errorf("state directory %s is enrolled for share %q (not --private-name)", explicitDir, old.Name)
+					return nil, "", clierr.Errorf("state directory %s is enrolled for share %q (not --private-name)", explicitDir, old.Name)
 				}
 				if old.Name == "" {
-					return nil, "", link.Errorf("state directory %s has no assigned private name yet; re-enroll with a share link", explicitDir)
+					return nil, "", clierr.Errorf("state directory %s has no assigned private name yet; re-enroll with a share link", explicitDir)
 				}
 				cfgCopy := *old
 				cfg = &cfgCopy
 			} else {
 				if old.Name != "" && old.Name != name {
-					return nil, "", link.Errorf("state directory %s is enrolled for share %q, not %q", explicitDir, old.Name, name)
+					return nil, "", clierr.Errorf("state directory %s is enrolled for share %q, not %q", explicitDir, old.Name, name)
 				}
 				cfgCopy := *old
 				cfg = &cfgCopy
@@ -142,9 +143,9 @@ func resolveStartConfig(name, what, rawLink, target string, folder bool, explici
 			cfg, key, err = fromLink(name, rawLink, o, u)
 		case explicitDir != "":
 			if o.PrivateName {
-				return nil, "", link.Errorf("state directory %s is not enrolled yet. Enroll once with a share link:\n  hogman share --private-name %s --state-dir %s --enroll-only --link-stdin", explicitDir, what, explicitDir)
+				return nil, "", clierr.Errorf("state directory %s is not enrolled yet. Enroll once with a share link:\n  hogman share --private-name %s --state-dir %s --enroll-only --link-stdin", explicitDir, what, explicitDir)
 			}
-			return nil, "", link.Errorf("state directory %s is not enrolled yet. Enroll once with a share link:\n  hogman share %s %s --state-dir %s --enroll-only --link-stdin", explicitDir, name, what, explicitDir)
+			return nil, "", clierr.Errorf("state directory %s is not enrolled yet. Enroll once with a share link:\n  hogman share %s %s --state-dir %s --enroll-only --link-stdin", explicitDir, name, what, explicitDir)
 		default:
 			cfg, key, err = fromMembership(name, o, u)
 		}
@@ -178,7 +179,7 @@ func prepareShareDir(cfg *state.ShareConfig, key, rawLink, explicitDir string, o
 
 func bootstrapPrivateShareDir(cfg *state.ShareConfig, key string, o StartOptions, u *ui.UI) (string, error) {
 	if key == "" {
-		return "", link.Errorf("no way to add a device for this share")
+		return "", clierr.Errorf("no way to add a device for this share")
 	}
 	randHex, err := state.GenerateHexToken(4)
 	if err != nil {
@@ -214,7 +215,7 @@ func bootstrapPrivateShareDir(cfg *state.ShareConfig, key string, o StartOptions
 	dir := state.ShareDir(cfg.Zone, cfg.Name)
 	if err := os.Rename(stagingDir, dir); err != nil {
 		_ = os.RemoveAll(stagingDir)
-		return "", link.Errorf("could not move private share state into %s: %v", dir, err)
+		return "", clierr.Errorf("could not move private share state into %s: %v", dir, err)
 	}
 	u.Say("%s", FormatPrivateNameNotice(cfg.FQDN()))
 	return dir, nil
@@ -230,7 +231,7 @@ func prepareNamedShareDir(cfg *state.ShareConfig, key, rawLink, explicitDir stri
 	if old, err := state.LoadShare(dir); err == nil {
 		if explicitDir == "" {
 			if pid := PID(dir); pid != 0 && pid != os.Getpid() {
-				return "", false, link.Errorf("%s is already being shared from this computer (process %d). Stop it first: hogman share stop %s", old.URL(), pid, cfg.Name)
+				return "", false, clierr.Errorf("%s is already being shared from this computer (process %d). Stop it first: hogman share stop %s", old.URL(), pid, cfg.Name)
 			}
 		}
 		_, hasUnspentKey := os.Stat(filepath.Join(dir, "authkey"))
@@ -265,7 +266,7 @@ func prepareNamedShareDir(cfg *state.ShareConfig, key, rawLink, explicitDir stri
 			fresh = false
 		}
 	} else if key == "" {
-		return "", false, link.Errorf("no way to add a device for this share")
+		return "", false, clierr.Errorf("no way to add a device for this share")
 	}
 	if cfg.PrivateName && cfg.Name == "" && cfg.BootstrapHostname == "" {
 		if randHex, rerr := state.GenerateHexToken(4); rerr == nil {
@@ -379,20 +380,20 @@ func shareStopCommand(goos, name string) string {
 func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, string, error) {
 	l, err := link.Parse(raw)
 	if err != nil {
-		return nil, "", link.Errorf("%v", err)
+		return nil, "", clierr.Errorf("%v", err)
 	}
 	if l.CodeHint == "c" {
-		return nil, "", link.Errorf("pen codes join a personal device, not a shared server. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
+		return nil, "", clierr.Errorf("pen codes join a personal device, not a shared server. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
 	}
 	if l.CodeHint == "d" || l.CodeHint == "i" {
-		return nil, "", link.Errorf("that is a personal join/invite code. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
+		return nil, "", clierr.Errorf("that is a personal join/invite code. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
 	}
 	if l.IsPenCode && !o.FromCode {
-		return nil, "", link.Errorf("pen codes join a personal device, not a shared server. To share with a one-time server setup code (from Add a site → On another computer on your pen's home page), pass --code <pen>/<code>")
+		return nil, "", clierr.Errorf("pen codes join a personal device, not a shared server. To share with a one-time server setup code (from Add a site → On another computer on your pen's home page), pass --code <pen>/<code>")
 	}
 	isShortServerCode := l.InviteToken != "" && (l.ForShare || (o.FromCode && l.ShortCode != ""))
 	if l.DeviceKey == "" && !isShortServerCode {
-		return nil, "", link.Errorf("that is an invite. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
+		return nil, "", clierr.Errorf("that is an invite. Use a one-time server setup code (from Add a site → On another computer on your pen's home page)")
 	}
 	client, err := penapi.ControlClient(o.ControlCA)
 	if err != nil {
@@ -406,7 +407,7 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 		return nil, "", err
 	}
 	if n.DNSServer == "" {
-		return nil, "", link.Errorf("this pen's server is too old to share from here (it does not publish its DNS address)")
+		return nil, "", clierr.Errorf("this pen's server is too old to share from here (it does not publish its DNS address)")
 	}
 	authKey := l.DeviceKey
 	if authKey == "" {
@@ -415,12 +416,12 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 		redeemSpin.Stop()
 		if rerr != nil {
 			if penapi.IsInvalidToken(rerr) {
-				return nil, "", link.Errorf("%s", penapi.FriendlyInvalidTokenMessage(l.CodeHint, l.IsPenCode, true))
+				return nil, "", clierr.Errorf("%s", penapi.FriendlyInvalidTokenMessage(l.CodeHint, l.IsPenCode, true))
 			}
-			return nil, "", link.Errorf("the server setup code was not accepted: %v", rerr)
+			return nil, "", clierr.Errorf("the server setup code was not accepted: %v", rerr)
 		}
 		if en.Kind != "server" || en.AuthKey == "" {
-			return nil, "", link.Errorf("refusing: this code did not yield a server share key")
+			return nil, "", clierr.Errorf("refusing: this code did not yield a server share key")
 		}
 		authKey = en.AuthKey
 	}
@@ -428,7 +429,7 @@ func fromLink(name, raw string, o StartOptions, u *ui.UI) (*state.ShareConfig, s
 	if o.ControlCA != "" {
 		b, err := os.ReadFile(o.ControlCA)
 		if err != nil {
-			return nil, "", link.Errorf("--control-ca: %v", err)
+			return nil, "", clierr.Errorf("--control-ca: %v", err)
 		}
 		cfg.ControlCA = string(b)
 	}
@@ -450,17 +451,17 @@ func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, 
 	_, meErr := penapi.HomeAPI(c, p.Zone, "GET", "/me", nil, &me)
 	meSpin.Stop()
 	if meErr != nil {
-		return nil, "", link.Errorf("could not reach home.%s as you: %v", p.Zone, meErr)
+		return nil, "", clierr.Errorf("could not reach home.%s as you: %v", p.Zone, meErr)
 	}
 	if me.Network == nil || me.Network.DNSServer == "" {
-		return nil, "", link.Errorf("this pen's server is too old for sharing; ask its keeper to upgrade it")
+		return nil, "", clierr.Errorf("this pen's server is too old for sharing; ask its keeper to upgrade it")
 	}
 	loginHost := strings.TrimPrefix(p.LoginServer, "https://")
 	if err := penapi.ValidateNetworkInfo(loginHost, me.Network); err != nil {
 		return nil, "", err
 	}
 	if me.Network.Zone != p.Zone || me.Network.LoginServer != p.LoginServer {
-		return nil, "", link.Errorf("refusing: %s returned mismatched network identity (%s at %s)", p.Zone, me.Network.Zone, me.Network.LoginServer)
+		return nil, "", clierr.Errorf("refusing: %s returned mismatched network identity (%s at %s)", p.Zone, me.Network.Zone, me.Network.LoginServer)
 	}
 	cfg := &state.ShareConfig{Name: name, Zone: p.Zone, LoginServer: me.Network.LoginServer,
 		DNSServer: me.Network.DNSServer, ControlCA: p.ControlCA}
@@ -470,7 +471,7 @@ func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, 
 		}
 	}
 	if me.ThisDevice.Kind == "server" {
-		return nil, "", link.Errorf("this computer is one of your servers, so it can't add devices.\n  Share from a personal device, or with a server link: hogman share NAME WHAT '<server link>'")
+		return nil, "", clierr.Errorf("this computer is one of your servers, so it can't add devices.\n  Share from a personal device, or with a server link: hogman share NAME WHAT '<server link>'")
 	}
 	if name == "" {
 		u.Step("Adding a server for a private-name share on %s to your devices (%s)", p.Zone, me.Member.Handle)
@@ -482,7 +483,7 @@ func fromMembership(name string, o StartOptions, u *ui.UI) (*state.ShareConfig, 
 	_, devErr := penapi.HomeAPI(c, p.Zone, "POST", "/devices", map[string]string{"kind": "server"}, &dk)
 	devSpin.Stop()
 	if devErr != nil {
-		return nil, "", link.Errorf("the pen would not add a server: %v", devErr)
+		return nil, "", clierr.Errorf("the pen would not add a server: %v", devErr)
 	}
 	authKey, err := resolveMintedServerAuthKey(dk, p.Zone, loginHost, p.ControlCA, u)
 	if err != nil {
@@ -528,10 +529,10 @@ func resolveMintedServerAuthKey(dk deviceMintResponse, zone, loginHost, controlC
 	en, rerr := penapi.RedeemWithPurpose(ctrlClient, loginHost, redeemToken, "", "share")
 	redeemSpin.Stop()
 	if rerr != nil {
-		return "", link.Errorf("the pen would not activate the server: %v", rerr)
+		return "", clierr.Errorf("the pen would not activate the server: %v", rerr)
 	}
 	if en.Kind != "server" || en.AuthKey == "" {
-		return "", link.Errorf("refusing: the pen did not issue a server key")
+		return "", clierr.Errorf("refusing: the pen did not issue a server key")
 	}
 	return en.AuthKey, nil
 }
@@ -588,7 +589,7 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 			if stopFn != nil {
 				stopFn()
 			}
-			return link.Errorf("cancelled while starting %s", c.URL())
+			return clierr.Errorf("cancelled while starting %s", c.URL())
 		case <-time.After(poll):
 		}
 		st := state.ReadShareStatus(dir)
@@ -600,7 +601,7 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 			if stopFn != nil {
 				stopFn()
 			}
-			return link.Errorf("the share stopped before it came up. Log: %s", logPath)
+			return clierr.Errorf("the share stopped before it came up. Log: %s", logPath)
 		}
 		if managed && st.State == "" && !warnedNoStatus && time.Since(start) >= 15*time.Second {
 			warnedNoStatus = true
@@ -620,7 +621,7 @@ func WaitBackground(dir string, c *state.ShareConfig, managed bool, pid int, tim
 			if stopFn != nil {
 				stopFn()
 			}
-			return link.Errorf("%s", st.Error)
+			return clierr.Errorf("%s", st.Error)
 		}
 	}
 	sp.Stop()
@@ -797,9 +798,9 @@ func StopUsageError(zone string, u *ui.UI) error {
 		dirs = state.AllShares(resolvedZone)
 	}
 	if len(dirs) == 0 {
-		return link.UsageErrorf("usage: hogman share stop <name>\n  This computer currently shares nothing.")
+		return clierr.UsageErrorf("usage: hogman share stop <name>\n  This computer currently shares nothing.")
 	}
-	return link.UsageErrorf("usage: hogman share stop <name>%s", FormatActiveSharesHint(dirs))
+	return clierr.UsageErrorf("usage: hogman share stop <name>%s", FormatActiveSharesHint(dirs))
 }
 
 func Find(name, zone string, u *ui.UI) (string, error) {
@@ -819,9 +820,9 @@ func Find(name, zone string, u *ui.UI) (string, error) {
 	switch len(hits) {
 	case 0:
 		if len(dirs) > 0 {
-			return "", link.Errorf("this computer doesn't share anything called %s%s", strings.TrimSpace(name), FormatActiveSharesHint(dirs))
+			return "", clierr.Errorf("this computer doesn't share anything called %s%s", strings.TrimSpace(name), FormatActiveSharesHint(dirs))
 		}
-		return "", link.Errorf("this computer doesn't share anything called %s (see: hogman share list)", strings.TrimSpace(name))
+		return "", clierr.Errorf("this computer doesn't share anything called %s (see: hogman share list)", strings.TrimSpace(name))
 	case 1:
 		return hits[0], nil
 	}
@@ -833,11 +834,11 @@ func Find(name, zone string, u *ui.UI) (string, error) {
 		ans := strings.TrimSpace(u.Ask(fmt.Sprintf("  Choose a pen [1-%d]: ", len(hits))))
 		idx, err := strconv.Atoi(ans)
 		if err != nil || idx < 1 || idx > len(hits) {
-			return "", link.Errorf("cancelled: choose a number between 1 and %d (or pass --pen <zone>)", len(hits))
+			return "", clierr.Errorf("cancelled: choose a number between 1 and %d (or pass --pen <zone>)", len(hits))
 		}
 		return hits[idx-1], nil
 	}
-	return "", link.Errorf("%s is shared on more than one pen here; pick one with --pen <zone> or set HOGMAN_PEN", query)
+	return "", clierr.Errorf("%s is shared on more than one pen here; pick one with --pen <zone> or set HOGMAN_PEN", query)
 }
 
 func StopCmd(name, pen string, force bool, u *ui.UI) error {
@@ -910,7 +911,7 @@ func RemoveWithOptions(dir string, c *state.ShareConfig, timeout time.Duration, 
 			purgeCert()
 			return os.RemoveAll(dir)
 		}
-		return link.Errorf("could not reach the pen (%v).\n  Remove the server on your home page instead, then delete %s", err, dir)
+		return clierr.Errorf("could not reach the pen (%v).\n  Remove the server on your home page instead, then delete %s", err, dir)
 	}
 	err = GiveBackWith(ctx, hc, c, mesh.TsnetNeedsLogin(node), u)
 	node.Close()
@@ -920,7 +921,7 @@ func RemoveWithOptions(dir string, c *state.ShareConfig, timeout time.Duration, 
 			purgeCert()
 			return os.RemoveAll(dir)
 		}
-		return link.Errorf("%v\n  Local files remain in %s; run 'hogman share stop %s --force' to remove them.", err, dir, c.Name)
+		return clierr.Errorf("%v\n  Local files remain in %s; run 'hogman share stop %s --force' to remove them.", err, dir, c.Name)
 	}
 	purgeCert()
 	return os.RemoveAll(dir)

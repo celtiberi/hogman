@@ -13,13 +13,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-JOIN_DIR="$ROOT/core/join"
+CORE_DIR="$ROOT/core"
+JOIN_DIR="$CORE_DIR/join"
 OUT_ROOT="${OUT_DIR:-$ROOT/mobile/build}"
 TARGET="${1:-all}"
 
 MOBILE_TAGS_FILE="$JOIN_DIR/mobile/build-tags.txt"
 if [ ! -f "$MOBILE_TAGS_FILE" ]; then
-  echo "error: missing $MOBILE_TAGS_FILE (run 'cd core/join && go run ./cmd/gen-build-tags')" >&2
+  echo "error: missing $MOBILE_TAGS_FILE (run 'cd core && go run ./join/cmd/gen-build-tags')" >&2
   exit 1
 fi
 MOBILE_TAGS="$(tr -d '[:space:]' < "$MOBILE_TAGS_FILE")"
@@ -83,23 +84,23 @@ build_android() {
 
   echo "==> Building Android arm64-v8a (API $api, 16 KB page-aligned)"
   (
-    cd "$JOIN_DIR"
+    cd "$CORE_DIR"
     CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
       CC="$tc/aarch64-linux-android${api}-clang" \
       CGO_LDFLAGS="-Wl,-soname,libhogman.so -Wl,-z,max-page-size=16384" \
       go build -trimpath -ldflags="-s -w" -tags "$MOBILE_TAGS" -buildmode=c-shared \
-      -o "$out_dir/jniLibs/arm64-v8a/libhogman.so" ./mobile/cabi
+      -o "$out_dir/jniLibs/arm64-v8a/libhogman.so" ./join/mobile/cabi
   )
   mv "$out_dir/jniLibs/arm64-v8a/libhogman.h" "$out_dir/include/libhogman.h"
 
   echo "==> Building Android x86_64 (API $api, 16 KB page-aligned)"
   (
-    cd "$JOIN_DIR"
+    cd "$CORE_DIR"
     CGO_ENABLED=1 GOOS=android GOARCH=amd64 \
       CC="$tc/x86_64-linux-android${api}-clang" \
       CGO_LDFLAGS="-Wl,-soname,libhogman.so -Wl,-z,max-page-size=16384" \
       go build -trimpath -ldflags="-s -w" -tags "$MOBILE_TAGS" -buildmode=c-shared \
-      -o "$out_dir/jniLibs/x86_64/libhogman.so" ./mobile/cabi
+      -o "$out_dir/jniLibs/x86_64/libhogman.so" ./join/mobile/cabi
   )
   rm -f "$out_dir/jniLibs/x86_64/libhogman.h"
 
@@ -126,25 +127,25 @@ build_ios() {
 
   echo "==> Building iOS arm64 (iphoneos, min iOS $min_ios)"
   (
-    cd "$JOIN_DIR"
+    cd "$CORE_DIR"
     CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
       CC="$ios_cc" \
       CGO_CFLAGS="-isysroot $ios_sdk -miphoneos-version-min=$min_ios -arch arm64" \
       CGO_LDFLAGS="-isysroot $ios_sdk -miphoneos-version-min=$min_ios -arch arm64" \
       go build -trimpath -ldflags="-s -w" -tags "$MOBILE_TAGS" -buildmode=c-archive \
-      -o "$out_dir/device/libhogman.a" ./mobile/cabi
+      -o "$out_dir/device/libhogman.a" ./join/mobile/cabi
   )
   mv "$out_dir/device/libhogman.h" "$out_dir/device/headers/libhogman.h"
 
   echo "==> Building iOS Simulator arm64 (iphonesimulator, min iOS $min_ios)"
   (
-    cd "$JOIN_DIR"
+    cd "$CORE_DIR"
     CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
       CC="$sim_cc" \
       CGO_CFLAGS="-isysroot $sim_sdk -mios-simulator-version-min=$min_ios -arch arm64" \
       CGO_LDFLAGS="-isysroot $sim_sdk -mios-simulator-version-min=$min_ios -arch arm64" \
       go build -trimpath -ldflags="-s -w" -tags "$MOBILE_TAGS" -buildmode=c-archive \
-      -o "$out_dir/sim/libhogman.a" ./mobile/cabi
+      -o "$out_dir/sim/libhogman.a" ./join/mobile/cabi
   )
   mv "$out_dir/sim/libhogman.h" "$out_dir/sim/headers/libhogman.h"
 

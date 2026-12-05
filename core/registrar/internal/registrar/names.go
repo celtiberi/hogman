@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"hogman/registrar/internal/store"
+	"github.com/celtiberi/hogman/core/registrar/internal/store"
 )
 
 const maxNameNoteRunes = 140

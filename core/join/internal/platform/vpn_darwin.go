@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"hogman/join/internal/state"
+	"github.com/celtiberi/hogman/core/join/internal/state"
 )
 
 func DetectSystemProxyState(known []*state.AgentConfig) SystemProxyState {

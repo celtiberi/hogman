@@ -22,7 +22,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"hogman/join/internal/share"
+	"github.com/celtiberi/hogman/core/join/internal/share"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"hogman/join/internal/fsutil"
+	"github.com/celtiberi/hogman/core/join/internal/fsutil"
 )
 
 func deleteRegTreeBestEffort(path string) {

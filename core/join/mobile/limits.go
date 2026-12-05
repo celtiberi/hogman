@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"hogman/join/internal/link"
+	"github.com/celtiberi/hogman/core/join/internal/link"
 )
 
 const (

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"hogman/join/internal/updater"
+	"github.com/celtiberi/hogman/core/join/internal/updater"
 	"tailscale.com/derp/derphttp"
 	"tailscale.com/feature/buildfeatures"
 	"tailscale.com/feature/featuretags"
