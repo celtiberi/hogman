@@ -11,10 +11,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"hogman/join/internal/nativehost"
+	"hogman/join/internal/state"
 	"hogman/join/internal/ui"
 )
 
-// TestUpdateChecksVersionBeforeManifestVerify (I-104) verifies that when GitHub
+// TestUpdateChecksVersionBeforeManifestVerify verifies that when GitHub
 // Releases' latest pointer is equal to or older than the running client version,
 // `hogman update` prints "already up to date" and exits 0 without fetching or
 // verifying the older release's manifest signatures — while still refusing any
@@ -114,5 +116,117 @@ func TestUpdateChecksVersionBeforeManifestVerify(t *testing.T) {
 	}
 	if manifestHits.Load() == 0 {
 		t.Fatal("expected same-date different-sha client to fetch and reject unsigned manifest")
+	}
+}
+
+// TestUpdateUpToDateLeavesCanonicalAndNativeHostUntouched verifies that the
+// current >= latest shortcut returns before assess/stage/migrate and never
+// overwrites either a newer or an older canonical binary or native host with
+// the running executable.
+func TestUpdateUpToDateLeavesCanonicalAndNativeHostUntouched(t *testing.T) {
+	var manifestHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest/download/latest":
+			_, _ = w.Write([]byte("v2026.12.01-1111111\n"))
+		default:
+			if strings.Contains(r.URL.Path, "SHA256SUMS") {
+				manifestHits.Add(1)
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+
+	cases := []struct {
+		name             string
+		canonicalContent []byte
+		nhContent        []byte
+	}{
+		{
+			name:             "canonical_newer_than_self",
+			canonicalContent: []byte("#!/bin/sh\necho 'hogman 2026.12.10-fffffff'\n"),
+			nhContent:        []byte("#!/bin/sh\necho 'native-host-2026.12.10'\n"),
+		},
+		{
+			name:             "canonical_older_than_self",
+			canonicalContent: []byte("#!/bin/sh\necho 'hogman 2026.11.01-0000000'\n"),
+			nhContent:        []byte("#!/bin/sh\necho 'native-host-2026.11.01'\n"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manifestHits.Store(0)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+			t.Setenv("HOGMAN_RELEASE_BASE", srv.URL)
+
+			caFile := filepath.Join(home, "ca.pem")
+			if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			configBase := state.ConfigBase()
+			canonicalBin := state.CanonicalBinaryPath(configBase)
+			nhBin := nativehost.BinaryPath(configBase)
+			if err := os.MkdirAll(filepath.Dir(canonicalBin), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(nhBin), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(canonicalBin, tc.canonicalContent, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(nhBin, tc.nhContent, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var out, errBuf bytes.Buffer
+			u := &ui.UI{Out: &out, Err: &errBuf, IsTerminalFn: func() bool { return false }}
+			if err := Run(nil, Options{
+				ControlCA:      caFile,
+				NoService:      true,
+				BinaryName:     "hogman",
+				CurrentVersion: "2026.12.05-c25566e",
+			}, u); err != nil {
+				t.Fatalf("Run failed: %v\nstdout=%s\nstderr=%s", err, out.String(), errBuf.String())
+			}
+			if manifestHits.Load() != 0 {
+				t.Fatalf("manifestHits = %d, want 0", manifestHits.Load())
+			}
+			combined := out.String() + "\n" + errBuf.String()
+			if !strings.Contains(combined, "already up to date") {
+				t.Fatalf("expected 'already up to date' output, got:\n%s", combined)
+			}
+
+			gotCanon, err := os.ReadFile(canonicalBin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(gotCanon, tc.canonicalContent) {
+				t.Fatalf("canonical binary was modified on up-to-date path: got %q, want %q", gotCanon, tc.canonicalContent)
+			}
+
+			fi, err := os.Lstat(nhBin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				t.Fatalf("native host binary was replaced with symlink on up-to-date path")
+			}
+			gotNH, err := os.ReadFile(nhBin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(gotNH, tc.nhContent) {
+				t.Fatalf("native host binary was modified on up-to-date path: got %q, want %q", gotNH, tc.nhContent)
+			}
+		})
 	}
 }

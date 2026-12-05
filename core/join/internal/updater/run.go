@@ -58,9 +58,15 @@ func Run(args []string, o Options, u *ui.UI) error {
 		return err
 	}
 
-	binURL, wantHex, err := fetchUpdateTarget(plan, selfPath, binName, o, u)
+	binURL, wantHex, upToDate, err := fetchUpdateTarget(plan, binName, o, u)
 	if err != nil {
 		return err
+	}
+	if upToDate {
+		statuses := probePlanWithSpinner(plan, o, u)
+		verLabel := strings.TrimPrefix(strings.TrimSpace(o.CurrentVersion), "v")
+		reportUpToDate(plan, statuses, configBase, verLabel, o, u)
+		return nil
 	}
 
 	st := assessUpdateState(plan, configBase, selfPath, wantHex)
@@ -70,29 +76,10 @@ func Run(args []string, o Options, u *ui.UI) error {
 			selfPath, st.pkgMgr, st.pkgUpgradeCmd, o.binaryName())
 	}
 
-	var probeSpin *ui.Spinner
-	if len(plan.Pens) > 0 || len(plan.Shares) > 0 {
-		probeSpin = u.Spin("Checking installed pens")
-	}
-	statuses := ProbePlanStatuses(plan, o, o.ProbeStatus)
-	probeSpin.Stop()
+	statuses := probePlanWithSpinner(plan, o, u)
 
 	if !st.anyUpdate() {
-		u.Say("\n✓ %s is already up to date (%s).", o.binaryName(), wantHex)
-		ReportNonActivePenStatuses(plan, statuses, o, u)
-		for i := range plan.Pens {
-			p := &plan.Pens[i]
-			if p.Cfg == nil || AgentRunning(p.Dir, p.Cfg) {
-				continue
-			}
-			if stVal, ok := statuses[p.Zone]; ok && stVal.Kind != penapi.PenStatusActive {
-				continue
-			}
-			u.Note("%s: stopped — run '%s start %s' to start it", p.Zone, o.binaryName(), p.Zone)
-		}
-		if !o.DryRun {
-			WarnMissingSystemProxyServices(state.LoadInstalledPenConfigs(configBase), u)
-		}
+		reportUpToDate(plan, statuses, configBase, wantHex, o, u)
 		return nil
 	}
 
@@ -117,10 +104,38 @@ func Run(args []string, o Options, u *ui.UI) error {
 	return nil
 }
 
-func fetchUpdateTarget(plan *Plan, selfPath, binName string, o Options, u *ui.UI) (binURL, wantHex string, err error) {
+func probePlanWithSpinner(plan *Plan, o Options, u *ui.UI) map[string]penapi.PenStatus {
+	var probeSpin *ui.Spinner
+	if len(plan.Pens) > 0 || len(plan.Shares) > 0 {
+		probeSpin = u.Spin("Checking installed pens")
+	}
+	statuses := ProbePlanStatuses(plan, o, o.ProbeStatus)
+	probeSpin.Stop()
+	return statuses
+}
+
+func reportUpToDate(plan *Plan, statuses map[string]penapi.PenStatus, configBase, label string, o Options, u *ui.UI) {
+	u.Say("\n✓ %s is already up to date (%s).", o.binaryName(), label)
+	ReportNonActivePenStatuses(plan, statuses, o, u)
+	for i := range plan.Pens {
+		p := &plan.Pens[i]
+		if p.Cfg == nil || AgentRunning(p.Dir, p.Cfg) {
+			continue
+		}
+		if stVal, ok := statuses[p.Zone]; ok && stVal.Kind != penapi.PenStatusActive {
+			continue
+		}
+		u.Note("%s: stopped — run '%s start %s' to start it", p.Zone, o.binaryName(), p.Zone)
+	}
+	if !o.DryRun {
+		WarnMissingSystemProxyServices(state.LoadInstalledPenConfigs(configBase), u)
+	}
+}
+
+func fetchUpdateTarget(plan *Plan, binName string, o Options, u *ui.UI) (binURL, wantHex string, upToDate bool, err error) {
 	metaClient, err := HTTPClient(o.ControlCA, plan.ControlCA, plan.Host, 30*time.Second)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	var sumsURL string
 	if plan.FromRelease {
@@ -129,20 +144,18 @@ func fetchUpdateTarget(plan *Plan, selfPath, binName string, o Options, u *ui.UI
 		ver, tag, dlBase, err := FetchLatestReleaseTag(metaClient, plan.ReleaseBase)
 		sp.Stop()
 		if err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		u.Note("latest release: %s (%s)", ver, tag)
-		// I-104: compare versions before fetching or verifying release manifests
-		// so running a prerelease or newer build prints "up to date" and exits 0
-		// even when GitHub's latest release is older and unsigned, while still
-		// refusing unsigned newer releases.
+		// Compare versions before fetching or verifying release manifests so
+		// running a prerelease or newer build prints "already up to date" and
+		// exits 0 without touching installed binaries, even when GitHub's latest
+		// release is older and unsigned, while still refusing unsigned newer releases.
 		if cmp, ok := CompareReleaseVersions(o.CurrentVersion, ver); ok && cmp >= 0 {
-			if selfHash, herr := fsutil.FileSHA256(selfPath); herr == nil && selfHash != "" {
-				if cmp > 0 {
-					u.Note("installed version (%s) is newer than latest release (%s)", strings.TrimPrefix(strings.TrimSpace(o.CurrentVersion), "v"), ver)
-				}
-				return "", selfHash, nil
+			if cmp > 0 {
+				u.Note("installed version (%s) is newer than latest release (%s)", strings.TrimPrefix(strings.TrimSpace(o.CurrentVersion), "v"), ver)
 			}
+			return "", "", true, nil
 		}
 		sumsURL = dlBase + "/hogman-SHA256SUMS"
 		binURL = dlBase + "/" + binName
@@ -155,10 +168,10 @@ func fetchUpdateTarget(plan *Plan, selfPath, binName string, o Options, u *ui.UI
 	wantHex, err = FetchExpectedSHA256URL(metaClient, sumsURL, binName)
 	sumsSpin.Stop()
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	u.Note("expected SHA-256: %s", wantHex)
-	return binURL, wantHex, nil
+	return binURL, wantHex, false, nil
 }
 
 type updateAssessment struct {
