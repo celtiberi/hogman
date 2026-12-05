@@ -98,7 +98,8 @@ func TestWriteErrorTranslation(t *testing.T) {
 		{"conflict", &registrar.Error{Kind: registrar.KindConflict, Msg: "handle taken"}, 409, "handle taken", ""},
 		{"rate limited", &registrar.Error{Kind: registrar.KindRateLimited, Msg: "slow down", RetryAfter: 42}, 429, "slow down", "42"},
 		{"unavailable", &registrar.Error{Kind: registrar.KindUnavailable, Msg: "not configured"}, 503, "not configured", ""},
-		{"challenge error", &acme.ChallengeError{Status: 429, Msg: "acme throttle", RetryAfter: 17}, 429, "acme throttle", "17"},
+		{"challenge error 429 safe", &acme.ChallengeError{Status: 429, Msg: "acme throttle", RetryAfter: 17}, 429, "acme throttle", "17"},
+		{"challenge error 429 html sanitized", &acme.ChallengeError{Status: 429, Msg: "<html>upstream proxy throttle</html>", RetryAfter: 17}, 429, "challenge DNS rate limited", "17"},
 		{"opaque internal", errors.New("sqlite secret table detail"), 500, "internal error", ""},
 	}
 
@@ -195,6 +196,16 @@ func TestWriteErrorSanitizes5xxChallengeError(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "api.sock") {
 		t.Fatalf("expected full 5xx ChallengeError logged internally, got %q", logBuf.String())
+	}
+
+	// 4xx ChallengeError must also return fixed text instead of raw upstream HTML/proxy body.
+	rec4 := httptest.NewRecorder()
+	writeError(logger, rec4, &acme.ChallengeError{
+		Status: http.StatusBadRequest,
+		Msg:    "<html><body>internal proxy details</body></html>",
+	})
+	if rec4.Code != http.StatusBadRequest || strings.Contains(rec4.Body.String(), "<html>") {
+		t.Fatalf("4xx ChallengeError leaked raw body: code=%d body=%s", rec4.Code, rec4.Body.String())
 	}
 }
 

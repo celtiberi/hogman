@@ -199,22 +199,26 @@ func TestServerACMEProxyConcurrentReserveRefundAndLiveAuth(t *testing.T) {
 		t.Fatalf("concurrent EAB: ok=%d rateLimited=%d, want 2 and 8", okCount.Load(), rateLimitedCount.Load())
 	}
 
-	// Upstream TXT failure refunds the reservation so subsequent successes still get full quota.
+	// Definite upstream 4xx ChallengeError refunds the reservation so subsequent successes still get full quota.
 	validVal := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	backend.setErr = errors.New("upstream dns timeout")
+	backend.setErr = &acme.ChallengeError{Status: http.StatusBadRequest, Msg: "bad txt"}
 	for i := 0; i < 3; i++ {
 		if _, err := e.svc.ServerSetACMETXT(ctx, srvDev, "photos", validVal); err == nil {
-			t.Fatal("expected upstream TXT error")
+			t.Fatal("expected upstream 4xx TXT error")
 		}
+	}
+	// Context cancellation / non-4xx error MUST NOT refund quota (upstream may have accepted the write).
+	backend.setErr = context.Canceled
+	if _, err := e.svc.ServerSetACMETXT(ctx, srvDev, "photos", validVal); err == nil {
+		t.Fatal("expected canceled TXT error")
 	}
 	backend.setErr = nil
-	for i := 0; i < 2; i++ {
-		if _, err := e.svc.ServerSetACMETXT(ctx, srvDev, "photos", validVal); err != nil {
-			t.Fatalf("TXT attempt %d after upstream error refund failed: %v", i+1, err)
-		}
+	// With limit=2 and 1 slot consumed by canceled call, only 1 more attempt may succeed.
+	if _, err := e.svc.ServerSetACMETXT(ctx, srvDev, "photos", validVal); err != nil {
+		t.Fatalf("TXT attempt after 1 canceled call failed: %v", err)
 	}
 	if _, err := e.svc.ServerSetACMETXT(ctx, srvDev, "photos", validVal); err == nil {
-		t.Fatal("expected 3rd TXT attempt to hit rate limit")
+		t.Fatal("expected canceled TXT error to retain consumed quota and block 2nd subsequent write")
 	}
 
 	// Stale device pointer after device removal must be rejected against SQLite.
@@ -406,6 +410,32 @@ func TestRedeemEnforcesIPv6Slash48FailBucket(t *testing.T) {
 	allowed := postRedeem("2001:db8:beef:1::1", registrar.PenCodeTokenPrefix+opened.Code, "good-user")
 	if allowed.Code != http.StatusCreated {
 		t.Fatalf("different /48 redeem = %d, want 201 (body=%s)", allowed.Code, allowed.Body.String())
+	}
+
+	// Concurrent burst from one IP must not exceed PenCodeFailLimit (2).
+	var got403, got429 atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := postRedeem("198.51.100.77", registrar.PenCodeTokenPrefix+"0000-0000-0000", "burst")
+			switch rec.Code {
+			case http.StatusForbidden:
+				got403.Add(1)
+			case http.StatusTooManyRequests:
+				got429.Add(1)
+			default:
+				t.Errorf("unexpected burst status %d", rec.Code)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got403.Load() != 2 || got429.Load() != 14 {
+		t.Fatalf("concurrent invalid redeem burst: 403=%d 429=%d, want 2 and 14", got403.Load(), got429.Load())
 	}
 }
 

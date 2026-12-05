@@ -177,6 +177,9 @@ func (h *Client) Health(ctx context.Context) error {
 func (h *Client) UserByName(ctx context.Context, name string) (*User, error) {
 	var r struct{ Users []User }
 	if err := h.do(ctx, http.MethodGet, "/user?name="+url.QueryEscape(name), nil, &r); err != nil {
+		if IsNotFound(err) {
+			return nil, ErrNotFound
+		}
 		return nil, err
 	}
 	for _, u := range r.Users {

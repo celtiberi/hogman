@@ -389,7 +389,18 @@ func (s *Service) PenCodeStatus(a Actor) (*PenCodeView, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return s.buildPenCodeViewLocked(pc)
+	view, err := s.buildPenCodeViewLocked(pc)
+	if err != nil {
+		return nil, err
+	}
+	// Re-check actor status after reading RAM plaintext so an admin demoted or
+	// suspended mid-request cannot receive a pen code minted after demotion.
+	if a2, aerr := s.refreshActorReadOnly(a); aerr != nil {
+		return nil, aerr
+	} else if !a2.IsAdmin() {
+		return nil, forbidden("admins only")
+	}
+	return view, nil
 }
 
 // OpenPenCode opens (or atomically rotates) the pen's active pen code.

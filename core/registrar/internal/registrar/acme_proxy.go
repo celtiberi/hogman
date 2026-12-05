@@ -82,6 +82,14 @@ func (s *Service) serverHasClaimedName(d *store.Device) (bool, error) {
 	return false, nil
 }
 
+// shouldRefundACMEQuota reports whether err is a definite upstream 4xx refusal
+// from challenge-dns (as opposed to context cancellation, timeout, or 5xx where
+// upstream may already have accepted the operation).
+func shouldRefundACMEQuota(err error) bool {
+	var ce *acme.ChallengeError
+	return errors.As(err, &ce) && ce.Status >= 400 && ce.Status < 500
+}
+
 // ServerSetACMETXT writes an ACME DNS-01 challenge TXT record for a name owned by d.
 func (s *Service) ServerSetACMETXT(ctx context.Context, d *store.Device, rawName, value string) (string, error) {
 	if s.acme == nil {
@@ -103,7 +111,9 @@ func (s *Service) ServerSetACMETXT(ctx context.Context, d *store.Device, rawName
 	}
 	fqdn := "_acme-challenge." + name + "." + s.cfg.Zone
 	if err := s.acme.SetTXT(ctx, fqdn, value); err != nil {
-		release()
+		if shouldRefundACMEQuota(err) {
+			release()
+		}
 		return "", err
 	}
 	return fqdn, nil
@@ -162,8 +172,10 @@ func (s *Service) ServerMintACMEEAB(ctx context.Context, d *store.Device) (*acme
 
 	pair, err := s.acme.MintEAB(ctx)
 	if err != nil {
-		releaseServer()
-		releaseMember()
+		if shouldRefundACMEQuota(err) {
+			releaseServer()
+			releaseMember()
+		}
 		return nil, err
 	}
 	s.st.Audit(d.Member, "acme.eab", fmt.Sprintf("device#%d", d.ID), "")

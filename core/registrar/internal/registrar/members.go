@@ -337,14 +337,20 @@ func (s *Service) kickMembersBatchLocked(ctx context.Context, a Actor, targets [
 			if errors.Is(err, store.ErrMemberAlreadyRemoved) {
 				continue
 			}
-			// Push policy for anyone already marked removed before returning error.
+			// Push policy and finish cleanup/audit for anyone already marked removed before returning error.
+			var removed []string
 			if len(marked) > 0 {
 				s.clearActivePenCode()
 				if perr := s.applyPolicy(ctx); perr != nil {
 					logger.Warn("batch kick partial policy push failed", "err", perr)
 				}
+				removed = make([]string, 0, len(marked))
+				for _, prev := range marked {
+					s.finishKickCleanupLocked(ctx, a, prev, reason)
+					removed = append(removed, prev.Handle)
+				}
 			}
-			return nil, err
+			return removed, err
 		}
 		marked = append(marked, m)
 	}

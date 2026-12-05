@@ -225,11 +225,11 @@ func (s *Service) redeemInviteByHash(ctx context.Context, hash, handle, purpose 
 	logger := s.loggerOrDefault()
 	// Serialize Headscale user creation/rollback across serve and CLI processes
 	// so a cap-rollback DeleteUser can never delete a user adopted by a concurrent add.
-	if unlock, lockErr := s.st.LockMemberFile(); lockErr == nil {
-		defer unlock()
-	} else {
-		logger.Warn("member advisory lock failed", "err", lockErr)
+	unlock, lockErr := s.st.LockMemberFile()
+	if lockErr != nil {
+		return nil, fmt.Errorf("lock member file: %w", lockErr)
 	}
+	defer unlock()
 
 	m, err := s.createMember(ctx, handle, inv.Role, inv.MintedBy, s.cfg.MaxMembers, nil)
 	if err != nil {
