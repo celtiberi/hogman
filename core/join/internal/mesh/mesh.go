@@ -28,6 +28,14 @@ var ErrDeviceRemoved = peerstatus.ErrDeviceRemoved
 
 // NewNode constructs an embedded userspace tsnet.Server rooted at <dir>/node.
 func NewNode(dir string, c *state.AgentConfig, authKey string) *tsnet.Server {
+	s, _ := NewNodeWithMonitor(dir, c, authKey, nil)
+	return s
+}
+
+// NewNodeWithMonitor constructs an embedded userspace tsnet.Server with
+// hardened control-plane TCP keepalives/user-timeout and returns a ConnMonitor
+// that detects sleep/VM pauses and logs relay/control reconnect transitions.
+func NewNodeWithMonitor(dir string, c *state.AgentConfig, authKey string, logger *slog.Logger) (*tsnet.Server, *ConnMonitor) {
 	// On Linux 5.7+ inside containers or isolated networks with no default
 	// route (such as Docker --internal bridges), tailscale's netns bindToDevice
 	// falls back to SO_BINDTODEVICE("lo") unprivileged and blackholes outbound
@@ -42,15 +50,17 @@ func NewNode(dir string, c *state.AgentConfig, authKey string) *tsnet.Server {
 		Hostname:   c.Hostname,
 		ControlURL: c.LoginServer,
 		AuthKey:    authKey,
-		Logf:       func(string, ...any) {},
+		Logf:       lifecycleLogFilter(c.Zone, logger),
 		UserLogf:   func(string, ...any) {},
 	}
+	tracker := newSystemConnTracker(s, logger)
+	s.SystemDial = tracker.DialContext
 	if os.Getenv("HOGMAN_DEBUG") != "" {
 		dbgLogger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		s.Logf = fsutil.SlogLogf(dbgLogger, "tsnet")
 		s.UserLogf = fsutil.SlogLogf(dbgLogger, "tsnet.user")
 	}
-	return s
+	return s, NewConnMonitor(s, c.Zone, logger, tracker)
 }
 
 // UpNode brings node up and returns its status. For already-enrolled nodes

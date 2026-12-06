@@ -291,6 +291,39 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Hogman-Proof", state.ComputeStatusProof(a.StatusToken, nonce, a.Cfg.Zone))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
+	case r.URL.Path == "/diag":
+		if rejectBrowserProbe(w, r) {
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Cache-Control", "no-store")
+		nonce := strings.TrimSpace(r.Header.Get("X-Hogman-Challenge"))
+		clientProof := strings.TrimSpace(r.Header.Get("X-Hogman-Client-Proof"))
+		if a.StatusToken == "" || !state.ValidStatusNonce(nonce) || clientProof == "" ||
+			!hmac.Equal([]byte(clientProof), []byte(state.ComputeStatusClientProof(a.StatusToken, nonce, a.Cfg.Zone))) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		probe := r.URL.Query().Get("probe") == "1"
+		diagFn := a.Diag
+		if diagFn == nil {
+			diagFn = a.collectDiag
+		}
+		timeout := 2 * time.Second
+		if probe {
+			timeout = 6 * time.Second
+		}
+		dctx, dcancel := context.WithTimeout(r.Context(), timeout)
+		rep, err := diagFn(dctx, probe)
+		dcancel()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("X-Hogman-Proof", state.ComputeStatusProof(a.StatusToken, nonce, a.Cfg.Zone))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rep)
 	default:
 		http.NotFound(w, r)
 	}
