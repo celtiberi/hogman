@@ -68,7 +68,8 @@ $ curl -fsS https://<your-pen>.gate.hogman.network/start | sh -s -- i=k7m4-p9x2-
 - On macOS, Hogman never asks for your Mac password or runs `sudo`: install the Hogman browser
   extension (or paste the printed automatic proxy URL once in *System Settings → Network → Proxies*).
 - Add more devices from your pen's home page (*Add a device*), start or restart stopped pen agents
-  with `~/hogman start` / `~/hogman restart`, inspect public CT certificates with
+  with `~/hogman start` / `~/hogman restart`, check control/relay health and mesh peers with
+  `~/hogman netcheck` / `~/hogman peers`, inspect public CT certificates with
   `~/hogman audit-certs`, update anytime with `~/hogman update`, or leave one pen with
   `~/hogman leave <pen>` (its short name, full name or link). `~/hogman leave-all` leaves every pen
   and asks first.

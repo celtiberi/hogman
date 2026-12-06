@@ -122,6 +122,32 @@ func newDoctorCmd(h cliHandlers, o *options) *cobra.Command {
 	return cmd
 }
 
+func newNetcheckCmd(h cliHandlers, o *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "netcheck [pen]",
+		Short: "Check live control-plane, relay (DERP), and core mesh connectivity",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return h.netcheck(args, *o)
+		},
+	}
+	cmd.Flags().BoolVar(&o.jsonOut, "json", false, "output connectivity check as JSON")
+	return cmd
+}
+
+func newPeersCmd(h cliHandlers, o *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "peers [pen]",
+		Short: "Show mesh peers, relay/direct paths, handshakes, and traffic for joined pens",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return h.peers(args, *o)
+		},
+	}
+	cmd.Flags().BoolVar(&o.jsonOut, "json", false, "output peers as JSON")
+	return cmd
+}
+
 func newAuditCertsCmd(h cliHandlers, o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "audit-certs [pen]",

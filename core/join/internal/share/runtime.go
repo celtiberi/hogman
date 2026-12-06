@@ -80,11 +80,16 @@ func IsPermanentNodeError(hasAuthKey bool, backendState string, err error) bool 
 // OpenNode brings a share's own device onto the pen and returns it with a
 // client for reaching the pen through it.
 func OpenNode(ctx context.Context, dir string, c *state.ShareConfig) (*tsnet.Server, *agent.Agent, *http.Client, error) {
+	node, a, hc, _, err := openNodeWithMonitor(ctx, dir, c, nil)
+	return node, a, hc, err
+}
+
+func openNodeWithMonitor(ctx context.Context, dir string, c *state.ShareConfig, logger *slog.Logger) (*tsnet.Server, *agent.Agent, *http.Client, *mesh.ConnMonitor, error) {
 	ac := c.AgentConfig()
 	ac.TrustControlCA()
 	key, _ := os.ReadFile(filepath.Join(dir, "authkey"))
 	authKey := strings.TrimSpace(string(key))
-	node := mesh.NewNode(dir, ac, authKey)
+	node, connMon := mesh.NewNodeWithMonitor(dir, ac, authKey, logger)
 	upCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	st, err := mesh.UpNode(upCtx, node, authKey != "")
@@ -100,9 +105,9 @@ func OpenNode(ctx context.Context, dir string, c *state.ShareConfig) (*tsnet.Ser
 		node.Close()
 		out := clierr.Errorf("the share could not join the pen: %v", err)
 		if IsPermanentNodeError(authKey != "", backendState, err) {
-			return nil, nil, nil, Permanent(out)
+			return nil, nil, nil, nil, Permanent(out)
 		}
-		return nil, nil, nil, out
+		return nil, nil, nil, nil, out
 	}
 	_ = os.Remove(filepath.Join(dir, "authkey")) // single use, and now spent
 	server := false
@@ -113,19 +118,19 @@ func OpenNode(ctx context.Context, dir string, c *state.ShareConfig) (*tsnet.Ser
 	}
 	if !server {
 		node.Close()
-		return nil, nil, nil, Permanent(clierr.Errorf("that link adds a personal device, which can't be visited. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)"))
+		return nil, nil, nil, nil, Permanent(clierr.Errorf("that link adds a personal device, which can't be visited. Use a one-time server setup link (from Add a site → On another computer on your pen's home page)"))
 	}
 	a := agent.New(ac, node)
 	pool, err := penapi.TestACMECAPool()
 	if err != nil {
 		node.Close()
-		return nil, nil, nil, Permanent(err)
+		return nil, nil, nil, nil, Permanent(err)
 	}
 	hc := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
 		DialContext:     func(ctx context.Context, _, addr string) (net.Conn, error) { return a.Dial(ctx, addr) },
 		TLSClientConfig: &tls.Config{RootCAs: pool},
 	}}
-	return node, a, hc, nil
+	return node, a, hc, connMon, nil
 }
 
 // UntilOK retries fn while the pen is still catching up with a new device
@@ -284,11 +289,12 @@ func Serve(ctx context.Context, dir string, u *ui.UI, ready func(*state.ShareCon
 
 	legacyACMEDir := filepath.Join(dir, "acme")
 	fresh := isFreshShare(dir) // never got as far as a certificate
-	node, _, hc, err := OpenNode(ctx, dir, c)
+	node, _, hc, connMon, err := openNodeWithMonitor(ctx, dir, c, fsutil.DaemonLogger())
 	if err != nil {
 		return fail(err)
 	}
 	defer node.Close()
+	go connMon.Run(ctx)
 
 	// Name ourselves (allocating a private random label if needed).
 	setPhase("Claiming site name")

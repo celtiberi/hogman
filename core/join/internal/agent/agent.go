@@ -32,6 +32,8 @@ type Agent struct {
 	IsPeer           func(ctx context.Context, ip netip.Addr) bool
 	LiveStatus       func(ctx context.Context) (up bool, needsLogin bool, reason string, ok bool)
 	ControlConnected func(ctx context.Context) (connected bool, ok bool)
+	Diag             func(ctx context.Context, probe bool) (*DiagReport, error)
+	WakeStats        func() mesh.WakeStats
 	ProbePenStatus   func(loginServer, caFile, caPEM string) penapi.PenStatus
 	CloseMesh        func()
 	PeerPenDeleted   func(dir string, cfg *state.AgentConfig) bool
@@ -165,6 +167,7 @@ func New(c *state.AgentConfig, node *tsnet.Server) *Agent {
 			connected := st.BackendState == "Running" && st.Self != nil && st.Self.Online
 			return connected, true
 		}
+		a.Diag = a.collectDiag
 	}
 	return a
 }

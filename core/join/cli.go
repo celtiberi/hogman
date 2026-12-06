@@ -108,6 +108,8 @@ type cliHandlers struct {
 	uninstall     func(args []string, o options) error
 	status        func(o options) error
 	doctor        func(o options) error
+	netcheck      func(args []string, o options) error
+	peers         func(args []string, o options) error
 	auditCerts    func(args []string, o options) error
 	start         func(args []string, o options) error
 	restart       func(args []string, o options) error
@@ -157,6 +159,8 @@ func defaultCLIHandlers() cliHandlers {
 		uninstall: func(args []string, o options) error { return defaultLeaveRunner(u).uninstallCmd(args, o) },
 		status:    func(o options) error { return statusCmd(o, u) },
 		doctor:    func(o options) error { return doctorCmd(o, u) },
+		netcheck:  func(args []string, o options) error { return defaultDiagRunner(u).runNetcheck(args, o) },
+		peers:     func(args []string, o options) error { return defaultDiagRunner(u).runPeers(args, o) },
 		auditCerts: func(args []string, o options) error {
 			return certaudit.NewRunner(u, version, cliBinaryName()).Run(args, certaudit.Options{
 				JSONOut:        o.jsonOut,
@@ -309,6 +313,8 @@ func newRootCmd(h cliHandlers) *cobra.Command {
 		newUninstallCmd(h, &o),
 		newStatusCmd(h, &o),
 		newDoctorCmd(h, &o),
+		newNetcheckCmd(h, &o),
+		newPeersCmd(h, &o),
 		newAuditCertsCmd(h, &o),
 		newStartCmd(h, &o),
 		newRestartCmd(h, &o),

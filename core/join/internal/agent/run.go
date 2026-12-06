@@ -65,15 +65,18 @@ func Run(dir string) error {
 		return fmt.Errorf("status token: %w", err)
 	}
 
+	logger := fsutil.DaemonLogger()
+
 	keyFile := filepath.Join(dir, "authkey")
 	key, _ := os.ReadFile(keyFile)
 	authKey := strings.TrimSpace(string(key))
-	node := mesh.NewNode(dir, c, authKey)
+	node, connMon := mesh.NewNodeWithMonitor(dir, c, authKey, logger)
 
 	a := New(c, node)
 	defer a.closeMesh()
 	a.ConfigBase = filepath.Dir(dir)
 	a.StatusToken = statusTok
+	a.WakeStats = connMon.WakeStats
 	if exe, err := fsutil.ResolvedExePath(); err == nil {
 		a.BinSHA256, _ = fsutil.FileSHA256(exe)
 	}
@@ -88,10 +91,10 @@ func Run(dir string) error {
 		close(srvErr)
 	}()
 
-	logger := fsutil.DaemonLogger()
 	monCtx, monCancel := context.WithCancel(context.Background())
 	defer monCancel()
 	go a.RunTombstoneMonitor(monCtx, logger)
+	go connMon.Run(monCtx)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(monCtx, 2*time.Minute)
