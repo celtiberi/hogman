@@ -428,8 +428,8 @@ func lifecycleLogFilter(zone string, logger *slog.Logger) func(string, ...any) {
 		lastTime time.Time
 	)
 	return func(format string, args ...any) {
-		msg := sanitizeLogLine(fmt.Sprintf(format, args...))
-		if !isLifecycleLogMessage(msg) {
+		msg, ok := formatLifecycleLogMessage(sanitizeLogLine(fmt.Sprintf(format, args...)))
+		if !ok {
 			return
 		}
 		now := time.Now()
@@ -445,20 +445,24 @@ func lifecycleLogFilter(zone string, logger *slog.Logger) func(string, ...any) {
 	}
 }
 
-func isLifecycleLogMessage(msg string) bool {
+func formatLifecycleLogMessage(msg string) (string, bool) {
 	switch {
 	case strings.Contains(msg, "magicsock: derp-") && strings.Contains(msg, "connected"):
-		return true
+		return msg, true
 	case strings.Contains(msg, "magicsock: closing connection to derp-"):
-		return true
+		return msg, true
 	case strings.Contains(msg, "post-rebind ping of DERP"):
-		return true
+		return msg, true
 	case strings.Contains(msg, "map response long-poll timed out"):
-		return true
-	case strings.Contains(msg, "LinkChange: major") || strings.Contains(msg, "LinkChange: all links down"):
-		return true
+		return msg, true
+	case strings.Contains(msg, "LinkChange: all links down"):
+		// Omit raw interfaces.State so local host IPs are not written to logs.
+		return "all network links down", true
+	case strings.Contains(msg, "LinkChange: major"):
+		// Omit raw interfaces.State so local host IPs are not written to logs.
+		return "major network link change detected (rebinding)", true
 	default:
-		return false
+		return "", false
 	}
 }
 

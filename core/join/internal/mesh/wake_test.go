@@ -198,10 +198,15 @@ func TestLifecycleLogFilterCuratesAndDedupes(t *testing.T) {
 	logf("magicsock: closing connection to derp-%d (%s), age %s", 900, "rebind-ping-fail", "2m5s") // duplicate within 5s suppressed
 	logf("magicsock: derp-%d connected; connGen=%d", 900, 2)
 	logf("map response long-poll timed out!\x1b[31m")
+	logf("LinkChange: major, rebinding. New state: interfaces.State{defaultRoute=en0 ifs={en0:[192.168.1.42/24]}}")
+	logf("LinkChange: all links down; interfaces.State{ifs={en0:[192.168.1.42/24]}}")
 
 	out := buf.String()
 	if strings.Contains(out, "random debug chatter") || strings.Contains(out, "disco ping") {
 		t.Fatalf("noisy tsnet logs leaked into agent.log:\n%s", out)
+	}
+	if strings.Contains(out, "192.168.1.42") {
+		t.Fatalf("local interface IP leaked from LinkChange log:\n%s", out)
 	}
 	if strings.Count(out, "closing connection to derp-900") != 1 {
 		t.Fatalf("expected exactly 1 deduped closing log, got:\n%s", out)
@@ -211,5 +216,8 @@ func TestLifecycleLogFilterCuratesAndDedupes(t *testing.T) {
 	}
 	if !strings.Contains(out, "map response long-poll timed out!") || strings.Contains(out, "\x1b") {
 		t.Fatalf("missing or unsanitized map timeout log:\n%s", out)
+	}
+	if !strings.Contains(out, "major network link change detected (rebinding)") || !strings.Contains(out, "all network links down") {
+		t.Fatalf("missing sanitized LinkChange events:\n%s", out)
 	}
 }
